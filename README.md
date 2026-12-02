@@ -1,3 +1,120 @@
 # UnityMeshShader
-Unity 6,7에서 테스트용으로 사용할 DirectX12 MeshShader
-Claude로 개발
+
+Unity 6, 7에서 테스트용으로 사용할 DirectX12 MeshShader. Claude로 개발.
+
+D3D12 메시 셰이더 (Amplification Shader + Mesh Shader) 로 Mesh 를 meshlet (기본 정점 64 개 / 삼각형 124 개 이하 묶음) 단위로 그리는 URP 렌더러입니다.
+Unity 6.6 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (`Plugins/x86_64/UnityMeshShader.dll`) 이 Unity 의 D3D12 커맨드 리스트에
+`DispatchMesh` 를 직접 기록합니다. 변경 기록은 [CHANGELOG.md](CHANGELOG.md).
+
+## 요구 사항
+
+| 항목 | 값 |
+|---|---|
+| Unity | 6000.6.9f1 에서 검증. Unity 7 은 URP 17.7 헤더로 셰이더 컴파일만 확인했고 실제 에디터에서는 아직 확인하지 않았습니다 |
+| URP | 17.6 (Forward+) |
+| 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
+| 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |
+| GPU | Mesh Shader Tier 1 + Shader Model 6.5 (NVIDIA Turing 이후, AMD RDNA2 이후, Intel Arc). 레이트레이싱 그림자는 DXR 1.1. 검증은 RTX 3070 Ti |
+| URP 라이트 수 | 이 저장소의 DLL 은 URP 기본값 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` = 256 으로 빌드했습니다 (아래 "URP 라이트 수") |
+
+## 설치
+
+저장소 루트가 곧 모듈 폴더입니다. 프로젝트의 `Assets` 아래 아무 위치에 두면 됩니다 (폴더 이름도 자유 — 경로는 asmdef 위치에서 찾습니다).
+
+```bash
+git clone https://github.com/stargiveyou/UnityMeshShader.git Assets/MeshShader
+# 또는 서브모듈
+git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/MeshShader
+```
+
+- Player Settings → Graphics APIs 에서 Direct3D12 를 맨 위로 둡니다.
+- 같은 내용의 UPM 패키지 (`com.huskylibs.rendering.meshshader`) 와 함께 두지 마세요. 스크립트 / 에셋 GUID 가 같아서 충돌합니다.
+
+## 빠른 시작
+
+1. 씬의 MeshFilter 컴포넌트 메뉴 (⋮) → **Convert To Meshlet Renderer (Mesh Shader)**.
+   MeshletAsset 을 만들고 `MeshletRenderer` 를 붙인 뒤 원래 머티리얼을 옮기고 Lit 모드로 시작합니다 (원래 MeshRenderer 는 끕니다).
+2. 또는 Project 창에서 메시 / 모델을 고르고 **Assets → HuskyWork → Create Meshlet Asset** (또는 Tools → HuskyWork → Meshlet) 으로 에셋만 만든 뒤
+   `MeshletRenderer.asset` 에 지정합니다.
+3. 새 MeshletAsset 은 이 모듈의 `Meshlets/` 폴더에 생깁니다 (UPM 패키지로 설치했을 때는 `Assets/Meshlets/`). 에셋 인스펙터에서 빌드 설정 (LOD 포함) 을 바꾸고 Rebuild / Validate 합니다.
+
+`MeshletRenderer` 를 직접 붙이면 `debugMode` 기본값이 MeshletId (디버그 색) 입니다. 머티리얼로 보려면 **Lit (Material)** 로 바꿉니다.
+
+## 기능
+
+- **컬링**: 프러스텀 / 노멀 콘 (AS 단계), HiZ 오클루전 (Indirect 인스턴싱 · 배칭 그룹, 2 단계라 결과 그림은 끈 것과 같음), 인스턴스 거리 컬링
+- **클러스터 LOD**: meshoptimizer clusterlod DAG, 화면 오차 τ 픽셀, 크랙 없음, 잎 면적 보존, LOD 크로스페이드 (픽셀 디더), 레벨 상한
+- **인스턴싱**: GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (`SetInstanceTransforms` / 색 / 숨김 — 바뀐 범위만 업로드), 같은 설정 렌더러 자동 배칭
+- **URP Lit 셰이딩**: URP 17.6 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,
+  렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스, 업스케일 중 URP 전역 밉 바이어스
+- **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그)
+- **URP DBuffer 데칼**: 데칼 투영기에 meshlet 깊이 / 노멀 (+ Decal Layers) 을 주고, 색 패스가 DBuffer 를 URP 와 같은 식으로 섞습니다
+- **그림자**: URP 메인 / 추가 라이트 섀도맵에 드리우기 + 받기, 레이트레이싱 그림자 (선택, 소프트 섀도 + 디노이즈)
+- **기타**: 모션 벡터 (TAA / DLSS 등), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스, 커스텀 셰이더 등록 (Shader Graph 를 surface 함수로 옮김 —
+  현재 `Shader Graphs/VegetationSSS_Graph`), 머티리얼 텍스처 12 칸
+
+## Meshlet Lit / Unlit 셰이더
+
+MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도 같은 그림이 나오는 Unity 셰이더입니다.
+
+| 셰이더 | 위치 | 내용 |
+|---|---|---|
+| `HuskyWork/Meshlet Lit` | `Shaders/MeshletLit/` | URP Lit 과 같은 이름의 프로퍼티 중 meshlet 이 지원하는 것만. 패럴랙스, DBuffer 데칼 포함 |
+| `HuskyWork/Meshlet Unlit` | `Shaders/MeshletUnlit/` | URP Unlit 과 같은 프로퍼티 (불투명만). URP Unlit 과 달리 그림자를 드리웁니다 (렌더러의 Cast Shadows 로 끔) |
+
+- URP Lit / Unlit 머티리얼에서 셰이더만 바꿔도 값이 그대로 남습니다. 머티리얼 에디터는 URP 에디터와 같은 규칙으로 키워드를 정합니다.
+- 색 패스 HLSL (`Shaders/MeshletLit/MeshletLitShared.hlsl`) 은 DLL 안의 네이티브 셰이더와 같은 파일입니다.
+  MeshRenderer 에서 URP Lit / Unlit 과 픽셀 단위로 같고, MeshletRenderer 는 두 머티리얼을 같은 값으로 읽습니다.
+- 각 폴더에 기본 머티리얼 (`HuskyWork_Meshlet Lit.mat`, `HuskyWork_Meshlet Unlit.mat`) 이 있습니다.
+
+## 폴더 구성
+
+| 폴더 | 내용 |
+|---|---|
+| `Runtime/` | `MeshletRenderer`, 배처, URP 연동 (그림자 / SSAO / 데칼 / 레이트레이싱), 네이티브 호출 |
+| `Editor/` | meshlet / LOD 에셋 빌더, 인스펙터, 머티리얼 에디터. `Native~/HuskyMeshopt.dll` = 에디터 전용 LOD 빌더 (meshoptimizer) |
+| `Shaders/` | Meshlet Lit / Unlit 셰이더 + 네이티브와 같이 쓰는 HLSL |
+| `Resources/` | URP 스냅샷 컴퓨트, 레이트레이싱 그림자 셰이더 |
+| `Plugins/x86_64/` | 네이티브 플러그인 `UnityMeshShader.dll` |
+| `Samples/` | Burst 잡으로 인스턴스를 매 프레임 갱신하는 동적 인스턴스 예제 |
+| `Meshlets/` | 예제 MeshletAsset (URP 3D 샘플 메시로 만든 것 — 원본 메시는 이 저장소에 없습니다) |
+| `Benchmark/` | 메시 셰이더 vs DrawMeshInstancedIndirect vs BRG 비교용 렌더러 |
+| `PlayerTest/` | 플레이어 빌드 자동 테스트 (스크립팅 define `HMS_PLAYER_TEST` 일 때만 컴파일) |
+| `Source~/` | 네이티브 소스, 빌드 도구, 테스트 스크립트 (`~` 로 끝나는 폴더라 Unity 가 임포트하지 않음) |
+
+## 네이티브 빌드 (`Source~`)
+
+DLL 안에 셰이더가 컴파일돼 있으므로, 커스텀 셰이더를 추가하거나 URP 라이트 수가 다른 프로젝트에서는 DLL 을 다시 빌드합니다.
+
+- 필요: Visual Studio 2022 (MSVC), Windows SDK 10.0.26100 (`dxc.exe`), Unity 6000.6.9f1 (PluginAPI), Python 3.
+  도구 경로는 `Source~/build.bat` 맨 위에 고정돼 있으니 다르면 고칩니다. 프로젝트 / 모듈 경로는 bat 파일 위치에서 찾습니다.
+- `Source~/build.bat [DLL 이름]`: 셰이더 (DXC) → DLL (MSVC) → `Plugins/x86_64/` 와 `Runtime/` 의 생성 C# 에 씁니다.
+  에디터가 DLL 을 잠그므로 에디터를 켠 채로는 새 이름으로 빌드하고 (`build.bat UnityMeshShader_2`), 에디터를 다시 시작한 뒤 기본 이름으로 다시 빌드합니다.
+- `Source~/build_release.bat`: URP 기본 설정으로 `Source~/Build/release` 에만 빌드 (이 저장소의 DLL 이 이것).
+- 구성: `Shaders/` (AS / MS / PS / CS HLSL, 커스텀 셰이더), `Source/UnityMeshShader.cpp`, `Tools/` (셰이더 임베드, URP 바인딩 생성, 패키징),
+  `ThirdParty/meshoptimizer`, `Meshopt/` (`HuskyMeshopt.dll` 소스), `Tests/` (Unity CLI `script eval` 로 돌리는 검증 스크립트 — 개발 프로젝트의 씬 / 에셋 경로를 씁니다).
+- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 을 include 합니다.
+  그 파일이 없는 프로젝트에서는 빌드가 실패하므로, 같은 경로에 두거나 `Shaders/MeshletShaders.hlsl` 목록과 `Runtime/CustomShaders/VegetationSSS.cs` 에서 뺍니다.
+
+## URP 라이트 수
+
+DLL 의 URP Lit 셰이더는 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` (이 저장소 = 256, URP 기본값) 로 컴파일돼 있습니다. 쓰는 프로젝트의 값이 다르면
+`MeshletUrpLighting` 이 URP Lit 셰이딩을 끄고 근사 Lit (메인 라이트 + SH) 으로 그립니다 (콘솔 경고 + 렌더러 상태에 이유 표시).
+값을 바꾼 프로젝트 (`com.unity.render-pipelines.universal-config` 를 `Packages/` 에 임베드해 수정) 에서는 그 프로젝트에서 `Source~/build.bat` 으로 다시 빌드합니다.
+
+## 제한 사항
+
+- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 / G 버퍼 데칼, 투명 (불투명으로 그림) 은 지원하지 않습니다.
+- URP 내부 필드를 리플렉션으로 읽는 기능이 있어 URP 17.6 에 맞춰져 있습니다 (다른 버전에서는 일부 기능이 꺼질 수 있음).
+- 검증한 GPU 는 RTX 3070 Ti 한 대입니다.
+
+## 문제 해결
+
+- 아무것도 안 그려짐: 그래픽 API 가 D3D12 인지, GPU 가 메시 셰이더를 지원하는지 확인합니다. `MeshletRenderer` 인스펙터의 상태 줄에 이유가 나옵니다.
+- 디버그 색으로 보임: `debugMode` 를 Lit (Material) 로 바꿉니다.
+- LOD 빌드 오류: 에디터 전용 `Editor/Native~/HuskyMeshopt.dll` 이 있는지 확인합니다.
+
+## 서드파티
+
+- [meshoptimizer](https://github.com/zeux/meshoptimizer) v1.3 (MIT, `Source~/ThirdParty/meshoptimizer/LICENSE.md`) — `Editor/Native~/HuskyMeshopt.dll` 은
+  meshoptimizer 소스와 `demo/clusterlod.h` (일부 수정) 로 빌드했습니다.

@@ -1,0 +1,182 @@
+// "HuskyWork/Meshlet Lit" 머티리얼 에디터 (2026-12-01).
+// URP Lit 머티리얼 에디터 (BaseShaderGUI / LitGUI) 와 같은 규칙으로 키워드 / 렌더 큐 / 알파 투 마스크를 정한다 →
+// MeshletMaterialReader (URP Lit 경로) 가 같은 키워드를 읽어 MeshletRenderer 가 같은 값을 쓴다.
+// 보여 주는 항목 = meshlet 이 지원하는 것만 (투명 / 클리어코트 / 하이라이트 · 반사 끄기 없음). 패럴랙스 (Height Map) 는 2026-12-02 추가.
+
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace HuskyLibs.Rendering.MeshShader.Editor
+{
+    public sealed class MeshletLitShaderGUI : ShaderGUI
+    {
+        static readonly string[] k_Workflows = { "Specular", "Metallic" };
+        static readonly string[] k_SmoothnessChannels = { "Metallic / Specular Alpha", "Albedo Alpha" };
+
+        static class Styles
+        {
+            public static readonly GUIContent surfaceOptions = new GUIContent("Surface Options");
+            public static readonly GUIContent surfaceInputs = new GUIContent("Surface Inputs");
+            public static readonly GUIContent detailInputs = new GUIContent("Detail Inputs");
+            public static readonly GUIContent advanced = new GUIContent("Advanced Options");
+            public static readonly GUIContent workflow = new GUIContent("Workflow Mode", "Metallic 또는 Specular (_SPECULAR_SETUP)");
+            public static readonly GUIContent baseMap = new GUIContent("Base Map", "알베도 (RGB), 알파 (A)");
+            public static readonly GUIContent metallicMap = new GUIContent("Metallic Map", "메탈릭 (R), 스무스니스 (A)");
+            public static readonly GUIContent specularMap = new GUIContent("Specular Map", "스페큘러 (RGB), 스무스니스 (A)");
+            public static readonly GUIContent smoothnessSource = new GUIContent("Source", "스무스니스를 읽을 채널");
+            public static readonly GUIContent normalMap = new GUIContent("Normal Map");
+            public static readonly GUIContent heightMap = new GUIContent("Height Map", "패럴랙스 높이 (G) — 표면이 들어가고 나온 것처럼 UV 를 옮긴다 (_PARALLAXMAP)");
+            public static readonly GUIContent occlusionMap = new GUIContent("Occlusion Map", "G 채널");
+            public static readonly GUIContent emissionMap = new GUIContent("Emission Map");
+            public static readonly GUIContent detailMask = new GUIContent("Mask", "디테일 마스크 (A)");
+            public static readonly GUIContent detailAlbedo = new GUIContent("Base Map", "디테일 알베도 ×2 (스케일 ≠ 1 이면 _DETAIL_SCALED)");
+            public static readonly GUIContent detailNormal = new GUIContent("Normal Map");
+            public static readonly GUIContent note = new GUIContent(
+                "UnityMeshShader 표준 Lit 과 1:1 — MeshletRenderer 가 같은 값 / 같은 셰이딩 코드 (MeshletLitShared.hlsl) 를 쓴다. " +
+                "meshlet 이 지원하지 않는 URP Lit 기능 (투명, 라이트맵, 라이트 쿠키 등) 은 없다.");
+        }
+
+        public override void OnGUI(MaterialEditor editor, MaterialProperty[] props)
+        {
+            MaterialProperty P(string name) => FindProperty(name, props, false);
+            var material = (Material)editor.target;
+
+            EditorGUILayout.HelpBox(Styles.note.text, MessageType.None);
+            EditorGUI.BeginChangeCheck();
+
+            // ---- Surface Options ----
+            EditorGUILayout.LabelField(Styles.surfaceOptions, EditorStyles.boldLabel);
+            MaterialProperty workflowProp = P("_WorkflowMode");
+            bool metallic = true;
+            if (workflowProp != null)
+            {
+                EditorGUI.showMixedValue = workflowProp.hasMixedValue;
+                int w = EditorGUILayout.Popup(Styles.workflow, (int)workflowProp.floatValue, k_Workflows);
+                EditorGUI.showMixedValue = false;
+                workflowProp.floatValue = w;
+                metallic = w == 1;
+            }
+            editor.ShaderProperty(P("_Cull"), "Render Face");
+            MaterialProperty alphaClip = P("_AlphaClip");
+            editor.ShaderProperty(alphaClip, "Alpha Clipping");
+            if (alphaClip.floatValue > 0.5f)
+            {
+                EditorGUI.indentLevel++;
+                editor.ShaderProperty(P("_Cutoff"), "Threshold");
+                EditorGUI.indentLevel--;
+            }
+            editor.ShaderProperty(P("_ReceiveShadows"), "Receive Shadows");
+
+            // ---- Surface Inputs ----
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField(Styles.surfaceInputs, EditorStyles.boldLabel);
+            MaterialProperty baseMap = P("_BaseMap");
+            editor.TexturePropertySingleLine(Styles.baseMap, baseMap, P("_BaseColor"));
+            if (metallic)
+            {
+                MaterialProperty map = P("_MetallicGlossMap");
+                editor.TexturePropertySingleLine(Styles.metallicMap, map, map.textureValue == null ? P("_Metallic") : null);
+            }
+            else
+            {
+                MaterialProperty map = P("_SpecGlossMap");
+                editor.TexturePropertySingleLine(Styles.specularMap, map, map.textureValue == null ? P("_SpecColor") : null);
+            }
+            EditorGUI.indentLevel += 2;
+            editor.ShaderProperty(P("_Smoothness"), "Smoothness");
+            MaterialProperty channel = P("_SmoothnessTextureChannel");
+            if (channel != null)
+            {
+                EditorGUI.showMixedValue = channel.hasMixedValue;
+                int c = EditorGUILayout.Popup(Styles.smoothnessSource, (int)channel.floatValue, k_SmoothnessChannels);
+                EditorGUI.showMixedValue = false;
+                channel.floatValue = c;
+            }
+            EditorGUI.indentLevel -= 2;
+            MaterialProperty bump = P("_BumpMap");
+            editor.TexturePropertySingleLine(Styles.normalMap, bump, bump.textureValue != null ? P("_BumpScale") : null);
+            MaterialProperty height = P("_ParallaxMap");   // URP LitGUI DoHeightmapArea
+            if (height != null)
+                editor.TexturePropertySingleLine(Styles.heightMap, height, height.textureValue != null ? P("_Parallax") : null);
+            MaterialProperty occlusion = P("_OcclusionMap");
+            editor.TexturePropertySingleLine(Styles.occlusionMap, occlusion, occlusion.textureValue != null ? P("_OcclusionStrength") : null);
+            if (editor.EmissionEnabledProperty())
+            {
+                EditorGUI.indentLevel += 2;
+                editor.TexturePropertyWithHDRColor(Styles.emissionMap, P("_EmissionMap"), P("_EmissionColor"), false);
+                EditorGUI.indentLevel -= 2;
+            }
+            editor.TextureScaleOffsetProperty(baseMap);
+
+            // ---- Detail Inputs ----
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField(Styles.detailInputs, EditorStyles.boldLabel);
+            editor.TexturePropertySingleLine(Styles.detailMask, P("_DetailMask"));
+            editor.TexturePropertySingleLine(Styles.detailAlbedo, P("_DetailAlbedoMap"), P("_DetailAlbedoMapScale"));
+            editor.TexturePropertySingleLine(Styles.detailNormal, P("_DetailNormalMap"), P("_DetailNormalMapScale"));
+            editor.TextureScaleOffsetProperty(P("_DetailAlbedoMap"));
+
+            // ---- Advanced ----
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField(Styles.advanced, EditorStyles.boldLabel);
+            editor.EnableInstancingField();
+            editor.DoubleSidedGIField();
+            editor.RenderQueueField();
+
+            if (EditorGUI.EndChangeCheck())
+                foreach (Object t in editor.targets)
+                    if (t is Material m)
+                        SetupMaterial(m);
+        }
+
+        public override void ValidateMaterial(Material material) => SetupMaterial(material);
+
+        public override void AssignNewShaderToMaterial(Material material, Shader oldShader, Shader newShader)
+        {
+            // 같은 이름의 프로퍼티 (URP Lit 과 같다) 는 Unity 가 그대로 둔다. URP Lit 의 투명 서피스는 불투명으로 (meshlet 은 불투명만)
+            base.AssignNewShaderToMaterial(material, oldShader, newShader);
+            material.SetOverrideTag("RenderType", "");
+            SetupMaterial(material);
+        }
+
+        static void SetKeyword(Material m, string keyword, bool on)
+        {
+            if (on) m.EnableKeyword(keyword);
+            else m.DisableKeyword(keyword);
+        }
+
+        static bool Has(Material m, string texture) => m.HasProperty(texture) && m.GetTexture(texture) != null;
+
+        /// <summary>URP Lit 에디터와 같은 규칙의 키워드 / 렌더 큐 (MeshletMaterialReader 가 읽는 것과 같은 키워드).</summary>
+        public static void SetupMaterial(Material m)
+        {
+            bool alphaClip = m.GetFloat("_AlphaClip") > 0.5f;
+            SetKeyword(m, "_ALPHATEST_ON", alphaClip);
+            m.SetFloat("_AlphaToMask", alphaClip ? 1f : 0f);   // URP: 알파 클립 + 불투명 → AlphaToMask (MSAA 에서 알파 투 커버리지)
+            m.SetOverrideTag("RenderType", alphaClip ? "TransparentCutout" : "Opaque");
+            if (m.renderQueue < (int)RenderQueue.Transparent)
+                m.renderQueue = alphaClip ? (int)RenderQueue.AlphaTest : (int)RenderQueue.Geometry;
+
+            bool specular = m.GetFloat("_WorkflowMode") < 0.5f;
+            SetKeyword(m, "_SPECULAR_SETUP", specular);
+            SetKeyword(m, "_METALLICSPECGLOSSMAP", Has(m, specular ? "_SpecGlossMap" : "_MetallicGlossMap"));
+            SetKeyword(m, "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A", m.GetFloat("_SmoothnessTextureChannel") > 0.5f);
+            SetKeyword(m, "_NORMALMAP", Has(m, "_BumpMap") || Has(m, "_DetailNormalMap"));
+            SetKeyword(m, "_OCCLUSIONMAP", Has(m, "_OcclusionMap"));
+            if (m.HasProperty("_ParallaxMap"))   // URP LitGUI: 높이 맵이 있으면 _PARALLAXMAP
+                SetKeyword(m, "_PARALLAXMAP", Has(m, "_ParallaxMap"));
+
+            // 이미션: URP 와 같이 GI 플래그 (Emission 체크박스) 로 켜고 끈다
+            MaterialEditor.FixupEmissiveFlag(m);
+            SetKeyword(m, "_EMISSION", (m.globalIlluminationFlags & MaterialGlobalIlluminationFlags.EmissiveIsBlack) == 0);
+
+            bool detail = Has(m, "_DetailAlbedoMap") || Has(m, "_DetailNormalMap");
+            bool scaled = m.GetFloat("_DetailAlbedoMapScale") != 1f;
+            SetKeyword(m, "_DETAIL_MULX2", detail && !scaled);
+            SetKeyword(m, "_DETAIL_SCALED", detail && scaled);
+
+            SetKeyword(m, "_RECEIVE_SHADOWS_OFF", m.GetFloat("_ReceiveShadows") < 0.5f);
+        }
+    }
+}

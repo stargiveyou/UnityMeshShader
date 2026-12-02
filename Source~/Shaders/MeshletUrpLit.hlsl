@@ -1,0 +1,256 @@
+// UnityMeshShader — URP Lit 셰이딩 PS (2026-11-26). URP 17.6 의 라이팅 코드(Lighting.hlsl → UniversalFragmentPBR, 그림자, SH,
+// 반사 프로브, 추가 라이트(Forward+ 클러스터), SSAO, 포그)를 그대로 include 해 DXC 로 컴파일한다 → Unity URP Lit 과 같은 식.
+//
+// 빌드 (build.bat): -HV 2018 (URP 라이브러리는 HLSL 2018 문법) -auto-binding-space 1 -I Build/inc (Packages/... 정션)
+//   URP 가 선언하는 cbuffer / 텍스처 / 샘플러 ($Globals, UnityPerDraw, LightShadows, AdditionalLights, urp_ZBinBuffer ...) 는
+//   레지스터를 지정하지 않았으므로 space1 에 자동 배치된다. 우리 리소스(MeshletRender.hlsl)는 space0 에 명시.
+//   Tools/urp_bindings.py 가 컴파일 결과(-Fc)의 바인딩 표와 cbuffer 레이아웃을 읽어
+//     - Build/UrpBindingsGenerated.h      : space1 레지스터 / 크기 / 샘플러 종류 (플러그인 루트 시그니처·디스크립터)
+//     - Runtime/MeshletUrpLayout.cs       : 스냅샷 버퍼 레이아웃, UnityPerDraw 멤버 오프셋 (C# 이 채움)
+//     - Resources/MeshletUrpSnapshot.compute : URP 가 이 카메라에 설정한 전역 값을 같은 레이아웃으로 버퍼에 복사하는 Unity 컴퓨트
+//   를 만든다. 카메라마다 스냅샷 컴퓨트가 돈 뒤 이 PS 가 그 버퍼를 CBV 로 읽는다 → URP C# 설정 코드를 다시 구현하지 않는다.
+//
+// 키워드: 전역(파이프라인) 키워드는 이 프로젝트 PC_High (Forward+) 구성의 상위 집합으로 고정하고, 꺼진 기능은 데이터로 무력화한다
+//   (SSAO 없음 → 흰 텍스처, 그림자 받지 않음 → 섀도 좌표 z = 2 = BEYOND_SHADOW_FAR, 추가 라이트 / 프로브 0개 → 루프 0회).
+//   포그 모드는 URP 의 dynamic_branch 경로와 같은 런타임 분기 (D.fogMode). 머티리얼 키워드(_NORMALMAP 등)는 MeshletRender.hlsl 의
+//   런타임 플래그(D.materialFlags) 로 LitInput.hlsl InitializeStandardLitSurfaceData 를 그대로 옮긴 함수가 처리한다.
+//   _SPECULAR_SETUP 만 URP BRDF.hlsl 안의 컴파일 분기라 PS 변형으로 (build.bat -D _SPECULAR_SETUP=1).
+
+// ** 규칙 (2026-12-01): 이 PS 에 URP Lit 계산을 추가하면 Unity 셰이더 "HuskyWork/Meshlet Lit" (Shaders/MeshletLit/) 에도 같이 추가한다 —
+//    계산은 MeshletLitShared.hlsl (양쪽 공용), 체크리스트는 Docs/CG-DEV-Study/Meshlet/meshlet-lit-shader.md "기능 추가 규칙".
+
+#define MESHLET_URP_LIT 1       // MeshletRender.hlsl: 커스텀 셰이더의 MeshletTex 를 여기서 정의한다 (URP 전역 밉 바이어스 포함)
+#include "MeshletRender.hlsl"   // 우리 선언 (space0) + AS/MS (이 파일에서는 PS 만 진입점)
+
+// ---- Unity 셰이더 컴파일러가 D3D12 에 주는 환경 ----
+#define SHADER_API_D3D11 1
+#define SHADER_STAGE_FRAGMENT 1
+#define SHADER_TARGET 50
+#define UNITY_VERSION 60060009   // Unity 6000.6.9f1 이 넘기는 값 (에디터 실측, 2026-12-01)
+
+#include "MeshletUrpKeywords.hlsl"   // 전역 키워드 (스냅샷 컴퓨트도 같은 파일을 쓴다)
+
+// ---- 포그: URP USE_DYNAMIC_BRANCH_FOG_KEYWORD 경로와 같은 모양 (if (FOG_LINEAR) ...) ----
+#define FOG_LINEAR_KEYWORD_DECLARED 1
+#define FOG_EXP_KEYWORD_DECLARED 1
+#define FOG_EXP2_KEYWORD_DECLARED 1
+#define FOG_LINEAR (D.fogMode == 1u)
+#define FOG_EXP (D.fogMode == 2u)
+#define FOG_EXP2 (D.fogMode == 3u)
+
+// ---- 레이트레이싱 메인 라이트 그림자 (2026-11-28, MeshletRenderer.rayTracing) ----
+// URP 는 메인 라이트 그림자를 RealtimeLights.hlsl GetMainLight → Shadows.hlsl MainLightShadow 로 구한다. Shadows.hlsl 을 먼저 include 한 뒤
+// 그 이름을 아래 함수로 바꿔 두면 (매크로), 이어서 include 되는 URP 라이팅 코드가 전부 이 함수를 거친다.
+//   D.urpFlags bit4 (URP_FLAG_RT_SHADOW) = 이 드로우는 섀도맵 대신 화면 공간 레이트레이싱 그림자 텍스처를 읽는다
+//   (C# MeshletRayTracing 이 깊이 텍스처에서 픽셀마다 그림자 레이를 쏴 만든 R8 — 같은 픽셀 좌표, 라이트 강도 반영됨).
+//   텍스처는 URP 가 선언해 둔 _ScreenSpaceShadowmapTexture 자리를 쓴다 (space1 자동 배치 → 플러그인이 URP SRV 로 건다).
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+
+#define URP_FLAG_RT_SHADOW 16u
+// DBuffer 데칼 (2026-12-02): D.urpFlags bit5-6 = 이 카메라 URP DBuffer 의 텍스처 수 (0 = 데칼 없음, 1..3 = _DBUFFER_MRT1..3 에 해당).
+// C# 이 색 패스를 기록할 때 URP resourceData.dBuffer 에서 정하고, 텍스처는 space1 SRV _DBufferTexture0..2 (URP DBuffer.hlsl 선언).
+#define URP_FLAG_DBUFFER_SHIFT 5u
+uint MeshletDecalMrt() { return (D.urpFlags >> URP_FLAG_DBUFFER_SHIFT) & 3u; }
+static float2 s_MeshletPixel;   // 이 픽셀의 SV_Position.xy (PS 진입점이 채운다)
+
+half MeshletMainLightShadow(float4 shadowCoord, float3 positionWS, half4 shadowMask, half4 occlusionProbeChannels)
+{
+    if ((D.urpFlags & URP_FLAG_RT_SHADOW) != 0u)
+        return half(LOAD_TEXTURE2D(_ScreenSpaceShadowmapTexture, uint2(s_MeshletPixel)).x);
+    return MainLightShadow(shadowCoord, positionWS, shadowMask, occlusionProbeChannels);
+}
+#define MainLightShadow MeshletMainLightShadow
+
+// ---- 레이트레이싱 추가 라이트 (점 / 스폿) 그림자 (2026-11-30) ----
+// 같은 방식으로 Shadows.hlsl 의 AdditionalLightShadow 를 바꿔 둔다 (RealtimeLights.hlsl GetAdditionalLight 가 부른다).
+//   _MeshletRtAdditionalShadows : 화면 공간 RGBA8 — 채널 하나가 라이트 하나 (슬롯 0..3) 의 그림자 (1 = 밝음, 라이트의 그림자 강도 반영).
+//   _MeshletRtSlotLights        : 슬롯 0..3 이 맡은 추가 라이트 인덱스 (URP _AdditionalLights* 배열의 인덱스, 없으면 -1).
+// 슬롯을 받지 못한 라이트 (다섯 번째부터, 또는 그림자 없는 라이트) 는 URP 섀도맵 경로 그대로.
+// 둘 다 이 PS 가 선언한 전역이라 urp_bindings.py 가 SRV 슬롯 / 스냅샷 복사를 만든다 (C# MeshletRayTracing 이 전역 값을 설정).
+TEXTURE2D(_MeshletRtAdditionalShadows);
+float4 _MeshletRtSlotLights;
+
+half MeshletAdditionalLightShadow(int lightIndex, float3 positionWS, half3 lightDirection, half4 shadowMask, half4 occlusionProbeChannels)
+{
+    if ((D.urpFlags & URP_FLAG_RT_SHADOW) != 0u)
+    {
+        float index = float(lightIndex);
+        float4 slot = float4(_MeshletRtSlotLights.x == index ? 1.0 : 0.0, _MeshletRtSlotLights.y == index ? 1.0 : 0.0,
+                             _MeshletRtSlotLights.z == index ? 1.0 : 0.0, _MeshletRtSlotLights.w == index ? 1.0 : 0.0);
+        if (dot(slot, float4(1.0, 1.0, 1.0, 1.0)) > 0.5)
+            return half(saturate(dot(LOAD_TEXTURE2D(_MeshletRtAdditionalShadows, uint2(s_MeshletPixel)), slot)));
+    }
+    return AdditionalLightShadow(lightIndex, positionWS, lightDirection, shadowMask, occlusionProbeChannels);
+}
+#define AdditionalLightShadow MeshletAdditionalLightShadow
+
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+// 머티리얼 텍스처 (Wrap / Clamp 정적 샘플러, URP SAMPLE_TEXTURE2D = 전역 밉 바이어스 포함)
+half4 MeshletSampleTex(Texture2D tex, uint index, float2 uv)
+{
+    if ((D.textureClampMask & (1u << index)) != 0)
+        return half4(SAMPLE_TEXTURE2D(tex, SamplerClamp, uv));
+    return half4(SAMPLE_TEXTURE2D(tex, SamplerWrap, uv));
+}
+
+// 커스텀 셰이더 (Custom/*.hlsl) 의 텍스처 샘플: 표준 Lit 과 같은 샘플러 / 밉 바이어스
+float4 MeshletTex(Texture2D tex, uint index, float2 uv)
+{
+    return float4(MeshletSampleTex(tex, index, uv));
+}
+
+// ---- Meshlet Lit 표면 / 조명 — Unity 셰이더 "HuskyWork/Meshlet Lit" 과 같은 한 소스 (2026-12-01, Shaders/MeshletLit/MeshletLitShared.hlsl).
+// 여기서는 그 파일이 요구하는 텍스처 샘플 (슬롯 → t5..t9 / t13..t15 / t19, 정적 Wrap / Clamp 샘플러) 과 DrawData → 머티리얼 값만 잇는다.
+half4 MeshletLitSample(uint slot, float2 uv)
+{
+    switch (slot)
+    {
+    case TEX_BASE:          return MeshletSampleTex(BaseMap, TEX_BASE, uv);
+    case TEX_NORMAL:        return MeshletSampleTex(NormalMap, TEX_NORMAL, uv);
+    case TEX_METALLIC:      return MeshletSampleTex(MetallicGlossMap, TEX_METALLIC, uv);
+    case TEX_OCCLUSION:     return MeshletSampleTex(OcclusionMap, TEX_OCCLUSION, uv);
+    case TEX_EMISSION:      return MeshletSampleTex(EmissionMap, TEX_EMISSION, uv);
+    case TEX_DETAIL_MASK:   return MeshletSampleTex(DetailMask, TEX_DETAIL_MASK, uv);
+    case TEX_DETAIL_ALBEDO: return MeshletSampleTex(DetailAlbedoMap, TEX_DETAIL_ALBEDO, uv);
+    case TEX_PARALLAX:      return MeshletSampleTex(ParallaxMap, TEX_PARALLAX, uv);
+    default:                return MeshletSampleTex(DetailNormalMap, TEX_DETAIL_NORMAL, uv);
+    }
+}
+
+#include "../../Shaders/MeshletLit/MeshletLitShared.hlsl"
+
+// DrawData (C# MeshletMaterialReader 가 Unity 머티리얼에서 읽은 값) → 공유 머티리얼 값
+MeshletLitMaterial MeshletLitMaterialFromDrawData()
+{
+    MeshletLitMaterial m;
+    m.flags = D.materialFlags;
+    m.baseColor = half4(D.baseColor);
+    m.baseMapST = D.baseMapST;
+    m.alphaCutoff = half(D.alphaCutoff);
+    m.smoothness = half(D.smoothness);
+    m.metallic = half(D.metallic);
+    m.specColor = half4(D.specColor);
+    m.bumpScale = half(D.bumpScale);
+    m.occlusionStrength = half(D.occlusionStrength);
+    m.emissionColor = half3(D.emissionColor);
+    m.detailAlbedoMapST = D.detailAlbedoMapST;
+    m.detailAlbedoMapScale = half(D.detailAlbedoMapScale);
+    m.detailNormalMapScale = half(D.detailNormalMapScale);
+    m.parallax = half(D.parallax);
+    return m;
+}
+
+// ---- 커스텀 셰이더 (2026-11-27): 셰이더 ID 로 표면 함수 선택 (MeshletShaders.hlsl). 조명 / 그림자 / 포그는 아래 공통 코드 ----
+// 표준 Lit 표면 (알파 클립 없이) — 커스텀 셰이더가 일부만 바꿀 때의 출발점
+SurfaceData MeshletStandardSurface(MeshletPixel i)
+{
+    return MeshletLitSurface(MeshletLitMaterialFromDrawData(), i.uv * D.baseMapST.xy + D.baseMapST.zw, false);
+}
+
+#define MESHLET_SHADER_SURFACE 1
+#include "MeshletShaders.hlsl"   // MeshletCustomSurface
+#undef MESHLET_SHADER_SURFACE
+
+// TransformWorldToShadowCoord (Shadows.hlsl) — _MAIN_LIGHT_SHADOWS(_CASCADE) 키워드 대신 캐스케이드 수(D.urpFlags)로.
+// 받지 않으면 z = 2 → BEYOND_SHADOW_FAR → 감쇠 1 (URP _RECEIVE_SHADOWS_OFF / 그림자 없는 카메라와 같은 결과)
+float4 MeshletShadowCoord(float3 positionWS)
+{
+    uint cascades = D.urpFlags & 7u;
+    if (cascades == 0)
+        return float4(0.0, 0.0, 2.0, 0.0);
+    half cascadeIndex = cascades > 1 ? ComputeCascadeIndex(positionWS) : half(0.0);
+    return float4(mul(_MainLightWorldToShadow[cascadeIndex], float4(positionWS, 1.0)).xyz, 0.0);
+}
+
+// 디버그 오버레이 (ShadeMeshlet 과 같음): 선택한 meshlet 강조, 와이어프레임
+float3 MeshletDebugOverlay(float3 c, uint meshlet, float3 bary)
+{
+    if ((C.flags & FLAG_HIGHLIGHT) != 0 && meshlet != C.selectedMeshlet)
+        c *= 0.15;
+    if ((C.flags & FLAG_WIREFRAME) != 0)
+    {
+        float3 d = fwidth(bary);
+        float3 a = smoothstep(float3(0, 0, 0), d * 1.2, bary);
+        float edge = 1.0 - min(a.x, min(a.y, a.z));
+        c = lerp(c, float3(0.02, 0.02, 0.02), edge * 0.85);
+    }
+    return c;
+}
+
+// LitForwardPass.hlsl LitPassFragment + InitializeInputData + InitializeBakedGIData (URP 17.6, 라이트맵 / 디버그 제외.
+// LOD 크로스페이드는 URP LODFadeCrossFade 대신 meshlet 컷 디더 — LodFadeClip, 2026-12-01)
+// Unlit 머티리얼 (MAT_UNLIT, 2026-12-02) 은 같은 PS 의 앞쪽 분기 = UnlitForwardPass.hlsl UnlitPassFragment (공유 MeshletUnlitSurface / MeshletUnlitShade).
+float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace, bool alphaTest)
+{
+    s_MeshletPixel = v.pos.xy;
+    // 알파 테스트 PSO: LOD 크로스페이드 (URP LitPassFragment 의 LODFadeCrossFade 자리 — 여기서는 표면 계산 전에 버려 비용을 아낀다),
+    // 머티리얼 알파 클립은 MAT_ALPHA_CLIP 일 때만 (크로스페이드만 켠 불투명 머티리얼도 이 PSO)
+    if (alphaTest)
+        LodFadeClip(PrimLodFade(prim), v.pos.xy);
+    const bool materialClip = alphaTest && MaterialAlphaClip();
+    MeshletLitMaterial mat = MeshletLitMaterialFromDrawData();
+    float2 uv = v.uv * mat.baseMapST.xy + mat.baseMapST.zw;   // TRANSFORM_TEX(_BaseMap)
+
+    // ---- Unlit (2026-12-02): 베이스 색 × 인스턴스 틴트 → 데칼 (베이스 색) → SSAO → 포그. Unity 셰이더 "HuskyWork/Meshlet Unlit" 과 같은 소스.
+    // 그 전에는 URP 조명 없는 예전 PS 에서 베이스 색 + 이미션만 (포그 / SSAO / 데칼 / 알파 투 커버리지 없음) ----
+    if ((mat.flags & MAT_UNLIT) != 0u)
+    {
+        half4 unlit = MeshletUnlitSurface(mat, uv, materialClip);
+        half3 unlitColor = unlit.rgb * half3(InstanceTint(v.instance));
+        // 이미션: URP Unlit 에는 없다. 이름에 "Unlit" 이 든 다른 셰이더가 _EMISSION 을 쓰면 예전 PS 처럼 더한다 (Meshlet Unlit 은 끔)
+        if ((mat.flags & MAT_EMISSION) != 0u)
+            unlitColor += (mat.flags & MAT_EMISSION_MAP) != 0u ? MeshletLitSample(TEX_EMISSION, uv).rgb * mat.emissionColor : mat.emissionColor;
+        float3 uc = MeshletUnlitShade(unlitColor, v.pos, v.worldPos, MeshletDecalMrt());
+        return float4(MeshletDebugOverlay(uc, v.meshlet, bary), materialClip && (mat.flags & MAT_ALPHA_TO_COVERAGE) != 0 ? unlit.a : 1.0);
+    }
+
+    // 표면: 표준 Lit (공유 MeshletLitSurface = LitInput.hlsl 과 같은 식) 또는 커스텀 셰이더 (셰이더 ID, Shader Graph PBRForwardPass 와 같은 순서 — 표면 → 알파 클립)
+    uint shaderId = MeshletShaderId();
+    SurfaceData surfaceData;
+    if (shaderId == 0u)
+    {
+        // 패럴랙스 (LitPassFragment 의 ApplyPerPixelDisplacement, 2026-12-02): 탄젠트 공간 뷰 방향을 픽셀에서 (URP Lit 은 정점에서 구해 보간)
+        if ((mat.flags & MAT_PARALLAX) != 0)
+        {
+            half3 viewDirTS = GetViewDirectionTangentSpace(half4(v.tangent), half3(v.normal), GetWorldSpaceNormalizeViewDir(v.worldPos));
+            uv = MeshletLitParallaxUV(mat, viewDirTS, uv);
+        }
+        surfaceData = MeshletLitSurface(mat, uv, materialClip);
+    }
+    else
+    {
+        surfaceData = MeshletCustomSurface(shaderId, MakeMeshletPixel(v, prim, bary, isFrontFace));
+        if (materialClip)
+            surfaceData.alpha = MeshletLitAlphaClip(surfaceData.alpha, mat.alphaCutoff, (mat.flags & MAT_ALPHA_TO_COVERAGE) != 0);
+    }
+    surfaceData.albedo *= half3(InstanceTint(v.instance));  // 인스턴스 틴트 (없으면 1)
+
+    // 등록되지 않은 양면 Shader Graph 머티리얼은 뒷면 노멀을 뒤집는다 (URP Lit / Meshlet Lit 은 뒤집지 않음).
+    // 커스텀 셰이더는 뒤집지 않는다 — 뒷면 처리는 <이름>_NormalTS 가 한다 (Shader Graph 는 늘 탄젠트 프레임을 거친다: _NORMALMAP)
+    uint mf = mat.flags;
+    bool unityFront = (mf & MAT_FLIP_FACING) != 0 ? !isFrontFace : isFrontFace;
+    bool flipBackface = shaderId == 0u && (mf & MAT_DOUBLE_SIDED) != 0 && (mf & MAT_URP_LIT_SHADER) == 0 && !unityFront;
+    bool tangentFrame = shaderId != 0u || (mf & (MAT_NORMAL_MAP | MAT_DETAIL)) != 0;
+    MeshletLitPixel px;
+    px.positionCS = v.pos;
+    px.positionWS = v.worldPos;
+    px.normalWS = v.normal;
+    px.tangentWS = v.tangent;
+    InputData inputData = MeshletLitInputData(px, surfaceData.normalTS, tangentFrame, flipBackface, MeshletShadowCoord(v.worldPos));
+    // DBuffer 데칼 (2026-12-02): URP LitPassFragment / Shader Graph PBRForwardPass 처럼 표준 Lit · 커스텀 셰이더 모두 (bakedGI 앞)
+    float3 c = MeshletDebugOverlay(MeshletLitLighting(inputData, surfaceData, MeshletDecalMrt()), v.meshlet, bary);
+    // URP OutputAlpha (불투명): 알파 투 커버리지가 가능하면 선명화한 알파 (커버리지 마스크가 된다), 아니면 1
+    return float4(c, materialClip && (mf & MAT_ALPHA_TO_COVERAGE) != 0 ? surfaceData.alpha : 1.0);
+}
+
+float4 PSMeshletUrpLit(VertexOut v, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
+{
+    return MeshletUrpLitShade(v, prim, bary, isFrontFace, false);
+}
+
+float4 PSMeshletUrpLitAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
+{
+    return MeshletUrpLitShade(v, prim, bary, isFrontFace, true);
+}

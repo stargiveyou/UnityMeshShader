@@ -1,0 +1,22 @@
+{
+    "name": "UnityMeshShader.Samples",
+    "rootNamespace": "HuskyLibs.Rendering.MeshShader.Samples",
+    "references": [
+        "UnityMeshShader.Runtime",
+        "Unity.Burst",
+        "Unity.Mathematics",
+        "Unity.Collections"
+    ],
+    "includePlatforms": [
+        "Editor",
+        "WindowsStandalone64"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

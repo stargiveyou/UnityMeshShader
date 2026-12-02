@@ -1,0 +1,619 @@
+// Meshlet 레이트레이싱 메인 라이트 그림자 (2026-11-28, MeshletRayTracing.cs). 인라인 레이트레이싱 (RayQuery).
+//
+// CSShadows: 카메라 깊이 텍스처 (URP 프리패스 + meshlet 프리패스) 의 픽셀마다 월드 위치를 복원해 메인 라이트 쪽으로 그림자 레이를 쏜다.
+//   결과 (R8, 1 = 밝음) 는 meshlet URP Lit PS 가 같은 픽셀 좌표로 읽는다 (MeshletUrpLit.hlsl URP_FLAG_RT_SHADOW).
+//   인스턴스 마스크: 0x01 = 불투명 meshlet (Unity 가 넣은 씬 렌더러는 0xFF), 0x02 = 알파 테스트 meshlet 서브메시.
+//   알파 테스트: 후보 삼각형의 InstanceID 상위 8 비트 = 알파 기록 번호 → 삼각형별 UV 표 + 알파 텍스처 배열에서 알파를 읽는다.
+//   씬 렌더러가 섞여 있으면 (Params.w = 1) 두 번에 나눠 쏜다: (1) 마스크 0x01 을 전부 불투명으로 (씬 렌더러의 알파 테스트 머티리얼은 꽉 찬 것으로 본다)
+//   (2) 안 막혔으면 마스크 0x02 로 알파 테스트. (1) 에서 씬 지오메트리는 이 레이에 안 걸렸으므로 (2) 의 후보는 전부 meshlet 알파 인스턴스다.
+//   (히트 셰이더를 쓰는 RayTracingShader 는 인스턴스 5.6 만 개에서 디스패치마다 CPU 13 ms 가 들었다. 그래서 인라인.)
+//   소프트 섀도 (2026-11-30): 라이트 각지름이 0 보다 크면 (Soft.x = tan(반각)) 라이트 원반 안의 방향으로 픽셀당 Soft.y 개의 레이를 쏜다
+//   (픽셀마다 해시로 돌린 R2 수열 — 프레임마다 다른 표본). 결과는 가시도 평균 (노이즈 있음).
+// CSAdditionalShadows (2026-11-30): 추가 라이트 (점 / 스폿) 그림자. 라이트 4 개까지, RGBA8 의 채널 하나가 라이트 하나 (슬롯).
+//   픽셀마다 범위 / 스폿 원뿔 안의 라이트 쪽으로 레이 하나 (하드 섀도, 디노이즈 없음). 결과는 meshlet URP Lit PS 가 읽는다
+//   (MeshletUrpLit.hlsl MeshletAdditionalLightShadow — 슬롯을 맡은 라이트는 섀도맵 대신 이 값을 쓴다).
+// CSShadowsRaw: 같은 레이, 디노이즈 입력용 출력 (x = 가시도, y = 막힌 레이들의 가리개 거리 평균 — 반그림자 너비를 정한다).
+// CSTemporal / CSFilter / CSResolve: 소프트 섀도 디노이즈.
+//   CSTemporal: 지난 프레임 누적 가시도를 다시 투영 (깊이 텍스처의 카메라 기준 위치 → 지난 viewProj, 지난 선형 깊이로 검증 — 모션 벡터 없음)
+//     해 이번 레이 결과와 섞는다 (최대 N 프레임의 지수 평균). 다시 투영은 지터 없는 행렬로 (지터는 픽셀 안 표본 위치의 차이로 두어 누적이
+//     번지지 않게 — 카메라가 멈춰 있으면 같은 픽셀을 그대로 읽는다), 움직일 때는 Catmull-Rom 으로 읽어 반복 보간의 번짐을 줄인다.
+//     그림자 / 가리개 / 라이트가 움직인 곳은 이웃 5×5 의 이번 평균과 지난 평균이 통계 오차보다 크게 다른 것으로 알아내 누적을 줄인다
+//     (잔상 제한). 가리개 거리도 같이 누적한다.
+//     움직이는 물체 (2026-11-30): URP 모션 벡터 텍스처가 있으면 (URP 는 깊이 프리패스 직후에 그린다) 표면이 움직인 픽셀은 그것으로
+//     지난 위치를 찾는다. meshlet 픽셀은 URP 모션 패스가 본 깊이 (_MotionVectorDepthTexture) 와 지금 깊이가 달라서 구별된다 — 거기에
+//     meshlet 모션 패스가 값을 덮어썼을 때만 (URP 가 배경 깊이로 쓴 카메라 모션과 다를 때) 쓴다. 나머지는 카메라 다시 투영 그대로.
+//   CSFilter: 5×5 à-trous (간격 1, 2, 4 …). 가중치 = 월드 거리 가우시안 (σ = 그 픽셀의 반그림자 너비 × 배율 — 반그림자보다 넓게 뭉개지 않는다)
+//     × 깊이 (접평면 예측 잔차) × 가시도 차이 (추정 분산에 비례한 허용 폭). 노이즈가 없는 곳 (이웃까지 완전히 밝음 / 어두움) 은 그대로.
+//   CSResolve: 마지막 필터 단계 + 그림자 강도를 적용해 R8 로 쓴다.
+// CSCopyAlpha: 머티리얼 베이스 맵의 알파 채널을 알파 텍스처 배열의 한 장으로 복사한다 (크기 맞춤, 밉 0).
+#pragma kernel CSShadows
+#pragma kernel CSCopyAlpha
+#pragma kernel CSShadowsRaw
+#pragma kernel CSTemporal
+#pragma kernel CSFilter
+#pragma kernel CSResolve
+#pragma kernel CSAdditionalShadows
+#pragma require inlineraytracing
+
+#include "UnityRayQuery.cginc"
+
+RaytracingAccelerationStructure _MeshletRtScene;
+Texture2D<float> _MeshletRtDepth;
+RWTexture2D<float> _MeshletRtShadow;
+
+float4x4 _MeshletRtInvViewProj;   // meshlet 색 패스와 같은 GPU viewProj (지터 포함) 의 역행렬
+float4 _MeshletRtLight;           // xyz = 라이트 쪽 방향 (월드), w = 그림자 강도
+float4 _MeshletRtCamera;          // xyz = 카메라 위치, w = 깊이 1 에서 픽셀 하나의 월드 크기 x 바이어스 픽셀 수
+float4 _MeshletRtCameraForward;   // xyz = 카메라 전방, w = 최소 바이어스 (월드)
+float4 _MeshletRtParams;          // x = 레이 최대 거리, y = 너비, z = 높이, w = 1 이면 두 번에 나눠 쏜다 (씬 렌더러 포함)
+float4 _MeshletRtAlphaParams;     // x = 알파 기록 수 (0 = 알파 테스트 없음), y = 1 이면 알파 테스트 생략 (진단)
+float4 _MeshletRtSoft;            // x = tan(라이트 각지름 / 2) (0 = 하드 섀도), y = 픽셀당 레이 수, z = 표본 번호 (프레임)
+
+struct AlphaRecord
+{
+    uint firstTriangle;   // _MeshletRtAlphaUvs 에서 이 구간의 첫 삼각형
+    uint slice;           // _MeshletRtAlphaTextures 의 장
+    float cutoff;
+    float alphaScale;
+    float4 st;            // 베이스 맵 타일링 / 오프셋
+};
+StructuredBuffer<AlphaRecord> _MeshletRtAlphaRecords;
+StructuredBuffer<float2> _MeshletRtAlphaUvs;          // 삼각형마다 3 개 (정점 순서 = 인덱스 순서)
+Texture2DArray<float> _MeshletRtAlphaTextures;
+SamplerState sampler_linear_repeat;
+SamplerState sampler_linear_clamp;
+
+bool AlphaPass(uint instanceId, uint primitive, float2 bary)
+{
+    uint count = (uint)_MeshletRtAlphaParams.x;
+    uint index = instanceId >> 16;
+    if (index >= count)
+        return true;   // 기록이 없는 후보 (올 수 없음) 는 꽉 찬 것으로
+    AlphaRecord r = _MeshletRtAlphaRecords[index];
+    uint first = (r.firstTriangle + primitive) * 3;
+    float2 uv = _MeshletRtAlphaUvs[first] * (1.0 - bary.x - bary.y) + _MeshletRtAlphaUvs[first + 1] * bary.x + _MeshletRtAlphaUvs[first + 2] * bary.y;
+    uv = uv * r.st.xy + r.st.zw;
+    float alpha = _MeshletRtAlphaTextures.SampleLevel(sampler_linear_repeat, float3(uv, r.slice), 0) * r.alphaScale;
+    return alpha >= r.cutoff;
+}
+
+// 그림자 레이 하나: 막혔으면 가리개까지의 거리 (처음 찾은 히트 — 가장 가까운 것은 아니다), 아니면 음수
+float TraceShadow(RayDesc ray)
+{
+    bool alphaTest = _MeshletRtAlphaParams.x > 0.5 && _MeshletRtAlphaParams.y < 0.5;
+    float t = -1.0;
+    if (!alphaTest)
+    {
+        UnityRayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(_MeshletRtScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x03, ray);
+        q.Proceed();
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            t = q.CommittedRayT();
+    }
+    else if (_MeshletRtParams.w > 0.5)
+    {
+        UnityRayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> solid;
+        solid.TraceRayInline(_MeshletRtScene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01, ray);
+        solid.Proceed();
+        if (solid.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            t = solid.CommittedRayT();
+        else
+        {
+            UnityRayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+            q.TraceRayInline(_MeshletRtScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02, ray);
+            while (q.Proceed())
+            {
+                if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+                    AlphaPass(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                    q.CommitNonOpaqueTriangleHit();
+            }
+            if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                t = q.CommittedRayT();
+        }
+    }
+    else
+    {
+        // meshlet 만: 한 번에 (불투명 인스턴스는 바로 확정, 알파 인스턴스만 후보로 온다)
+        UnityRayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(_MeshletRtScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x03, ray);
+        while (q.Proceed())
+        {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+                AlphaPass(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                q.CommitNonOpaqueTriangleHit();
+        }
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            t = q.CommittedRayT();
+    }
+    return t;
+}
+
+// 픽셀마다 고정된 [0, 1)² 난수 (PCG 2D)
+float2 PixelHash(uint2 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> 16u);
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> 16u);
+    return float2(v >> 8u) * (1.0 / 16777216.0);
+}
+
+// D3D 뷰포트: 픽셀 y 가 아래로 갈수록 NDC y 는 줄어든다 (래스터라이저가 이 viewProj 로 쓴 것과 같은 대응)
+float3 PixelWorldPosition(uint2 pixel, float depth)
+{
+    float2 ndc = float2((pixel.x + 0.5) / _MeshletRtParams.y * 2.0 - 1.0, 1.0 - (pixel.y + 0.5) / _MeshletRtParams.z * 2.0);
+    float4 world = mul(_MeshletRtInvViewProj, float4(ndc, depth, 1.0));
+    return world.xyz / world.w;
+}
+
+// 이 픽셀의 그림자 레이: x = 가시도 (0..1), y = 막힌 레이들의 가리개 거리 평균 (막힌 레이가 없으면 0)
+float2 ShadowPixel(uint2 pixel)
+{
+    float depth = _MeshletRtDepth.Load(int3(pixel, 0));
+    if (depth <= 0.0 || _MeshletRtLight.w <= 0.0)   // D3D12 reversed Z: 0 = 원평면 (하늘)
+        return float2(1.0, 0.0);
+    float3 position = PixelWorldPosition(pixel, depth);
+
+    // 바이어스: 화면 픽셀의 월드 크기에 비례 (래스터가 그린 LOD 컷과 레벨 0 BLAS 의 어긋남이 화면 오차 τ 픽셀 이하라서) + 최솟값.
+    // 라이트 쪽과 카메라 쪽으로 같이 민다 (깊이 복원 오차 / 스치는 각도).
+    float3 toCamera = _MeshletRtCamera.xyz - position;
+    float eyeDepth = dot(-toCamera, _MeshletRtCameraForward.xyz);
+    float bias = max(_MeshletRtCameraForward.w, eyeDepth * _MeshletRtCamera.w);
+
+    RayDesc ray;
+    ray.Origin = position + (_MeshletRtLight.xyz + normalize(toCamera)) * bias;
+    ray.Direction = _MeshletRtLight.xyz;
+    ray.TMin = 0.0;
+    ray.TMax = _MeshletRtParams.x;
+
+    float tanHalfAngle = _MeshletRtSoft.x;
+    if (tanHalfAngle <= 0.0)
+    {
+        float t = TraceShadow(ray);
+        return t >= 0.0 ? float2(0.0, t) : float2(1.0, 0.0);
+    }
+    // 라이트 원반 (각지름) 안의 방향을 고르게: 픽셀마다 돌린 R2 수열 (Cranley-Patterson) → 원반
+    float3 light = _MeshletRtLight.xyz;
+    float3 tangent = normalize(cross(abs(light.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), light));
+    float3 bitangent = cross(light, tangent);
+    float2 rotation = PixelHash(pixel);
+    uint count = clamp((uint)_MeshletRtSoft.y, 1u, 16u);
+    uint first = (uint)_MeshletRtSoft.z * count;
+    float lit = 0.0, occluder = 0.0;
+    for (uint s = 0; s < count; s++)
+    {
+        float n = (float)(((first + s) & 1023u) + 1u);
+        float2 u = frac(rotation + n * float2(0.7548776662466927, 0.5698402909980532));
+        float radius = sqrt(u.x) * tanHalfAngle;
+        float phi = u.y * 6.283185307179586;
+        ray.Direction = normalize(light + (tangent * cos(phi) + bitangent * sin(phi)) * radius);
+        float t = TraceShadow(ray);
+        if (t >= 0.0)
+            occluder += t;
+        else
+            lit += 1.0;
+    }
+    float blocked = (float)count - lit;
+    return float2(lit / (float)count, blocked > 0.0 ? occluder / blocked : 0.0);
+}
+
+[numthreads(8, 8, 1)]
+void CSShadows(uint3 id : SV_DispatchThreadID)
+{
+    uint2 pixel = id.xy;
+    if (pixel.x >= (uint)_MeshletRtParams.y || pixel.y >= (uint)_MeshletRtParams.z)
+        return;
+    _MeshletRtShadow[pixel] = 1.0 - _MeshletRtLight.w * (1.0 - ShadowPixel(pixel).x);
+}
+
+// ------------------------------------------------------------------
+// 추가 라이트 (점 / 스폿)
+// ------------------------------------------------------------------
+
+RWTexture2D<float4> _MeshletRtAdditional;   // 채널 = 슬롯 0..3 (1 = 밝음, 그림자 강도 반영)
+float4 _MeshletRtAddPosition[4];            // xyz = 라이트 위치, w = 범위
+float4 _MeshletRtAddDirection[4];           // xyz = 스폿 전방 (정규화), w = cos(바깥 반각) — 점 라이트는 -2 (원뿔 판정 없음)
+float4 _MeshletRtAddParams[4];              // x = 그림자 강도, y = 라이트 앞에서 레이를 멈추는 거리 (라이트의 섀도 근평면)
+float4 _MeshletRtAddCount;                  // x = 라이트 수 (0..4)
+
+[numthreads(8, 8, 1)]
+void CSAdditionalShadows(uint3 id : SV_DispatchThreadID)
+{
+    uint2 pixel = id.xy;
+    if (pixel.x >= (uint)_MeshletRtParams.y || pixel.y >= (uint)_MeshletRtParams.z)
+        return;
+    float4 result = 1.0;
+    float depth = _MeshletRtDepth.Load(int3(pixel, 0));
+    if (depth > 0.0)
+    {
+        float3 position = PixelWorldPosition(pixel, depth);
+        // 바이어스: 메인 라이트와 같은 식 (픽셀의 월드 크기에 비례 + 최솟값), 라이트 쪽과 카메라 쪽으로
+        float3 toCamera = _MeshletRtCamera.xyz - position;
+        float eyeDepth = dot(-toCamera, _MeshletRtCameraForward.xyz);
+        float bias = max(_MeshletRtCameraForward.w, eyeDepth * _MeshletRtCamera.w);
+        float3 towardCamera = normalize(toCamera);
+        uint count = min((uint)_MeshletRtAddCount.x, 4u);
+        for (uint s = 0; s < count; s++)
+        {
+            float3 toLight = _MeshletRtAddPosition[s].xyz - position;
+            float distanceToLight = length(toLight);
+            if (distanceToLight >= _MeshletRtAddPosition[s].w || distanceToLight < 1e-4)
+                continue;   // 범위 밖 — 어차피 빛이 닿지 않는다
+            float3 direction = toLight / distanceToLight;
+            if (dot(-direction, _MeshletRtAddDirection[s].xyz) < _MeshletRtAddDirection[s].w)
+                continue;   // 스폿 원뿔 밖
+            RayDesc ray;
+            ray.Origin = position + (direction + towardCamera) * bias;
+            ray.Direction = direction;
+            ray.TMin = 0.0;
+            ray.TMax = distanceToLight - bias - _MeshletRtAddParams[s].y;   // 라이트 바로 앞까지
+            if (ray.TMax > 0.0 && TraceShadow(ray) >= 0.0)
+                result -= float4(s == 0u ? 1.0 : 0.0, s == 1u ? 1.0 : 0.0, s == 2u ? 1.0 : 0.0, s == 3u ? 1.0 : 0.0) * _MeshletRtAddParams[s].x;
+        }
+    }
+    _MeshletRtAdditional[pixel] = saturate(result);
+}
+
+// ------------------------------------------------------------------
+// 디노이즈
+// ------------------------------------------------------------------
+
+RWTexture2D<float2> _MeshletRtRawOut;       // CSShadowsRaw: x = 가시도, y = 가리개 거리 (0 = 막힌 레이 없음)
+Texture2D<float2> _MeshletRtRaw;            // 이번 프레임 레이 결과
+Texture2D<float4> _MeshletRtAccumPrev;      // 지난 프레임: x = 누적 가시도, y = 누적 프레임 수, z = 가리개 거리 (0 = 없음)
+Texture2D<float> _MeshletRtLinearPrev;      // 지난 프레임 선형 (눈) 깊이, 하늘 = 0
+RWTexture2D<float4> _MeshletRtAccum;        // 이번 프레임 누적
+RWTexture2D<float> _MeshletRtLinear;        // 이번 프레임 선형 깊이
+RWTexture2D<float2> _MeshletRtWorkOut;      // x = 가시도, y = 그 추정값의 분산 (0 = 필터하지 않는다)
+Texture2D<float2> _MeshletRtWorkIn;
+Texture2D<float> _MeshletRtLinearIn;        // CSFilter / CSResolve: 이번 프레임 선형 깊이
+Texture2D<float4> _MeshletRtAccumIn;        // CSFilter / CSResolve: 이번 프레임 누적 (가리개 거리)
+
+float4x4 _MeshletRtReprojectInv;  // 이번 프레임: 지터 없는 GPU viewProj (카메라 기준 — 뷰 행렬의 이동 성분 없음) 의 역행렬
+float4x4 _MeshletRtPrevViewProj;  // 지난 프레임의 지터 없는 GPU viewProj (지난 카메라 기준)
+float4 _MeshletRtPrevCamera;      // xyz = 이번 카메라 위치 − 지난 카메라 위치, w = 1 이면 지난 프레임 누적을 쓸 수 있다
+float4 _MeshletRtPrevForward;     // w = 최대 누적 프레임 수
+float4 _MeshletRtDepthParams;     // x, y: 눈 깊이 = y / (장치 깊이 + x) (GPU 투영 행렬의 m22, m23), z = 픽셀당 레이 수,
+                                  // w = 진단 출력: 1 = 다시 투영한 자리의 지난 깊이 (쌍선형) 와 예상 깊이의 상대 오차 / 0.4 %,
+                                  //     2 = 모션 벡터 위치와 카메라 다시 투영 위치의 거리 / 4 px, 3 = 모션 벡터로 다시 투영한 픽셀 (1)
+Texture2D<float2> _MeshletRtMotion;       // URP _MotionVectorTexture: 지난 UV = UV − 값
+Texture2D<float> _MeshletRtMotionDepth;   // URP _MotionVectorDepthTexture: 모션 패스가 본 장치 깊이 (meshlet 프리패스 앞)
+float4 _MeshletRtMotionParams;    // x = 1 이면 위 두 텍스처가 유효
+float4 _MeshletRtFilter;          // x = à-trous 간격 (픽셀, 0 = 필터 없이 복사), y = 가시도 차이 허용 배율, z = 깊이 1 에서 픽셀 하나의 월드 크기,
+                                  // w = 가리개 거리 → 필터 σ (월드) 배율 (= 2 tan(반각) × 반그림자 너비 대비 비율)
+
+[numthreads(8, 8, 1)]
+void CSShadowsRaw(uint3 id : SV_DispatchThreadID)
+{
+    uint2 pixel = id.xy;
+    if (pixel.x >= (uint)_MeshletRtParams.y || pixel.y >= (uint)_MeshletRtParams.z)
+        return;
+    _MeshletRtRawOut[pixel] = ShadowPixel(pixel);
+}
+
+float EyeDepth(float deviceDepth)
+{
+    return _MeshletRtDepthParams.y / (deviceDepth + _MeshletRtDepthParams.x);
+}
+
+float MinAbs(float a, float b)
+{
+    return abs(a) < abs(b) ? a : b;
+}
+
+// 카메라 움직임만으로 다시 투영: xy = 지난 프레임의 픽셀 좌표 (중심 기준), z = 그때의 눈 깊이 (원근 투영의 w. 0 이하면 카메라 뒤).
+// 카메라 기준 위치 (지터 없는 행렬 — 큰 월드 좌표의 float 오차도 없다) → 지난 프레임의 클립 공간
+float3 CameraReproject(int2 pixel, float deviceDepth)
+{
+    float2 ndcNow = float2((pixel.x + 0.5) / _MeshletRtParams.y * 2.0 - 1.0, 1.0 - (pixel.y + 0.5) / _MeshletRtParams.z * 2.0);
+    float4 relative = mul(_MeshletRtReprojectInv, float4(ndcNow, deviceDepth, 1.0));
+    float4 clip = mul(_MeshletRtPrevViewProj, float4(relative.xyz / relative.w + _MeshletRtPrevCamera.xyz, 1.0));
+    float2 ndc = clip.xy / max(abs(clip.w), 1e-6);
+    return float3(float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * _MeshletRtParams.yz - 0.5, clip.w);
+}
+
+[numthreads(8, 8, 1)]
+void CSTemporal(uint3 id : SV_DispatchThreadID)
+{
+    int2 size = int2((int)_MeshletRtParams.y, (int)_MeshletRtParams.z);
+    int2 pixel = int2(id.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+    float depth = _MeshletRtDepth.Load(int3(pixel, 0));
+    if (depth <= 0.0)
+    {
+        _MeshletRtAccum[pixel] = float4(1.0, 0.0, 0.0, 0.0);
+        _MeshletRtLinear[pixel] = 0.0;
+        _MeshletRtWorkOut[pixel] = float2(_MeshletRtDepthParams.w > 0.5 ? 0.0 : 1.0, 0.0);   // 진단 출력에서는 하늘 = 0
+        return;
+    }
+    float z = EyeDepth(depth);
+    float2 raw = _MeshletRtRaw.Load(int3(pixel, 0));
+
+    // 이웃 5×5 의 이번 평균 가시도 / 가리개 거리
+    float meanRaw = 0.0, distanceSum = 0.0, distanceCount = 0.0;
+    int ox, oy;
+    for (oy = -2; oy <= 2; oy++)
+    {
+        for (ox = -2; ox <= 2; ox++)
+        {
+            float2 r = _MeshletRtRaw.Load(int3(clamp(pixel + int2(ox, oy), int2(0, 0), size - 1), 0));
+            meanRaw += r.x;
+            if (r.y > 0.0)
+            {
+                distanceSum += r.y;
+                distanceCount += 1.0;
+            }
+        }
+    }
+    // 이웃 25 픽셀의 레이가 전부 밝거나 전부 막혔는가 (변화 감지에 쓴다)
+    bool uniformRaw = meanRaw < 0.001 || meanRaw > 24.999;
+    meanRaw = uniformRaw ? (meanRaw > 12.5 ? 1.0 : 0.0) : meanRaw * (1.0 / 25.0);
+    float occluder = distanceCount > 0.0 ? distanceSum / distanceCount : 0.0;
+
+    // 화면 방향 깊이 기울기 (가장자리를 넘지 않게 좌우 / 상하 중 작은 쪽)
+    float zl = EyeDepth(_MeshletRtDepth.Load(int3(max(pixel.x - 1, 0), pixel.y, 0)));
+    float zr = EyeDepth(_MeshletRtDepth.Load(int3(min(pixel.x + 1, size.x - 1), pixel.y, 0)));
+    float zu = EyeDepth(_MeshletRtDepth.Load(int3(pixel.x, max(pixel.y - 1, 0), 0)));
+    float zd = EyeDepth(_MeshletRtDepth.Load(int3(pixel.x, min(pixel.y + 1, size.y - 1), 0)));
+    float slope = max(abs(MinAbs(zr - z, z - zl)), abs(MinAbs(zd - z, z - zu)));
+
+    float3 history = 0.0;
+    float historyWeight = 0.0, meanHistory = 0.0, debugValue = 1.0;
+    if (_MeshletRtPrevCamera.w > 0.5)
+    {
+        float3 camera = CameraReproject(pixel, depth);
+        bool usable = camera.z > 0.0;
+        float2 at = camera.xy;                // 지난 프레임의 픽셀 좌표 (중심 기준)
+        float expected = camera.z;            // 지난 프레임의 눈 깊이
+        float tolerance = (z * 0.002 + slope * 1.5) * max(1.0, expected / z);
+        // 움직이는 표면: URP 모션 벡터가 이 픽셀에 유효하고 카메라 다시 투영과 다르면 그것으로 지난 위치를 찾는다
+        float debugMotion = 0.0, debugMoving = 0.0;
+        if (_MeshletRtMotionParams.x > 0.5)
+        {
+            float2 motion = _MeshletRtMotion.Load(int3(pixel, 0)) * float2(size);   // 픽셀 단위
+            float depth0 = _MeshletRtMotionDepth.Load(int3(pixel, 0));
+            bool valid;
+            if (abs(EyeDepth(depth0) - z) <= z * 0.005)
+                valid = true;   // URP 모션 패스가 본 표면 = 지금 표면 (URP 렌더러 — 움직이는 것은 URP 가 오브젝트 모션을 그렸다)
+            else
+            {
+                // meshlet 픽셀 (URP 모션 패스 뒤에 깊이 프리패스가 그림): URP 가 배경 깊이 (하늘이면 원평면 = 0) 로 쓴 카메라 모션이
+                // 그대로면 쓸 수 없고, 값이 다르면 meshlet 모션 패스가 덮어쓴 것
+                float3 background = CameraReproject(pixel, depth0);
+                valid = any(abs(motion - (float2(pixel) - background.xy)) > 0.25);
+            }
+            float2 atMotion = float2(pixel) - motion;
+            debugMotion = saturate(length(atMotion - camera.xy) / 4.0);
+            if (valid && (!usable || any(abs(atMotion - camera.xy) > 0.25)))
+            {
+                usable = true;
+                at = atMotion;
+                expected = z;                         // 지난 깊이를 모른다 → 지금 깊이 근처면 받아들인다
+                tolerance = z * 0.05 + slope * 2.0;
+                debugMoving = 1.0;
+            }
+        }
+        if (_MeshletRtDepthParams.w > 2.5)
+            debugValue = debugMoving;
+        else if (_MeshletRtDepthParams.w > 1.5)
+            debugValue = debugMotion;
+        if (usable)
+        {
+            if (all(abs(at - floor(at + 0.5)) < 0.02))
+                at = floor(at + 0.5);   // 거의 픽셀 중심 (멈춘 카메라): 보간하지 않고 그 픽셀을 그대로
+            if (_MeshletRtDepthParams.w > 0.5 && _MeshletRtDepthParams.w < 1.5)
+            {
+                int2 c0 = clamp(int2(floor(at)), int2(0, 0), size - 2);
+                float2 ff = saturate(at - float2(c0));
+                float z00 = _MeshletRtLinearPrev.Load(int3(c0, 0)), z10 = _MeshletRtLinearPrev.Load(int3(c0 + int2(1, 0), 0));
+                float z01 = _MeshletRtLinearPrev.Load(int3(c0 + int2(0, 1), 0)), z11 = _MeshletRtLinearPrev.Load(int3(c0 + int2(1, 1), 0));
+                debugValue = saturate(abs(lerp(lerp(z00, z10, ff.x), lerp(z01, z11, ff.x), ff.y) - expected) / (expected * 0.004));
+            }
+            int2 corner = int2(floor(at));
+            float2 f = at - float2(corner);
+            float4 central[4];
+            float lowest = 1.0, highest = 0.0;
+            int valid = 0;
+            for (int t = 0; t < 4; t++)
+            {
+                int2 o = int2(t & 1, t >> 1);
+                int2 q = corner + o;
+                central[t] = 0.0;
+                if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y)
+                    continue;
+                float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+                float zq = _MeshletRtLinearPrev.Load(int3(q, 0));
+                if (zq <= 0.0 || abs(zq - expected) > tolerance)
+                    continue;
+                float4 a = _MeshletRtAccumPrev.Load(int3(q, 0));
+                central[t] = a;
+                lowest = min(lowest, a.x);
+                highest = max(highest, a.x);
+                valid++;
+                // 가리개 거리는 있는 것끼리만 평균하고 싶지만, 여기서는 가시도와 같은 가중치로 (0 = 없음 이 섞이면 조금 작아진다 → 덜 뭉갠다)
+                history += a.xyz * w;
+                historyWeight += w;
+            }
+            // 가운데 4 개가 모두 유효하고 보간이 필요하면: 가시도는 Catmull-Rom (4×4) 으로 — 프레임마다 쌍선형으로 다시 읽으면 그림자가 번진다.
+            // 바깥 12 개는 깊이를 검증하지 않는 대신 결과를 가운데 4 개의 범위로 자른다 (링잉 / 다른 면의 값 차단).
+            if (valid == 4 && any(f > 0.0) && lowest < highest &&
+                corner.x >= 1 && corner.y >= 1 && corner.x + 2 < size.x && corner.y + 2 < size.y)
+            {
+                float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+                float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+                float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+                float2 w3 = f * f * (-0.5 + 0.5 * f);
+                float wx[4] = { w0.x, w1.x, w2.x, w3.x };
+                float wy[4] = { w0.y, w1.y, w2.y, w3.y };
+                float sharp = 0.0;
+                for (int j = 0; j < 4; j++)
+                {
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float value = (i == 1 || i == 2) && (j == 1 || j == 2)
+                            ? central[(i - 1) + (j - 1) * 2].x
+                            : _MeshletRtAccumPrev.Load(int3(corner + int2(i - 1, j - 1), 0)).x;
+                        sharp += value * wx[i] * wy[j];
+                    }
+                }
+                history.x = clamp(sharp, lowest, highest) * historyWeight;
+            }
+            if (historyWeight > 0.01)
+            {
+                // 지난 프레임의 같은 5×5 이웃 평균 (다시 투영한 자리 둘레)
+                int2 nearest = int2(floor(at + 0.5));
+                float n = 0.0;
+                for (oy = -2; oy <= 2; oy++)
+                {
+                    for (ox = -2; ox <= 2; ox++)
+                    {
+                        int2 q = nearest + int2(ox, oy);
+                        if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y)
+                            continue;
+                        meanHistory += _MeshletRtAccumPrev.Load(int3(q, 0)).x;
+                        n += 1.0;
+                    }
+                }
+                meanHistory = n > 0.0 ? meanHistory / n : meanRaw;
+            }
+        }
+    }
+
+    float samples = max(1.0, _MeshletRtDepthParams.z);
+    float count = 1.0, visibility = raw.x;
+    if (historyWeight > 0.01)
+    {
+        history /= historyWeight;
+        // 변화 감지: 이웃 평균이 표본 오차 (25 픽셀 평균의 표준편차) 보다 크게 달라졌으면 지난 값이 낡았다 → 그만큼 이번 값 쪽으로
+        float deviation = sqrt(max(meanHistory * (1.0 - meanHistory), meanRaw * (1.0 - meanRaw)) / (25.0 * samples));
+        float threshold = 3.0 * deviation + 0.03;
+        float change = saturate((abs(meanRaw - meanHistory) - threshold) / threshold);
+        // 이웃의 레이가 전부 밝음 (또는 전부 막힘) 인데 지난 평균으로는 그럴 확률이 1 % 도 안 되면 그림자가 지나간 것 → 지난 값을 버린다
+        float limit = pow(0.01, 1.0 / (25.0 * samples));
+        if (uniformRaw && (meanRaw > 0.5 ? meanHistory < limit : meanHistory > 1.0 - limit))
+            change = 1.0;
+        count = min(history.y + 1.0, max(1.0, _MeshletRtPrevForward.w));
+        float alpha = lerp(1.0 / count, 1.0, change);
+        // 이웃의 레이가 전부 같은 값인데 지난 평균이 조금 다르면 (그림자가 지나간 자리의 옅은 잔상) 더 빨리 따라간다
+        if (uniformRaw && abs(meanRaw - meanHistory) > 0.02)
+            alpha = max(alpha, 0.25);
+        count = 1.0 / alpha;
+        visibility = lerp(history.x, raw.x, alpha);
+        // 가리개 거리: 이번에 막힌 레이가 있으면 섞고, 없으면 지난 값을 둔다 (완전히 밝아졌으면 버린다)
+        if (occluder > 0.0)
+            occluder = history.z > 0.0 ? lerp(history.z, occluder, max(alpha, 0.2)) : occluder;
+        else
+            occluder = meanRaw >= 1.0 && visibility > 0.999 ? 0.0 : history.z;
+    }
+
+    // 분산: 레이 하나는 0 / 1 이라 평균 p 와 표본 수 n 으로 정해진다. p 가 0 / 1 이어도 표본이 적으면 확신할 수 없다 (라플라스 보정).
+    // 노이즈가 없는 곳 (이 픽셀도 이웃도 완전히 밝음 / 어두움) 이거나 가리개 거리를 모르면 0 → 필터하지 않는다.
+    float variance = 0.0;
+    bool noisy = meanRaw * (1.0 - meanRaw) > 0.0 || visibility * (1.0 - visibility) > 1e-4;
+    if (noisy && occluder > 0.0)
+    {
+        float n = count * samples;
+        float p = (visibility * n + 1.0) / (n + 2.0);
+        variance = p * (1.0 - p) / (n + 3.0);
+    }
+
+    if (_MeshletRtDepthParams.w > 0.5)
+    {
+        visibility = debugValue;
+        variance = 0.0;
+    }
+    _MeshletRtAccum[pixel] = float4(visibility, count, occluder, 0.0);
+    _MeshletRtLinear[pixel] = z;
+    _MeshletRtWorkOut[pixel] = float2(visibility, variance);
+}
+
+float2 FilterPixel(int2 pixel, int2 size)
+{
+    float2 center = _MeshletRtWorkIn.Load(int3(pixel, 0));
+    int stride = (int)_MeshletRtFilter.x;
+    if (stride <= 0 || center.y <= 0.0)
+        return center;   // 노이즈 없음 (완전히 밝음 / 어두움, 하늘) — 그대로
+    float z = _MeshletRtLinearIn.Load(int3(pixel, 0));
+    // 필터 반경 (월드): 반그림자 너비 (가리개 거리 × 2 tan(반각)) 에 비례 — 그보다 넓게 뭉개면 그림자 모양이 번진다
+    float sigma = _MeshletRtAccumIn.Load(int3(pixel, 0)).z * _MeshletRtFilter.w;
+    float pixelSize = z * _MeshletRtFilter.z;
+    if ((float)stride * pixelSize > 3.0 * sigma)
+        return center;   // 이 간격의 이웃은 전부 반경 밖
+    float zl = _MeshletRtLinearIn.Load(int3(max(pixel.x - 1, 0), pixel.y, 0));
+    float zr = _MeshletRtLinearIn.Load(int3(min(pixel.x + 1, size.x - 1), pixel.y, 0));
+    float zu = _MeshletRtLinearIn.Load(int3(pixel.x, max(pixel.y - 1, 0), 0));
+    float zd = _MeshletRtLinearIn.Load(int3(pixel.x, min(pixel.y + 1, size.y - 1), 0));
+    float2 gradient = float2(MinAbs(zr - z, z - zl), MinAbs(zd - z, z - zu));
+    float visibilityScale = 1.0 / (_MeshletRtFilter.y * sqrt(center.y) + 1e-3);
+    float distanceScale = 0.5 / (sigma * sigma);
+    static const float taps[3] = { 0.375, 0.25, 0.0625 };
+
+    float sumVisibility = 0.0, sumVariance = 0.0, sumWeight = 0.0;
+    for (int oy = -2; oy <= 2; oy++)
+    {
+        for (int ox = -2; ox <= 2; ox++)
+        {
+            int2 offset = int2(ox, oy) * stride;
+            int2 q = pixel + offset;
+            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y)
+                continue;
+            float2 v = _MeshletRtWorkIn.Load(int3(q, 0));
+            float zq = _MeshletRtLinearIn.Load(int3(q, 0));
+            if (zq <= 0.0)
+                continue;   // 하늘
+            // 월드 거리 (뷰 공간: 화면 방향 = 픽셀 차이 × 그 깊이의 픽셀 크기, 깊이 방향 = 깊이 차이)
+            float3 delta = float3(float2(offset) * pixelSize, zq - z);
+            float wd = exp(-dot(delta, delta) * distanceScale);
+            // 깊이: 이 픽셀의 접평면이 예측한 깊이와의 차이 (기울어진 면을 따라가도 가중치가 줄지 않게)
+            float predicted = dot(gradient, float2(offset));
+            float wz = exp(-abs(zq - z - predicted) / (z * 0.01 + abs(predicted) * 0.1 + 1e-4));
+            float wv = exp(-abs(v.x - center.x) * visibilityScale);
+            float w = taps[abs(ox)] * taps[abs(oy)] * wd * wz * wv;
+            sumVisibility += v.x * w;
+            // 분산 0 인 이웃 (필터하지 않는 곳) 은 확실한 값 — 그대로 0 으로 섞는다
+            sumVariance += v.y * w * w;
+            sumWeight += w;
+        }
+    }
+    // 가운데 픽셀의 가중치는 늘 0.14 이상이라 sumWeight > 0. 분산은 0 이 되면 다음 단계가 건너뛰므로 아주 작은 값으로 받친다
+    return float2(sumVisibility / sumWeight, max(sumVariance / (sumWeight * sumWeight), 1e-7));
+}
+
+[numthreads(8, 8, 1)]
+void CSFilter(uint3 id : SV_DispatchThreadID)
+{
+    int2 size = int2((int)_MeshletRtParams.y, (int)_MeshletRtParams.z);
+    int2 pixel = int2(id.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+    _MeshletRtWorkOut[pixel] = FilterPixel(pixel, size);
+}
+
+[numthreads(8, 8, 1)]
+void CSResolve(uint3 id : SV_DispatchThreadID)
+{
+    int2 size = int2((int)_MeshletRtParams.y, (int)_MeshletRtParams.z);
+    int2 pixel = int2(id.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+    float visibility = saturate(FilterPixel(pixel, size).x);
+    _MeshletRtShadow[pixel] = 1.0 - _MeshletRtLight.w * (1.0 - visibility);
+}
+
+Texture2D<float4> _MeshletRtAlphaSource;
+RWTexture2DArray<float> _MeshletRtAlphaTarget;
+float4 _MeshletRtAlphaCopy;   // x = 장, y = 한 변 크기
+
+[numthreads(8, 8, 1)]
+void CSCopyAlpha(uint3 id : SV_DispatchThreadID)
+{
+    uint size = (uint)_MeshletRtAlphaCopy.y;
+    if (id.x >= size || id.y >= size)
+        return;
+    float2 uv = (float2(id.xy) + 0.5) / (float)size;
+    _MeshletRtAlphaTarget[uint3(id.xy, (uint)_MeshletRtAlphaCopy.x)] = _MeshletRtAlphaSource.SampleLevel(sampler_linear_clamp, uv, 0).a;
+}

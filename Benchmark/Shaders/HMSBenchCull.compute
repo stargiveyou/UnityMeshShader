@@ -1,0 +1,22 @@
+// 인스턴싱 벤치마크 (2026-11-30): DrawMeshInstancedIndirect 용 GPU 프러스텀 컬링. 인스턴스 바운딩 구 vs 6 평면 → Append (원본 인덱스).
+#pragma kernel CSCull
+
+StructuredBuffer<float4> _HmsSpheres;
+AppendStructuredBuffer<uint> _HmsVisibleOut;
+float4 _HmsPlanes[6];
+uint _HmsCount;
+
+[numthreads(64, 1, 1)]
+void CSCull(uint id : SV_DispatchThreadID)
+{
+    if (id >= _HmsCount)
+        return;
+    float4 s = _HmsSpheres[id];
+    [unroll]
+    for (int i = 0; i < 6; i++)
+    {
+        if (dot(_HmsPlanes[i].xyz, s.xyz) + _HmsPlanes[i].w < -s.w)
+            return;
+    }
+    _HmsVisibleOut.Append(id);
+}

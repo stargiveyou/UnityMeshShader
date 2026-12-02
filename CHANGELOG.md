@@ -1,0 +1,278 @@
+# Changelog
+
+`com.huskylibs.rendering.meshshader` (HuskyLibs Mesh Shader) 패키지의 버전별 작업 기록.
+형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) 를 따르고, 항목은 추가 / 변경 / 수정 / 검증 (그 버전에서 확인한 것) / 알려진 문제.
+
+<!--
+관리 메모 (패키지 뷰에는 보이지 않음):
+- 이 파일이 원본이다. Source~/Tools/make_package.py 가 패키지 루트에 그대로 넣고, 맨 위 "## [X.Y.Z]" 항목의 버전을 패키지 버전으로 쓴다
+  (--version 을 주면 맨 위 항목과 같아야 한다).
+- 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
+-->
+
+## [Unreleased]
+
+Meshlet Unlit 셰이더, 네이티브 Unlit 을 URP Unlit 과 같은 식으로. (다음 버전을 만들 때 이 제목을 "[X.Y.Z] - 날짜" 로 바꾼다)
+
+### 추가
+- **Meshlet Unlit 셰이더** `Shader "HuskyWork/Meshlet Unlit"` (`Shaders/MeshletUnlit/`, 기본 머티리얼 `HuskyWork_Meshlet Unlit.mat`) + 머티리얼 에디터 `MeshletUnlitShaderGUI`.
+  - URP Unlit 과 같은 프로퍼티 (불투명만), 색 패스 코드는 네이티브와 같은 파일 (`MeshletLitShared.hlsl` `MeshletUnlitSurface` / `MeshletUnlitShade`).
+  - URP Unlit 과 달리 ShadowCaster 패스가 있다 (MeshletRenderer 처럼 렌더러의 Cast Shadows 로 그림자를 드리운다).
+
+### 변경
+- **네이티브 Unlit** (셰이더 이름에 "Unlit" — URP Unlit 포함): URP 조명 없는 근사 PS (베이스 색 + 이미션) 대신 URP Lit PS 의 Unlit 분기로 그린다.
+  - 식은 URP `UnlitPassFragment` 와 같다: 베이스 색 → 알파 클립 (MSAA 알파 투 커버리지) → DBuffer 데칼 (베이스 색) → SSAO → 포그.
+  - PSO / 구조체는 그대로다. URP 조명을 쓸 수 없을 때와 디버그 뷰는 예전 PS.
+- URP Unlit / Meshlet Unlit 머티리얼은 SSAO 프리패스에서 양면 뒷면 노멀을 뒤집지 않는다 (URP `UnlitDepthNormalsPass` 와 같음).
+
+### 검증
+- `meshletUnlitShaderTest` (DLSS 선택, SSAO 켬): MeshRenderer 에서 Meshlet Unlit == URP Unlit (픽셀 동일, 포그만 66 픽셀 1/255), meshlet 에서 두 머티리얼 동일.
+- URP Unlit MeshRenderer vs MeshletRenderer: 텍스처 50.6 → 67.1, 단색 (SSAO) 42.9 → 57.2, 포그 21.3 → 62.8, 데칼 2.6 → 50.4, 알파 클립 35.5 → 42.5, 알파 클립 MSAA 4 25.8 → 48.5 dB.
+- URP Lit 머티리얼은 바이트 동일: regressionCapture 28/28, `meshletLitShaderTest` 보고서 동일. LOD 캡처 36/38 (다른 2 장 = Hull 의 URP Unlit 발광 서브메시에 SSAO — 의도한 변화).
+
+## [0.7.0] - 2026-12-02
+
+URP DBuffer 데칼, URP 전역 밉 바이어스 수정.
+
+### 추가
+- **DBuffer 데칼**: URP Decal 렌더러 기능 (DBuffer 기법) 의 데칼이 MeshletRenderer 에도 그려진다 (네이티브 + Meshlet Lit).
+  - 깊이 프리패스: 카메라에 보이는 데칼 투영기가 있으면 SSAO 프리패스와 같은 패스를 그 데칼 깊이까지 넣는다 (`MeshletDecals`).
+    URP 투영기가 meshlet 의 깊이 / 노멀을 보고 meshlet 표면에 데칼을 그린다. Decal Layers 면 렌더러 레이어를 URP 렌더링 레이어 텍스처에도 쓴다 (MRT).
+  - 색 패스: URP `_DBufferTexture0..2` 를 URP `ApplyDecalToSurfaceData` 와 같은 식으로 섞는다 (`MeshletLitApplyDecals`).
+    DBuffer 구성 (Albedo / + Normal / + MAOS) 은 런타임에 따른다 (PS 변형이 늘지 않는다). 표준 Lit 과 커스텀 셰이더 모두.
+  - 전역 스위치 `MeshletDecals.enabled`, 진단용 `MeshletDecals.limitDepth`, 인스펙터 상태 줄 "데칼 (DBuffer)".
+- **Meshlet Lit 셰이더**: `_DBUFFER_MRT1/2/3` (ForwardLit), DepthNormals 패스의 렌더링 레이어 출력 (`_WRITE_RENDERING_LAYERS`).
+
+### 변경
+- `MeshletLitLighting(…, decalMrt)` 이 데칼 → SH (bakedGI) → PBR 순서로 계산한다 (URP `LitPassFragment` 와 같은 순서). SH 계산을 `MeshletLitInputData` 에서 옮겼다.
+- 깊이 프리패스의 최대 깊이 = SSAO Falloff 와 보이는 데칼 상자 중 먼 쪽.
+- 네이티브 구조체: `MeshletDrawParams` 1120 → 1128 B (두 번째 색 타깃 `colorBuffer1`). DrawData 는 672 B 그대로 (`renderingLayers`, `mipBias` 가 패드 자리).
+  URP SRV 7 → 10 (`_DBufferTexture0..2`, 드로우 슬롯 40 칸 안). 깊이-노멀 PSO 에 렌더링 레이어 MRT 변형. 이 버전의 스크립트는 이전 DLL 을 쓰지 않는다 (크기 검사로 거부).
+
+### 수정
+- **URP 전역 밉 바이어스**: URP 는 업스케일 중 (렌더 스케일 < 1, 또는 DLSS 같은 시간 업스케일러 선택 — 후처리를 끈 게임 카메라 포함) 모든 텍스처 샘플에
+  `_GlobalMipBias` 를 더한다. 그림자 / SSAO·데칼 프리패스 / 모션 벡터 / 근사 Lit PS 는 이 값을 쓰지 않았다.
+  그래서 알파 클립 경계가 URP 패스와 달랐다 (DLSS Quality 에서 바이어스 −1.58 → 알파 클립 나무 MeshRenderer vs meshlet 29.1 dB).
+  이제 C# 이 카메라마다 URP 와 같은 식으로 구해 (`MeshletUrpLighting.GlobalMipBias`) 모든 패스가 쓴다. 업스케일하지 않으면 결과가 같다.
+
+### 검증
+- 데칼 (`decalTest`, 투영기 2 개, `PC_High` DBuffer · Albedo Normal MAOS · Decal Layers): MeshletRenderer vs URP Lit MeshRenderer 8 → 51 ~ 58 dB.
+  큐브 / 구 (스페큘러) / Gate / MRT1 / MRT2 / MSAA 4 / SSAO 끔 (데칼만으로 프리패스) 를 확인했다. 데칼 레이어 86.6 dB. 데칼보다 먼 물체는 프리패스를 넣지 않고 결과가 같다.
+  MeshRenderer 에서 Meshlet Lit == URP Lit (픽셀 동일), meshlet 에서 두 머티리얼 동일.
+- 밉 바이어스 (DLSS 선택): `meshletLitShaderTest` 나무 알파 클립 29.1 → 46.2 dB, 같은 장면 MSAA 4 36.5 → 50.8 dB, Gate 57.5 → 64.2 dB.
+- 데칼이 없고 업스케일하지 않는 경로는 0.6.0 DLL 과 바이트 동일: regressionCapture 28/28, LOD 캡처 38/38, `meshletLitShaderTest` (Bilinear) 숫자 동일.
+- 패키지: DLL == 릴리스 빌드 (URP 기본 설정, 라이트 256), `.meta` GUID == 모듈, 자체 검사 통과.
+
+### 알려진 문제
+- 데칼은 DBuffer 기법만. 스크린 스페이스 / G 버퍼 데칼, 메시 데칼 (`DBufferMesh` 패스의 MeshRenderer) 은 확인하지 않았다.
+- 데칼 프리패스 판정은 투영기 상자 단위라 화면에서 렌더러와 겹치지 않는 데칼도 깊이 제한을 넓힌다. DBuffer 기능이 켜진 렌더러에서는 카메라마다 투영기를 찾는다.
+- 근사 Lit 경로 (URP Lit 셰이딩을 쓸 수 없을 때) 와 Unlit 머티리얼은 데칼을 받지 않는다.
+- URP 17.6 은 시간 업스케일러가 선택돼 있으면 후처리를 끈 게임 카메라도 업스케일 해상도 (DLSS Quality = 2/3) 로 그리고 bilinear 로 늘린다 (URP 동작).
+- 깨끗한 프로젝트 설치 확인은 아직.
+
+## [0.6.0] - 2026-12-02
+
+패럴랙스 맵, 머티리얼 텍스처 12 칸, URP Lit 이미션 색 수정.
+
+### 추가
+- **패럴랙스** (URP Lit `_PARALLAXMAP`): `_ParallaxMap` (높이 G) / `_Parallax` 로 표면 계산 전에 UV 를 옮긴다 (URP `ParallaxOffset1Step` 과 같은 식).
+  - 색 패스와 SSAO 프리패스에 적용. 그림자 / 깊이 / 모션 벡터 패스는 URP Lit 처럼 옮기지 않는다.
+  - 탄젠트 공간 뷰 방향: 네이티브는 픽셀에서 (MS 출력을 늘리지 않으려고), URP Lit / Meshlet Lit 은 정점에서 구해 보간.
+- **Meshlet Lit 셰이더**에 패럴랙스: 프로퍼티 `_Parallax` / `_ParallaxMap`, 키워드 `_PARALLAXMAP` (ForwardLit / DepthNormals),
+  머티리얼 에디터 Height Map (높이 맵이 있으면 키워드를 켠다 — URP Lit 에디터와 같은 규칙).
+- **머티리얼 텍스처 8 → 12 칸**: 칸 8 = 패럴랙스 높이 맵 (t19), 칸 9 ~ 11 = 커스텀 셰이더 전용 (t20 ~ t22, `MESHLET_TEX8..11`,
+  C# `MeshletTextureSlot.Parallax` / `Custom9..11`, `MeshletMaterialInfo.SetTexture(0..11)`).
+
+### 변경
+- 텍스처마다의 Clamp 샘플러 비트를 `materialFlags` (bit 16 ~ 23, 8 칸) 에서 DrawData 의 새 필드 `textureClampMask` (12 칸) 로 옮겼다.
+  `materialFlags` bit 16 = `MAT_PARALLAX`, bit 17 ~ 23 은 비어 있다.
+- 네이티브 구조체 크기: DrawData 656 → 672 B, `MeshletDrawParams` 1072 → 1120 B (칸 8 ~ 11 포인터는 구조체 끝에), 드로우 슬롯 디스크립터
+  32 → 40 칸 (space0 SRV 테이블 19 → 23). 루트 시그니처 59 DWORD 그대로. 이 버전의 스크립트는 이전 DLL 을 쓰지 않는다 (크기 검사로 거부).
+
+### 수정
+- URP Lit 이미션 (`[HDR]` 색 프로퍼티) 이 어둡게 나오던 문제. Unity 는 `[HDR]` 색을 선형 색 공간에서도 변환 없이 셰이더에 넘기는데
+  `MeshletMaterialReader` 가 한 번 더 감마 → 선형으로 바꿨다 (이미션 0.5 → 0.214). 이제 `[HDR]` 프로퍼티는 그대로 읽는다
+  (베이스 색 / 스페큘러 색 / 커스텀 셰이더 read 함수의 `GetColor` 도 같은 규칙).
+
+### 검증
+- 패럴랙스 (`parallaxTest`, URP 샘플 HeightMapOn `_Parallax` 0.04, 그림자 + SSAO): MeshletRenderer vs URP Lit MeshRenderer
+  큐브 / 구 / 비스듬한 시점 / Clamp 높이 맵 + 타일링 2 27 ~ 35 → 57 ~ 59 dB, Gate 34.1 → 52.1 dB, 텍스처 9 칸 (+AO / 이미션 / 디테일) 57.5 dB.
+  Meshlet Lit 머티리얼 == URP Lit 머티리얼 (meshlet, 바이트 동일), MeshRenderer 에서 Meshlet Lit == URP Lit (몇 픽셀 1 LSB).
+- 패럴랙스를 쓰지 않는 경로는 0.5.0 DLL 과 바이트 동일: regressionCapture 28/28, LOD 캡처 38/38 (크로스페이드 끔 / 0.5),
+  `meshletLitShaderTest` 7/7, 커스텀 셰이더 (VegetationSSS) meshlet 이미지 전부.
+- 패키지: DLL == 릴리스 빌드 (URP 기본 설정, 라이트 256), `.meta` GUID == 모듈, 자체 검사 통과.
+
+### 알려진 문제
+- 근사 Lit 경로 (URP Lit 셰이딩을 쓸 수 없을 때) 와 Unlit 머티리얼은 패럴랙스를 무시한다.
+- SSAO 프리패스의 패럴랙스 뷰 방향은 원근 식 — 정사영 카메라에서는 프리패스만 조금 다르다.
+- 패럴랙스 비용은 측정하지 않았다 (패럴랙스 머티리얼의 색 / 프리패스 PS 에 텍스처 샘플 1 회 + 몇 연산).
+- 깨끗한 프로젝트 설치 확인은 아직.
+
+## [0.5.0] - 2026-12-01
+
+Meshlet Lit 셰이더, LOD 크로스페이드, LOD 레벨 상한.
+
+### 추가
+- **Meshlet Lit 셰이더** `Shader "HuskyWork/Meshlet Lit"` (`Shaders/MeshletLit/`) + 머티리얼 에디터 `MeshletLitShaderGUI`: 네이티브 표준 Lit 과 1:1 인
+  Unity 셰이더. MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도 같은 셰이딩이 된다.
+  - 프로퍼티 / 키워드 = MeshletRenderer 가 표준 Lit 으로 읽는 것만, 이름은 URP Lit 과 같다 (URP Lit 머티리얼에서 셰이더만 바꿔도 값 유지).
+  - 색 패스의 표면 / 조명 HLSL (`MeshletLitShared.hlsl`) 을 네이티브 PS 와 같이 쓴다 (한 파일).
+  - 패스: ForwardLit, ShadowCaster, DepthOnly, DepthNormals (SSAO), MotionVectors.
+  - `MeshletMaterialReader` 는 이 셰이더를 URP Lit 과 같은 경로로 읽는다.
+- **LOD 크로스페이드**: `MeshletRenderer.lodCrossFade` / `lodCrossFadeWidth` (옥타브, 기본 0.5). 클러스터 LOD 컷 경계를 픽셀마다 다른 τ
+  (정수 디더, R2 수열) 로 섞어 전환 팝핑을 카메라 거리 구간에 나눈다 (상태 없음, Unity LODGroup Cross Fade 와 같은 방식).
+  - 색 / SSAO 프리패스 / 모션 벡터 / 그림자가 같은 디더를 쓴다. 켜면 모든 패스가 알파 테스트 PSO.
+  - 구간 안 meshlet 은 두 레벨을 함께 그린다. 전역 `lodCrossFadeBandPosition` (기본 1 = [τ, τ·2^폭], Unity LODGroup 쪽).
+- **LOD 레벨 상한**: `MeshletLodSettings.maxLevel` (-1 = 제한 없음). 그보다 거친 레벨을 만들지 않고 상한 레벨을 말단으로 만든다
+  (더 멀어져도 그 레벨 — Unity LODGroup 의 마지막 LOD 처럼). 예: 레벨 0 ~ 3 만.
+- MeshletRenderer 인스펙터: LOD Mode 가 켜져 있는데 에셋에 LOD 데이터가 없으면 경고 + 같은 원본 메시의 LOD 에셋으로 바꾸는 버튼.
+
+### 변경
+- 네이티브 URP Lit PS 의 표면 / 조명 코드를 `Shaders/MeshletLit/MeshletLitShared.hlsl` 로 옮김. 머티리얼 플래그 / 텍스처 슬롯 정의는
+  `Shaders/MeshletLit/MeshletLitDefines.hlsl` (네이티브와 Unity 셰이더가 같이 include).
+- 네이티브 구조체 크기 변화 없음 (DrawData 656 B 의 패드 자리를 크로스페이드 값으로). AS → MS 페이로드 +128 B, 모션 벡터 / 그림자 MS 에
+  삼각형 속성 1 개 추가.
+- `CHANGELOG.md` 를 모듈 파일로 두고 버전별 검증 / 알려진 문제를 함께 기록 (이전에는 패키징 스크립트가 생성).
+- 배포 파일: tarball (바이너리) + zip 두 벌 — `…-0.5.0.zip` = 네이티브 소스 `Source~/` 포함 (빌드 결과 / 테스트 / 씬 백업 제외),
+  `…-0.5.0_binary.zip` = 바이너리만 (tarball 과 같은 내용). README 에 "네이티브 소스" 절 (빌드 요구 사항, 프로젝트 의존 include).
+
+### 검증
+- Meshlet Lit (`meshletLitShaderTest`, Gate metallic / specular / detail + 벚나무 불투명 / 알파 클립 / MSAA 4 알파 투 커버리지, 6 장면):
+  - MeshRenderer: Meshlet Lit == URP Lit (물체 · 그림자 픽셀 모두 동일).
+  - MeshletRenderer: Meshlet Lit 머티리얼 == 원본 URP Lit 머티리얼 (동일).
+  - MeshRenderer (Meshlet Lit) vs MeshletRenderer 41.5 ~ 66.5 dB — URP Lit MeshRenderer vs MeshletRenderer 와 같은 값 (래스터 / 정점 정밀도 차이).
+  - 공유 파일로 옮긴 네이티브 URP Lit PS 4 변형의 DXIL 산술 명령이 이전과 같음.
+- 크로스페이드:
+  - 디더를 k 로 고정한 그림 == τ_k 컷 하나의 그림 130/130 바이트 동일 (에셋 4 × 거리 6 × k 5 + Indirect 청크 켬 / 끔).
+  - GPU 통계 == CPU 예측 84/84, 모션 벡터 누락 / 새는 픽셀 0.
+  - 팝핑 (한 스텝에 몰린 변화, 폭 0.5): Gate 0.69 → 0.077, 벚나무 2.36 → 0.30, Hull 0.55 → 0.083 (7 ~ 9 배 감소).
+  - 끈 상태 == 0.4.1 DLL 바이트 동일 (regressionCapture 28/28, LOD 캡처 38/38 — 그림자 · SSAO 프리패스 · Direct / Indirect / 청크),
+    `lodGpuTest` 72/72, 비용 차이 측정 오차 안.
+  - 켠 비용 (폭 0.5, 1080p): 그리는 삼각형 평균 ×1.2, 숲 항공 8.7 → 12.1 ms, 숲 속 11.3 → 13.8 ms, Gate 1만 12.8 → 13.5 ms.
+- 레벨 상한: 벚나무 LOD 에셋 maxLevel 3 (1,766 → 1,652 meshlet) — 검증기 크랙 0 / 단조성 위반 0, `lodGpuTest` 69/69, 다시 빌드해도 같은 결과 (결정적).
+- 패키지: DLL == 릴리스 빌드 (URP 기본 설정, 라이트 256), Meshlet Lit `.meta` GUID == 모듈, 셰이더 include 는 상대 경로 / URP 패키지 경로만, 자체 검사 통과.
+
+### 알려진 문제
+- Meshlet Lit 의 그림자 / 깊이 / 모션 벡터 패스는 URP 코드를 쓴다 — `_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A` + 알파 클립을 같이 쓰면 그 패스의
+  알파가 네이티브와 다를 수 있다. DOTS 인스턴싱 (GPU Resident Drawer / BRG) 블록과 Meta 패스는 없다.
+- 크로스페이드를 켜면 모든 패스가 알파 테스트 PSO 라 비용이 늘어난다 (위 수치).
+- 레벨 상한을 둔 에셋은 먼 거리에서도 상한 레벨을 그려 작업량이 커진다 (벚나무 maxLevel 3 숲, 1080p τ1: 항공 9.6 M → 98.6 M 삼각형).
+- 깨끗한 프로젝트 설치 확인은 아직.
+
+## [0.4.1] - 2026-12-01
+
+Unity 7 에서 스냅샷 컴퓨트 셰이더 컴파일 에러 수정.
+
+### 수정
+- Unity 7 (7000.x) 에서 `Resources/MeshletUrpSnapshot.compute` 컴파일 에러 (`undeclared identifier 'urp_ReflProbes_Count'`,
+  `'asuint': no matching 1 parameter intrinsic function`). Unity 7 URP 헤더 변경에 맞춰 Unity 7 에서만 (`UNITY_VERSION >= 70000000`)
+  다르게 읽는다:
+  - `urp_ReflProbes_Count` 는 복사하지 않음 (셰이더가 읽지 않는 값).
+  - `_AdditionalLightsLightTypes` / `_AdditionalLightsCookieEnableBits` 는 `float4[]` 선언이라 `.x` 로 읽음.
+  - Forward+ `urp_ZBins` / `urp_Tiles` 가 `StructuredBuffer<uint>` 이면 URP 의 `LoadZBin` / `LoadTileWord` 로 읽음 (이전 코드는 에러 없이
+    잘못된 클러스터 데이터를 복사해 추가 라이트 / 반사 프로브가 깨질 수 있었다).
+
+### 변경
+- 네이티브 플러그인 변경 없음 (0.4.0 과 같은 소스로 다시 빌드한 DLL).
+
+### 검증
+- Unity 7 대용으로 Unity Graphics 저장소 master (URP 17.7.0) 셰이더 헤더에서 DXC / FXC 컴파일 — 보고된 두 에러를 그대로 재현한 뒤, 수정 후 에러 0.
+- Unity 6: FXC / DXC 바이트코드가 이전과 바이트 동일, 6.6 에디터 컴파일 메시지 0.
+- tarball: 0.4.0 과 다른 파일은 컴퓨트 셰이더, 문서 / package.json 버전, DLL (PE 타임스탬프 4 바이트) 뿐.
+
+### 알려진 문제
+- Unity 7 에디터에서 실행 확인은 아직. C# 쪽 (ReflectionProbeManager 아틀라스 접근, UrpMotion 리플렉션) 은 확인 전이고, URP 17.7 의
+  반사 프로브 노출 배율은 17.6 으로 컴파일된 PS 에 적용되지 않는다.
+
+## [0.4.0] - 2026-12-01
+
+Freeze Culling 기즈모.
+
+### 추가
+- Freeze Culling 기즈모: 고정 중 거리 컬링 범위를 하늘색 와이어 구 (고정한 카메라 위치 중심, 반지름 = `instanceCullDistance`) 로 그린다.
+  렌더러를 선택하면 인스턴스 구 색으로 GPU 와 같은 순서 / 규칙의 컬링 결과를 보여 준다 — 인스턴스 색 = 그려짐, 회색 = 거리 밖,
+  빨간색 = 고정한 프러스텀 (측면 4 평면) 밖. 인스펙터 고정 안내에 범례 추가.
+
+### 변경
+- 네이티브 플러그인 / 셰이더 변경 없음 (0.3.0 과 같은 소스로 다시 빌드한 DLL, C# 만 변경).
+
+### 검증
+- 기즈모 분류 수 (그려짐 6 / 프러스텀 밖 14 / 거리 밖 205) == 같은 자세에서 플레이 모드 GPU 통계.
+- 자세 1 에서 고정하고 자세 2 에서 그린 화면 == 자세 1 기준 숨김 화면, 이동 후에도 프러스텀 컬링 수 (14) 유지.
+
+## [0.3.0] - 2026-12-01
+
+GPU 인스턴싱 거리 컬링.
+
+### 추가
+- GPU 인스턴싱 (Direct / Indirect) 거리 컬링: `MeshletRenderer.instanceCullDistance` (인스펙터 GPU Instancing → Cull Distance, 월드 단위,
+  0 = 끔). 카메라에서 인스턴스 바운딩 구의 가장 가까운 점까지가 이 거리보다 먼 인스턴스를 그리지 않는다 (구면 거리, Freeze Culling 이면
+  고정한 카메라 위치).
+  - 색 / 모션 벡터 / SSAO 프리패스 / 그림자 패스가 같은 카메라 위치로 판정 → 그려지지 않은 인스턴스는 그림자도 없다.
+  - 모든 인스턴스가 거리 밖이면 그 카메라의 패스를 넣지 않는다 (CPU 조기 판정).
+  - Instancing Off (배칭 그룹 포함) 와 레이트레이싱 그림자에는 적용되지 않는다.
+- GPU 통계 `MeshletGpuStats.instancesDistanceCulled` (instancesCulled 에 포함), `MeshletRenderer.effectiveInstanceCullDistance` /
+  `allInstancesBeyondCullDistance`.
+
+### 변경
+- 네이티브 구조체 크기: DrawData 640 → 656 B, `MeshletDrawParams` 1056 → 1072 B — 이 버전의 스크립트는 이전 DLL 을 쓰지 않는다
+  (크기 검사로 거부).
+
+### 검증
+- 거리 컬링 화면 == "CPU 가 예측한 인스턴스를 숨긴" 화면 — 색 + 섀도 아틀라스 바이트 동일 (Indirect 225 인스턴스, 거리 25.8 m / 93.8 m,
+  섀도 거리 안 / 밖, Lit / MeshletId). Direct == Indirect, 거리 0 == 거리 1e6.
+- `instancesDistanceCulled` == CPU 예측 (210, Direct / Indirect), meshlet 통계 동일.
+- 거리 0 일 때 regressionCapture 28/28 바이트 동일.
+
+## [0.2.0] - 2026-12-01
+
+Indirect 드로우 + 프레임 겹침 그림자 오류 수정.
+
+### 수정
+- Indirect 드로우 (Indirect 인스턴싱 / 배칭 그룹) 가 프레임이 겹칠 때 (maxQueuedFrames 2) 메인 라이트 그림자를 오래된 값으로 읽던 문제.
+  그래픽스 루트 시그니처에서 Unity 가 매 프레임 다시 쓰는 입력 (섀도맵, URP CBV / SRV) 을 DATA_VOLATILE 로 바꿨다. 컬링 CS 는
+  루트 시그니처를 따로 쓴다.
+
+### 추가
+- 진단 API `MeshShaderNative.SetDebugFlags` / `SetBindingLayout` (원인 나누기용, 평소에는 쓰지 않음).
+
+### 검증
+- 재현 장면 (`indirectInFlightTest`): Indirect vs Direct 29.2 dB → 99 dB (maxQueuedFrames 1 은 수정 전에도 99 dB).
+- 인스턴싱 벤치마크 그림자 1000 m 12 장면: MS Indirect 의 PSNR 이 MS Direct 와 같아짐 (예: Gate 2,500 지상 29.2 → 55.6 dB).
+- GPU 비용 +0.4 % (장면별 −0.3 ~ +1.8 %, 측정 잡음 수준).
+- 0.1.0 과 다른 파일: DLL, `MeshShaderNative.cs`, 문서 / package.json. DLL `.meta` GUID 는 0.1.0 과 같다.
+
+### 알려진 문제
+- 0.1.0 에서 보고된 추가 라이트 셰이딩 오류는 지금 재현되지 않아 이 수정으로 고쳐졌는지 직접 확인하지 못했다. Indirect 화면이 Direct 와
+  다르면 알려 주세요 (원인은 드라이버 쪽으로 추정, 미확정).
+
+## [0.1.0] - 2026-11-30
+
+첫 패키지. `Assets/_HuskyWork/MeshShader` 모듈 (2026-11-25 ~ 11-30 개발분) 을 UPM 패키지로 묶음.
+
+### 추가
+- D3D12 메시 셰이더 네이티브 플러그인 (`UnityMeshShader.dll`, Unity D3D12 커맨드 리스트에 `DispatchMesh` 기록) + MeshletAsset 빌더 / 검증기,
+  `MeshletRenderer`, Convert To Meshlet Renderer 메뉴.
+- 컬링: 프러스텀 / 노멀 콘 (AS), HiZ 오클루전 (2 단계). 클러스터 LOD (meshoptimizer clusterlod DAG, 화면 오차 τ 픽셀).
+- GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (바뀐 범위만 업로드), 렌더러 자동 배칭.
+- URP Lit 셰이딩 (URP 17.6 라이팅 코드 그대로), 메인 / 추가 라이트 그림자 (드리우기 / 받기), 알파 투 커버리지, 렌더링 레이어, 반사 프로브,
+  포그, 레이트레이싱 그림자 (소프트 섀도 + 디노이즈), 모션 벡터, SSAO 프리패스, 커스텀 셰이더 (VegetationSSS).
+- 샘플 Instance Wave (Burst 동적 인스턴스).
+- 패키지 도구: `Source~/build_release.bat` (URP 기본 설정으로 릴리스 DLL), `Source~/Tools/make_package.py` (패키지 폴더 + tarball).
+
+### 변경 (패키지 준비)
+- 새 MeshletAsset 을 `Assets/Meshlets` 에 만듦 (패키지 폴더는 읽기 전용), `MeshShaderPaths.ToFullPath` 가 PackageCache 경로도 찾음.
+- `MeshletAsset.sourceMesh` / `debugMesh` / `debugMaterial` 을 에디터 전용으로 (플레이어 빌드에 원본 메시가 들어가지 않음).
+- URP 최대 라이트 수가 DLL 과 다르면 근사 Lit 으로 전환 + 경고 (`MeshletUrpLayout.MaxVisibleLights`).
+- 배포 DLL 은 URP 기본 설정 (추가 라이트 최대 256) 으로 빌드.
+- Unity 7 (7000.x) 에서 스냅샷 컴퓨트의 `unrecognized identifier 'VertexPositionInputs'` — Unity 7 에서만 Lighting.hlsl 앞에 Core.hlsl include
+  (`UNITY_VERSION` 은 6000.6.9 = 60060009 형식이라 `>= 70000000` 으로 나눔).
+
+### 검증
+- URP 라이트 수 32 / 256: 같은 화면 (바이트 동일), 같은 비용 (점광원 31 개 숲 8.8 / 8.1 ms).
+- Runtime / Editor / Samples / PlayerTest 를 에디터 · 플레이어 설정으로 csc 컴파일 — 오류 0.
+- 자체 검사: 모든 파일 / 폴더 `.meta`, GUID 중복 없음, 모듈 경로 하드코딩 없음.
+
+### 알려진 문제
+- Indirect 드로우 (Indirect 인스턴싱 / 배칭 그룹) 가 프레임이 겹칠 때 추가 라이트 셰이딩이 틀릴 수 있음 (0.2.0 에서 그림자 쪽 수정).
+- 깨끗한 프로젝트 설치 확인, 플레이어 빌드 크기 확인은 아직.

@@ -1,0 +1,6 @@
+9e1f07b159d3cb777f1c67ed31fc11fd117986f4 Fri Sep 25 08:23:36 2026 -0700
+meshoptimizer v1.3 (https://github.com/zeux/meshoptimizer), MIT. Copied: src/*.cpp, src/meshoptimizer.h, demo/clusterlod.h, LICENSE.md
+patched: clusterlod.h — clodConfig::simplify_verify_locks, clodPatchStats/clodGetPatchStats, lockedBoundaryPreserved() (HuskyMeshopt, 2026-11-26)
+patched: clusterlod.h — clodConfig::lock_terminal_borders (stuck group vertices stay locked at later depths)
+patched: clusterlod.h — dilateBorders split into plan (dilateBorders) + dilateApply, clodConfig::dilate_borders_error (group error >= merged cluster error + largest dilation offset), clodPatchStats dilated/dilate_skipped counters (2026-11-27)
+patched: clusterlod.h — clodConfig::upper_cluster_override / upper_* (separate clusterization limits and method for simplified levels, depth >= 1) (2026-11-27)

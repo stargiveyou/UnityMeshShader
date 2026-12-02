@@ -1,0 +1,9 @@
+# 네이티브 빌드 결과 (Source~/build.bat, build_release.bat)
+Source~/Build/
+__pycache__/
+*.pyc
+# 에디터를 켠 채 다시 빌드한 개발 DLL (build.bat UnityMeshShader_N) — 에디터 재시작 후 기본 이름으로 다시 빌드
+Plugins/x86_64/UnityMeshShader_*.dll
+Plugins/x86_64/UnityMeshShader_*.dll.meta
+# 씬 백업 (Source~/SceneBackup)
+Source~/SceneBackup/

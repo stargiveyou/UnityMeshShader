@@ -1,0 +1,212 @@
+// UnityMeshShader 표준 Lit 과 1:1 로 대응하는 Unity 셰이더 (2026-12-01).
+//
+// - 프로퍼티 / 키워드 = MeshletRenderer 가 표준 Lit 으로 읽는 것만 (C# MeshletMaterialReader URP Lit 경로, MeshletDrawData 필드).
+//   이름은 URP Lit 과 같다 → URP Lit 머티리얼에서 셰이더만 바꿔도 값이 유지된다. 대응표: MeshletLitInput.hlsl 머리말.
+// - 색 패스의 표면 / 조명 코드 = 네이티브 PS 와 같은 파일 (MeshletLitShared.hlsl) → MeshRenderer 로 그린 것과 MeshletRenderer 로 그린 것이
+//   같은 식. meshlet 이 지원하지 않는 URP Lit 기능 (투명, 라이트맵 / 섀도마스크, 라이트 쿠키, 클리어코트,
+//   스페큘러 하이라이트 / 환경 반사 끄기, LOD 크로스페이드, 디버그 뷰) 은 이 셰이더에도 없다. 패럴랙스 (_PARALLAXMAP) 는 2026-12-02 추가,
+//   DBuffer 데칼 (_DBUFFER_MRT1/2/3) + DepthNormals 렌더링 레이어 (데칼 레이어) 도 2026-12-02 추가.
+// - 패스: UniversalForward (공유 코드), ShadowCaster / DepthOnly / MotionVectors (URP 코드 — 네이티브 패스가 같은 식을 쓴다),
+//   DepthNormals (공유 코드의 픽셀 노멀).
+// - 키워드는 머티리얼 에디터 (MeshletLitShaderGUI) 가 텍스처 / 값에서 정한다 (URP Lit 에디터와 같은 규칙).
+Shader "HuskyWork/Meshlet Lit"
+{
+    Properties
+    {
+        // 워크플로 (0 = Specular → _SPECULAR_SETUP, 1 = Metallic)
+        [HideInInspector] _WorkflowMode("WorkflowMode", Float) = 1.0
+
+        [MainTexture] _BaseMap("Albedo", 2D) = "white" {}
+        [MainColor] _BaseColor("Color", Color) = (1,1,1,1)
+
+        _Cutoff("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
+
+        _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.5
+        _SmoothnessTextureChannel("Smoothness texture channel", Float) = 0
+
+        _Metallic("Metallic", Range(0.0, 1.0)) = 0.0
+        _MetallicGlossMap("Metallic", 2D) = "white" {}
+
+        _SpecColor("Specular", Color) = (0.2, 0.2, 0.2)
+        _SpecGlossMap("Specular", 2D) = "white" {}
+
+        _BumpScale("Scale", Float) = 1.0
+        _BumpMap("Normal Map", 2D) = "bump" {}
+
+        _Parallax("Scale", Range(0.005, 0.08)) = 0.005
+        _ParallaxMap("Height Map", 2D) = "black" {}
+
+        _OcclusionStrength("Strength", Range(0.0, 1.0)) = 1.0
+        _OcclusionMap("Occlusion", 2D) = "white" {}
+
+        [HDR] _EmissionColor("Color", Color) = (0,0,0)
+        _EmissionMap("Emission", 2D) = "white" {}
+
+        _DetailMask("Detail Mask", 2D) = "white" {}
+        _DetailAlbedoMapScale("Scale", Range(0.0, 2.0)) = 1.0
+        _DetailAlbedoMap("Detail Albedo x2", 2D) = "linearGrey" {}
+        _DetailNormalMapScale("Scale", Range(0.0, 2.0)) = 1.0
+        [Normal] _DetailNormalMap("Normal Map", 2D) = "bump" {}
+
+        // 렌더 상태 (불투명만 — meshlet 은 투명을 그리지 않는다)
+        [Enum(UnityEngine.Rendering.CullMode)] _Cull("Render Face", Float) = 2.0
+        [ToggleUI] _AlphaClip("Alpha Clipping", Float) = 0.0
+        [HideInInspector] _AlphaToMask("__alphaToMask", Float) = 0.0
+        [ToggleUI] _ReceiveShadows("Receive Shadows", Float) = 1.0
+
+    }
+
+    SubShader
+    {
+        Tags
+        {
+            "RenderType" = "Opaque"
+            "RenderPipeline" = "UniversalPipeline"
+            "UniversalMaterialType" = "Lit"
+            "IgnoreProjector" = "True"
+        }
+        LOD 300
+
+        Pass
+        {
+            Name "ForwardLit"
+            Tags { "LightMode" = "UniversalForward" }
+
+            Blend One Zero
+            ZWrite On
+            Cull [_Cull]
+            AlphaToMask [_AlphaToMask]
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex MeshletLitForwardVertex
+            #pragma fragment MeshletLitForwardFragment
+
+            // 머티리얼 키워드 (네이티브: MeshletDrawData.materialFlags / _SPECULAR_SETUP 은 PS 변형)
+            #pragma shader_feature_local _NORMALMAP
+            #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local _RECEIVE_SHADOWS_OFF
+            #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
+            #pragma shader_feature_local_fragment _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _EMISSION
+            #pragma shader_feature_local_fragment _METALLICSPECGLOSSMAP
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma shader_feature_local_fragment _OCCLUSIONMAP
+            #pragma shader_feature_local_fragment _SPECULAR_SETUP
+
+            // URP 전역 키워드: 네이티브 PS 가 지원하는 것만 (Source~/Shaders/MeshletUrpKeywords.hlsl — 네이티브는 상위 집합으로 고정하고
+            // 꺼진 기능을 데이터로 무력화, 여기서는 URP 가 켠 변형)
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
+            #pragma multi_compile _ _LIGHT_LAYERS
+            #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3   // DBuffer 데칼 (2026-12-02, 네이티브: MRT3 고정 + 런타임 텍스처 수)
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
+
+            #pragma multi_compile_instancing
+
+            #include "MeshletLitForwardPass.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode" = "ShadowCaster" }
+
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+            Cull [_Cull]
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex ShadowPassVertex
+            #pragma fragment ShadowPassFragment
+
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile_instancing
+            // 점 / 스폿 라이트 그림자 (네이티브 PASS_FLAG_PUNCTUAL_SHADOW)
+            #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
+
+            #include "MeshletLitInput.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/ShadowCasterPass.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode" = "DepthOnly" }
+
+            ZWrite On
+            ColorMask R
+            Cull [_Cull]
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex DepthOnlyVertex
+            #pragma fragment DepthOnlyFragment
+
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile_instancing
+
+            #include "MeshletLitInput.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/DepthOnlyPass.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode" = "DepthNormals" }
+
+            ZWrite On
+            Cull [_Cull]
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex MeshletLitForwardVertex
+            #pragma fragment MeshletLitDepthNormalsFragment
+
+            #pragma shader_feature_local _NORMALMAP
+            #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
+            #pragma shader_feature_local _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            // 렌더링 레이어 (데칼 레이어, 2026-12-02 — 네이티브 프리패스도 URP 렌더링 레이어 텍스처에 쓴다)
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
+            #pragma multi_compile_instancing
+
+            #include "MeshletLitDepthNormalsPass.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "MotionVectors"
+            Tags { "LightMode" = "MotionVectors" }
+            ColorMask RG
+            Cull [_Cull]
+
+            HLSLPROGRAM
+            #pragma shader_feature_local _ALPHATEST_ON
+
+            #include "MeshletLitInput.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
+            ENDHLSL
+        }
+    }
+
+    FallBack "Hidden/Universal Render Pipeline/FallbackError"
+    CustomEditor "HuskyLibs.Rendering.MeshShader.Editor.MeshletLitShaderGUI"
+}

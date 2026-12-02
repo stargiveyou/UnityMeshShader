@@ -1,0 +1,127 @@
+// Meshlet ray tracing feasibility probe (rtFeasibility.cs copies this into Assets/ for the test, then deletes it).
+// Inline ray tracing (DXR 1.1 RayQuery) against a Unity RayTracingAccelerationStructure.
+//   CSTrace      : primary ray vs _TlasPrimary, shadow ray vs _TlasShadow, everything forced opaque.
+//   CSTraceAlpha : same, but instances with InstanceID == _AlphaParams.y are alpha tested in the candidate loop
+//                  (UV from the meshlet vertex / flat index buffers, alpha from _AlphaTex).
+// Result: x = primary hit t (-1 = miss), y = light visibility (1 lit / 0 shadowed), z = InstanceID, w = PrimitiveIndex.
+#pragma kernel CSTrace
+#pragma kernel CSTraceAlpha
+#pragma require inlineraytracing
+
+#include "UnityRayQuery.cginc"
+
+RaytracingAccelerationStructure _TlasPrimary;
+RaytracingAccelerationStructure _TlasShadow;
+RWTexture2D<float4> _Result;
+
+float4 _CamPos;
+float4 _CamRight;   // xyz * tan(hfov/2)
+float4 _CamUp;      // xyz * tan(vfov/2)
+float4 _CamFwd;
+float4 _LightDir;   // xyz = direction to the light
+float4 _Params;     // x = width, y = height, z = shadow bias (world), w = tMax
+float4 _AlphaParams; // x = cutoff, y = alpha InstanceID, z = first index of that instance in _Indices
+
+struct MeshletVertex
+{
+    float3 position;
+    float3 normal;
+    float4 tangent;
+    float2 uv;
+};
+StructuredBuffer<MeshletVertex> _Vertices;
+StructuredBuffer<uint> _Indices;
+Texture2D<float4> _AlphaTex;
+SamplerState sampler_linear_repeat;
+
+RayDesc PrimaryRay(uint2 id)
+{
+    float2 uv = (float2(id) + 0.5) / _Params.xy;
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    RayDesc ray;
+    ray.Origin = _CamPos.xyz;
+    ray.Direction = normalize(_CamFwd.xyz + ndc.x * _CamRight.xyz + ndc.y * _CamUp.xyz);
+    ray.TMin = 0.0;
+    ray.TMax = _Params.w;
+    return ray;
+}
+
+[numthreads(8, 8, 1)]
+void CSTrace(uint3 id : SV_DispatchThreadID)
+{
+    RayDesc ray = PrimaryRay(id.xy);
+    UnityRayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(_TlasPrimary, RAY_FLAG_FORCE_OPAQUE, 0xFF, ray);
+    q.Proceed();
+
+    float4 result = float4(-1.0, 1.0, 0.0, 0.0);
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        float t = q.CommittedRayT();
+        result.x = t;
+        result.z = q.CommittedInstanceID();
+        result.w = q.CommittedPrimitiveIndex();
+
+        RayDesc shadow;
+        shadow.Origin = ray.Origin + ray.Direction * t;
+        shadow.Direction = _LightDir.xyz;
+        shadow.TMin = _Params.z;
+        shadow.TMax = _Params.w;
+        UnityRayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> s;
+        s.TraceRayInline(_TlasShadow, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, shadow);
+        s.Proceed();
+        result.y = s.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
+    _Result[id.xy] = result;
+}
+
+bool AlphaPass(uint instanceId, uint primitive, float2 bary)
+{
+    if (instanceId != (uint)_AlphaParams.y)
+        return true;
+    uint first = (uint)_AlphaParams.z + primitive * 3;
+    float2 uv0 = _Vertices[_Indices[first + 0]].uv;
+    float2 uv1 = _Vertices[_Indices[first + 1]].uv;
+    float2 uv2 = _Vertices[_Indices[first + 2]].uv;
+    float2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+    return _AlphaTex.SampleLevel(sampler_linear_repeat, uv, 0).a >= _AlphaParams.x;
+}
+
+[numthreads(8, 8, 1)]
+void CSTraceAlpha(uint3 id : SV_DispatchThreadID)
+{
+    RayDesc ray = PrimaryRay(id.xy);
+    UnityRayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(_TlasPrimary, RAY_FLAG_NONE, 0xFF, ray);
+    while (q.Proceed())
+    {
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+            AlphaPass(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            q.CommitNonOpaqueTriangleHit();
+    }
+
+    float4 result = float4(-1.0, 1.0, 0.0, 0.0);
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        float t = q.CommittedRayT();
+        result.x = t;
+        result.z = q.CommittedInstanceID();
+        result.w = q.CommittedPrimitiveIndex();
+
+        RayDesc shadow;
+        shadow.Origin = ray.Origin + ray.Direction * t;
+        shadow.Direction = _LightDir.xyz;
+        shadow.TMin = _Params.z;
+        shadow.TMax = _Params.w;
+        UnityRayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> s;
+        s.TraceRayInline(_TlasShadow, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, shadow);
+        while (s.Proceed())
+        {
+            if (s.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+                AlphaPass(s.CandidateInstanceID(), s.CandidatePrimitiveIndex(), s.CandidateTriangleBarycentrics()))
+                s.CommitNonOpaqueTriangleHit();
+        }
+        result.y = s.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
+    _Result[id.xy] = result;
+}

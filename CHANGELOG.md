@@ -10,9 +10,10 @@
 - 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
 -->
 
-## [Unreleased]
+## [1.0.0] - 2026-12-02
 
-Meshlet Unlit 셰이더, 네이티브 Unlit 을 URP Unlit 과 같은 식으로. (다음 버전을 만들 때 이 제목을 "[X.Y.Z] - 날짜" 로 바꾼다)
+첫 정식 버전: 0.7.0 까지의 기능 + Meshlet Unlit 셰이더, 네이티브 Unlit 을 URP Unlit 과 같은 식으로.
+저장소: https://github.com/stargiveyou/UnityMeshShader (저장소 루트 = 이 모듈 폴더).
 
 ### 추가
 - **Meshlet Unlit 셰이더** `Shader "HuskyWork/Meshlet Unlit"` (`Shaders/MeshletUnlit/`, 기본 머티리얼 `HuskyWork_Meshlet Unlit.mat`) + 머티리얼 에디터 `MeshletUnlitShaderGUI`.

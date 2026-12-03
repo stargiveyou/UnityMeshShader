@@ -10,9 +10,9 @@
 - 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
 -->
 
-## [Unreleased]
+## [1.1.0] - 2026-12-03
 
-(다음 버전을 만들 때 이 제목을 "[X.Y.Z] - 날짜" 로 바꾼다)
+메시 셰이더 처리량: 정점 출력 줄이기 (1 ~ 3단계, 그림 그대로) — 색 / 그림자 / 모션 벡터 패스 시간 단축. 밉 스트리밍 텍스처 캐시 수정.
 
 ### 수정
 - **밉 스트리밍 텍스처**: Unity 텍스처 밉 스트리밍이 밉을 올리거나 버리면 GPU 리소스가 새로 만들어지는데 `Texture.updateCount` 는 그대로라,

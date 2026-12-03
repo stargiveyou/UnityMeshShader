@@ -21,6 +21,11 @@
 //                                                      → MAT_DETAIL (| MAT_DETAIL_SCALED), detail* 필드
 //  _Cull                                               → MAT_DOUBLE_SIDED / 래스터 컬링
 //  _ReceiveShadows (_RECEIVE_SHADOWS_OFF)              → 그림자 받기 (드로우 플래그)
+//  (2026-12-02) _SpecularHighlights 0 → _SPECULARHIGHLIGHTS_OFF  → MAT_SPECULAR_HIGHLIGHTS_OFF
+//  _EnvironmentReflections 0 → _ENVIRONMENTREFLECTIONS_OFF       → MAT_ENV_REFLECTIONS_OFF
+//  _ClearCoat → _CLEARCOAT / _CLEARCOATMAP: _ClearCoatMask, _ClearCoatSmoothness, _ClearCoatMap → MAT_CLEARCOAT(_MAP), clearCoat* (네이티브 shaderParams[7].xy), TEX_CLEARCOAT
+//  _Surface 1 → _SURFACE_TYPE_TRANSPARENT, _ALPHAPREMULTIPLY_ON / _ALPHAMODULATE_ON, _SrcBlend.. / _ZWrite
+//                                                      → MAT_TRANSPARENT / MAT_ALPHA_PREMULTIPLY / MAT_ALPHA_MODULATE, 블렌드 (네이티브 blendState)
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/CommonMaterial.hlsl"
@@ -42,6 +47,8 @@ CBUFFER_START(UnityPerMaterial)
     half   _DetailNormalMapScale;
     half   _AlphaToMask;
     half   _Parallax;
+    half   _ClearCoatMask;
+    half   _ClearCoatSmoothness;
 CBUFFER_END
 
 TEXTURE2D(_MetallicGlossMap);   SAMPLER(sampler_MetallicGlossMap);
@@ -51,6 +58,7 @@ TEXTURE2D(_DetailMask);         SAMPLER(sampler_DetailMask);
 TEXTURE2D(_DetailAlbedoMap);    SAMPLER(sampler_DetailAlbedoMap);
 TEXTURE2D(_DetailNormalMap);    SAMPLER(sampler_DetailNormalMap);
 TEXTURE2D(_ParallaxMap);        SAMPLER(sampler_ParallaxMap);
+TEXTURE2D(_ClearCoatMap);       SAMPLER(sampler_ClearCoatMap);
 
 // MeshletLitShared.hlsl 이 요구하는 텍스처 샘플 (슬롯 → 이 머티리얼의 텍스처, 텍스처마다의 샘플러)
 half4 MeshletLitSample(uint slot, float2 uv)
@@ -69,6 +77,7 @@ half4 MeshletLitSample(uint slot, float2 uv)
     case TEX_DETAIL_MASK:   return half4(SAMPLE_TEXTURE2D(_DetailMask, sampler_DetailMask, uv));
     case TEX_DETAIL_ALBEDO: return half4(SAMPLE_TEXTURE2D(_DetailAlbedoMap, sampler_DetailAlbedoMap, uv));
     case TEX_PARALLAX:      return half4(SAMPLE_TEXTURE2D(_ParallaxMap, sampler_ParallaxMap, uv));
+    case TEX_CLEARCOAT:     return half4(SAMPLE_TEXTURE2D(_ClearCoatMap, sampler_ClearCoatMap, uv));
     default:               return half4(SAMPLE_TEXTURE2D(_DetailNormalMap, sampler_DetailNormalMap, uv));
     }
 }
@@ -108,6 +117,27 @@ uint MeshletLitKeywordFlags()
 #if defined(_PARALLAXMAP)
     flags |= MAT_PARALLAX;
 #endif
+#if defined(_SPECULARHIGHLIGHTS_OFF)
+    flags |= MAT_SPECULAR_HIGHLIGHTS_OFF;
+#endif
+#if defined(_ENVIRONMENTREFLECTIONS_OFF)
+    flags |= MAT_ENV_REFLECTIONS_OFF;
+#endif
+#if defined(_CLEARCOAT)
+    flags |= MAT_CLEARCOAT;
+#endif
+#if defined(_CLEARCOATMAP)
+    flags |= MAT_CLEARCOAT_MAP;
+#endif
+#if defined(_SURFACE_TYPE_TRANSPARENT)
+    flags |= MAT_TRANSPARENT;
+#endif
+#if defined(_ALPHAPREMULTIPLY_ON)
+    flags |= MAT_ALPHA_PREMULTIPLY;
+#endif
+#if defined(_ALPHAMODULATE_ON)
+    flags |= MAT_ALPHA_MODULATE;
+#endif
     return flags;
 }
 
@@ -134,6 +164,8 @@ MeshletLitMaterial MeshletLitGetMaterial()
     m.detailAlbedoMapScale = _DetailAlbedoMapScale;
     m.detailNormalMapScale = _DetailNormalMapScale;
     m.parallax = _Parallax;
+    m.clearCoatMask = _ClearCoatMask;
+    m.clearCoatSmoothness = _ClearCoatSmoothness;
     return m;
 }
 

@@ -3,9 +3,9 @@
 // - 프로퍼티 / 키워드 = MeshletRenderer 가 표준 Lit 으로 읽는 것만 (C# MeshletMaterialReader URP Lit 경로, MeshletDrawData 필드).
 //   이름은 URP Lit 과 같다 → URP Lit 머티리얼에서 셰이더만 바꿔도 값이 유지된다. 대응표: MeshletLitInput.hlsl 머리말.
 // - 색 패스의 표면 / 조명 코드 = 네이티브 PS 와 같은 파일 (MeshletLitShared.hlsl) → MeshRenderer 로 그린 것과 MeshletRenderer 로 그린 것이
-//   같은 식. meshlet 이 지원하지 않는 URP Lit 기능 (투명, 라이트맵 / 섀도마스크, 라이트 쿠키, 클리어코트,
-//   스페큘러 하이라이트 / 환경 반사 끄기, LOD 크로스페이드, 디버그 뷰) 은 이 셰이더에도 없다. 패럴랙스 (_PARALLAXMAP) 는 2026-12-02 추가,
-//   DBuffer 데칼 (_DBUFFER_MRT1/2/3) + DepthNormals 렌더링 레이어 (데칼 레이어) 도 2026-12-02 추가.
+//   같은 식. meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵 / 섀도마스크, 라이트 쿠키, LOD 크로스페이드, 디버그 뷰) 은 이 셰이더에도 없다.
+//   2026-12-02 추가: 패럴랙스 (_PARALLAXMAP), DBuffer 데칼 (_DBUFFER_MRT1/2/3) + DepthNormals 렌더링 레이어, 스페큘러 하이라이트 / 환경 반사 끄기,
+//   클리어코트 (URP Complex Lit 의 _CLEARCOAT / _CLEARCOATMAP), 투명 (Surface Type / Blend Mode / Preserve Specular — URP Lit 과 같은 프로퍼티).
 // - 패스: UniversalForward (공유 코드), ShadowCaster / DepthOnly / MotionVectors (URP 코드 — 네이티브 패스가 같은 식을 쓴다),
 //   DepthNormals (공유 코드의 픽셀 노멀).
 // - 키워드는 머티리얼 에디터 (MeshletLitShaderGUI) 가 텍스처 / 값에서 정한다 (URP Lit 에디터와 같은 규칙).
@@ -48,7 +48,26 @@ Shader "HuskyWork/Meshlet Lit"
         _DetailNormalMapScale("Scale", Range(0.0, 2.0)) = 1.0
         [Normal] _DetailNormalMap("Normal Map", 2D) = "bump" {}
 
-        // 렌더 상태 (불투명만 — meshlet 은 투명을 그리지 않는다)
+        // 스페큘러 하이라이트 / 환경 반사 끄기 (URP Lit 과 같은 이름, 0 → _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF)
+        [ToggleOff] _SpecularHighlights("Specular Highlights", Float) = 1.0
+        [ToggleOff] _EnvironmentReflections("Environment Reflections", Float) = 1.0
+
+        // 클리어코트 (URP Complex Lit 과 같은 이름 → _CLEARCOAT / _CLEARCOATMAP)
+        [ToggleUI] _ClearCoat("Clear Coat", Float) = 0.0
+        _ClearCoatMap("Clear Coat Map", 2D) = "white" {}
+        _ClearCoatMask("Clear Coat Mask", Range(0.0, 1.0)) = 0.0
+        _ClearCoatSmoothness("Clear Coat Smoothness", Range(0.0, 1.0)) = 1.0
+
+        // 렌더 상태 (URP Lit 과 같은 이름 — 투명은 2026-12-02 부터: MeshletRenderer 가 투명 패스에서 같은 블렌드로 그린다)
+        _Surface("__surface", Float) = 0.0
+        _Blend("__blend", Float) = 0.0
+        [HideInInspector] _BlendOp("__blendop", Float) = 0.0
+        [HideInInspector] _SrcBlend("__src", Float) = 1.0
+        [HideInInspector] _DstBlend("__dst", Float) = 0.0
+        [HideInInspector] _SrcBlendAlpha("__srcA", Float) = 1.0
+        [HideInInspector] _DstBlendAlpha("__dstA", Float) = 0.0
+        [HideInInspector] _ZWrite("__zw", Float) = 1.0
+        [HideInInspector] _BlendModePreserveSpecular("_BlendModePreserveSpecular", Float) = 1.0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull("Render Face", Float) = 2.0
         [ToggleUI] _AlphaClip("Alpha Clipping", Float) = 0.0
         [HideInInspector] _AlphaToMask("__alphaToMask", Float) = 0.0
@@ -72,8 +91,9 @@ Shader "HuskyWork/Meshlet Lit"
             Name "ForwardLit"
             Tags { "LightMode" = "UniversalForward" }
 
-            Blend One Zero
-            ZWrite On
+            Blend [_SrcBlend][_DstBlend], [_SrcBlendAlpha][_DstBlendAlpha]
+            BlendOp [_BlendOp]
+            ZWrite [_ZWrite]
             Cull [_Cull]
             AlphaToMask [_AlphaToMask]
 
@@ -93,6 +113,12 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
             #pragma shader_feature_local_fragment _OCCLUSIONMAP
             #pragma shader_feature_local_fragment _SPECULAR_SETUP
+            // 2026-12-02: 투명 / 하이라이트 · 반사 끄기 / 클리어코트 (네이티브: materialFlags 런타임 분기, MeshletLitFragmentPBR)
+            #pragma shader_feature_local_fragment _SURFACE_TYPE_TRANSPARENT
+            #pragma shader_feature_local_fragment _ _ALPHAPREMULTIPLY_ON _ALPHAMODULATE_ON
+            #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
+            #pragma shader_feature_local_fragment _ENVIRONMENTREFLECTIONS_OFF
+            #pragma shader_feature_local_fragment _ _CLEARCOAT _CLEARCOATMAP
 
             // URP 전역 키워드: 네이티브 PS 가 지원하는 것만 (Source~/Shaders/MeshletUrpKeywords.hlsl — 네이티브는 상위 집합으로 고정하고
             // 꺼진 기능을 데이터로 무력화, 여기서는 URP 가 켠 변형)

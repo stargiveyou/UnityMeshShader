@@ -93,6 +93,9 @@ namespace HuskyLibs.Rendering.MeshShader
         [Header("Rendering")]
         public bool renderInSceneView = true;
         public RenderPassEvent passEvent = RenderPassEvent.AfterRenderingOpaques;
+        [Tooltip("투명 머티리얼 (Surface Type Transparent) 의 색 패스 이벤트 (2026-12-02). 기본 = URP 투명 패스와 같은 이벤트 — 하늘 뒤,\n" +
+                 "URP 투명 물체보다 먼저 그린다. 투명 meshlet 렌더러끼리는 카메라 거리로 뒤에서 앞으로 정렬 (렌더러 단위)")]
+        public RenderPassEvent transparentPassEvent = RenderPassEvent.BeforeRenderingTransparents;
         [Tooltip("렌더링 레이어 (MeshRenderer 의 Rendering Layer Mask 와 같은 의미, URP 에셋의 Rendering Layers 가 켜져 있을 때만 쓰인다).\n" +
                  "라이트 레이어: 라이트의 Rendering Layers 와 겹치지 않으면 그 라이트를 받지 않는다 (Lit 뷰).\n" +
                  "그림자: 라이트의 (Custom Shadow) 레이어와 겹치지 않으면 그 라이트의 그림자를 드리우지 않는다")]
@@ -319,6 +322,9 @@ namespace HuskyLibs.Rendering.MeshShader
         readonly uint[] m_StatsValues = new uint[MeshShaderNative.k_StatsCount];
 
         MeshletPass m_Pass;
+        MeshletPass m_TransparentPass;  // 투명 머티리얼 (2026-12-02): transparentPassEvent, MeshletBatcher 가 카메라 거리로 정렬해 넣는다
+        // 이번 카메라 (Lit 뷰): 보이는 서브메시 중 불투명 / 투명 머티리얼이 있는가 (BeginCamera 가 정한다. 디버그 뷰는 모두 불투명)
+        bool m_HasOpaque = true, m_HasTransparent;
         // HiZ: 이번 카메라에서 참여했으면 핸들 / 빌드 번호 / 카메라 (BeginCamera 마다 초기화). 2차 드로우는 색 패스가 MeshletHiZ 에 넘긴다
         int m_HiZHandle;
         uint m_HiZSeq;
@@ -356,7 +362,8 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             m_StatsSlot = MeshShaderNative.AllocStatsSlot();
             m_LastStatsFence = 0;
-            m_Pass = new MeshletPass(this);
+            m_Pass = new MeshletPass(this, false);
+            m_TransparentPass = new MeshletPass(this, true);
             m_MotionPass = new MeshletMotionPass(this);
             m_ShadowPass = new MeshletShadowPass(this);
             m_DepthNormalsPass = new MeshletDepthNormalsPass(this);
@@ -370,6 +377,7 @@ namespace HuskyLibs.Rendering.MeshShader
             MeshletBatcher.Unregister(this);
             m_ActiveGroup = null;
             m_Pass = null;
+            m_TransparentPass = null;
             m_HiZHandle = 0;
             m_HiZCamera = null;
             m_MotionPass = null;
@@ -566,7 +574,50 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>배칭 대상인가 (설정 기준 — 실제로 묶이려면 같은 키의 렌더러가 2개 이상).</summary>
         internal bool batchEligible =>
             batching && m_Pass != null && isActiveAndEnabled && instancing == MeshletInstancingMode.Off &&
-            !highlightSelected && !freezeCulling && asset != null && asset.isValid;
+            !highlightSelected && !freezeCulling && asset != null && asset.isValid && !HasTransparentMaterial();
+
+        /// <summary>
+        /// Lit 뷰에서 투명 머티리얼 (Surface Type Transparent) 을 쓰는 보이는 서브메시가 있는가 (2026-12-02). 있으면 투명 패스에서 렌더러 단위로
+        /// 정렬해 그리므로 배칭하지 않는다. 디버그 뷰는 투명도 불투명으로 그린다.
+        /// </summary>
+        internal bool HasTransparentMaterial()
+        {
+            if (debugMode != MeshletDebugMode.Lit || asset == null)
+                return false;
+            for (int s = 0; s < asset.submeshCount; s++)
+                if (IsSubmeshVisible(s) && MeshletMaterialReader.IsTransparent(GetMaterial(s)))
+                    return true;
+            return false;
+        }
+
+        /// <summary>보이는 서브메시의 불투명 / 투명 머티리얼 유무 (Lit 뷰만 투명을 따로).</summary>
+        void UpdateSurfaceKinds()
+        {
+            m_HasOpaque = true;
+            m_HasTransparent = false;
+            if (debugMode != MeshletDebugMode.Lit || asset == null)
+                return;
+            bool opaque = false;
+            for (int s = 0; s < asset.submeshCount; s++)
+            {
+                if (!IsSubmeshVisible(s) || asset.GetSubmesh(s).meshletCount == 0)
+                    continue;
+                if (MeshletMaterialReader.IsTransparent(GetMaterial(s)))
+                    m_HasTransparent = true;
+                else
+                    opaque = true;
+            }
+            m_HasOpaque = opaque || !m_HasTransparent; // 서브메시가 하나도 없으면 예전처럼 (불투명 패스가 아무것도 그리지 않음)
+        }
+
+        /// <summary>MeshletBatcher: 정렬된 순서로 투명 패스를 넣는다 (같은 이벤트끼리는 넣은 순서대로 실행).</summary>
+        internal void EnqueueTransparentPass(ScriptableRenderer renderer)
+        {
+            if (m_TransparentPass == null)
+                return;
+            m_TransparentPass.renderPassEvent = transparentPassEvent;
+            renderer.EnqueuePass(m_TransparentPass);
+        }
 
         internal bool PrepareAsset() => EnsureBuffers();
 
@@ -995,8 +1046,10 @@ namespace HuskyLibs.Rendering.MeshShader
             if (beyond)
                 return;
 
+            // 투명 머티리얼 (2026-12-02): 보이는 서브메시의 불투명 / 투명 (Lit 뷰). 투명만이면 그림자도 없다 (URP 투명과 같음)
+            UpdateSurfaceKinds();
             // 그림자: URP 메인 라이트 섀도 패스 바로 뒤 (같은 아틀라스에 이어서 쓴다)
-            if (shadowCasting != ShadowCastingMode.Off)
+            if (shadowCasting != ShadowCastingMode.Off && m_HasOpaque)
             {
                 if (shadowProxyCaster)
                     SubmitShadowProxy(camera); // 이 카메라의 컬링 전에 (URP 캐스터가 없어도 섀도맵이 만들어지게)
@@ -1010,6 +1063,19 @@ namespace HuskyLibs.Rendering.MeshShader
             // (통계는 그대로 둔다 — 그린 마지막 카메라 것. 여기서 0 으로 덮으면 같은 프레임의 다른 카메라가 읽은 readback 을 지운다)
             if (TryGetWorldBounds(out Bounds viewBounds) && !MeshletBatcher.InCameraFrustum(viewBounds))
                 return;
+            // 투명 머티리얼 (2026-12-02): 불투명 서브메시는 아래 색 패스, 투명 서브메시는 투명 패스 (배처가 카메라 거리로 정렬해 넣는다)
+            if (m_HasTransparent)
+            {
+                Vector3 sortCenter = TryGetWorldBounds(out Bounds sortBounds) ? sortBounds.center : transform.position;
+                MeshletBatcher.AddTransparent(this, data.scriptableRenderer, MeshletBatcher.TransparentSortKey(camera, sortCenter));
+            }
+            if (!m_HasOpaque)
+            {
+                // 투명만: 투명 패스뿐. 그림자 / 깊이 프리패스 / 모션 벡터 / HiZ / 깊이 텍스처 갱신 없음 (URP 투명과 같음)
+                SetSsaoStatus(camera, "넣지 않음: 투명 머티리얼만 (URP 처럼 프리패스에 그리지 않음)");
+                SetRayTracingStatus(camera, "받지 않음: 투명 머티리얼만");
+                return;
+            }
 
             // SSAO 프리패스 (2026-11-27): URP SSAO (BeforeRenderingOpaques) 가 읽는 깊이 / 노멀 텍스처에 meshlet 을 먼저 더한다
             // 레이트레이싱 그림자 (2026-11-28): 그림자 패스가 깊이 텍스처의 meshlet 픽셀에서 레이를 쏘므로 같은 프리패스를 깊이 제한 없이 넣는다
@@ -1322,7 +1388,8 @@ namespace HuskyLibs.Rendering.MeshShader
         /// Indirect 는 모든 패스(캐스케이드)가 배치의 첫 서브메시에서 컬링 CS 를 다시 돌린다 (패스 간 상태 공유 없음).
         /// 그릴 것이 없으면 null.
         /// </summary>
-        MeshletDrawParams[] BuildDraws(UniversalCameraData cameraData, UniversalLightData lightData, MeshletPassKind pass, out InstanceUpload upload)
+        MeshletDrawParams[] BuildDraws(UniversalCameraData cameraData, UniversalLightData lightData, MeshletPassKind pass, out InstanceUpload upload,
+            bool transparentPass = false)
         {
             // 인스턴싱: Off = 배치 1개 (인스턴스 버퍼 없음). Direct/Indirect = 행렬식 부호 × DispatchMesh 한도로 나눈 배치들.
             // 배칭 그룹 리더면 그룹 소스 (단위 변환 + 멤버 월드 행렬 인스턴스), 아니면 이 렌더러
@@ -1382,6 +1449,10 @@ namespace HuskyLibs.Rendering.MeshShader
             bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
             bool urpLighting = pass == MeshletPassKind.Color && debugMode == MeshletDebugMode.Lit && MeshletUrpLighting.available;
             bool baseFlip = FlipFacing(src);
+            // 투명 머티리얼 (2026-12-02): Lit 뷰에서만 따로 (디버그 뷰는 예전처럼 불투명). 색 패스는 불투명 / 투명 패스가 나눠 그리고,
+            // 깊이 프리패스 / 모션 벡터 / 그림자는 URP 처럼 투명을 그리지 않는다 (URP 는 렌더 큐 2500 넘는 물체를 섀도 캐스터에서 뺀다 — 확인 2026-12-02)
+            bool routeTransparent = debugMode == MeshletDebugMode.Lit;
+            bool anyOpaque = false;
             var templates = new List<(MeshletDrawParams p, bool cullBack)>(asset.submeshCount);
             for (int s = 0; s < asset.submeshCount; s++)
             {
@@ -1389,6 +1460,10 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (sub.meshletCount == 0 || !IsSubmeshVisible(s))
                     continue;
                 MeshletMaterialInfo material = MeshletMaterialReader.Read(GetMaterial(s));
+                bool transparentSub = routeTransparent && material.transparent;
+                anyOpaque |= !transparentSub;
+                if (pass == MeshletPassKind.Color ? transparentSub != transparentPass : transparentSub)
+                    continue;
                 MeshletConstants c = constants;
                 uint dispatchCount = lod ? sub.totalMeshletCount : sub.meshletCount;
                 c.meshletOffset = sub.meshletOffset;
@@ -1429,9 +1504,18 @@ namespace HuskyLibs.Rendering.MeshShader
                     constants = c,
                     drawData = d,
                 };
+                // 출력 정점 64 선언 PSO (2026-12-03): 이 드로우가 디스패치하는 meshlet (LOD 켬 = 모든 레벨) 이 모두 정점 64 이하일 때
+                if (m_Gpu.MaxMeshletVertices(s, lod) <= 64)
+                    p.drawFlags |= MeshletDrawParams.k_DrawFlagSmallMeshlets;
                 // PS 의 머티리얼 클립 여부 = MAT_ALPHA_CLIP (크로스페이드만으로 알파 테스트 PSO 를 쓰는 드로우 / 디버그 뷰는 클립하지 않는다)
                 if (!materialClip)
                     p.drawData.materialFlags &= ~(uint)MeshletMaterialFlags.AlphaClip;
+                // 투명: 투명 색 패스만 블렌드 / 투명 플래그 (그림자 / 디버그 뷰는 불투명과 같게)
+                if (transparentSub && pass == MeshletPassKind.Color)
+                    p.blendState = material.blendState;
+                else
+                    p.drawData.materialFlags &= ~(uint)(MeshletMaterialFlags.Transparent | MeshletMaterialFlags.AlphaPremultiply |
+                                                        MeshletMaterialFlags.AlphaModulate);
                 if (shadow && SystemInfo.usesReversedZBuffer)
                     p.drawData.materialFlags |= (uint)MeshletMaterialFlags.ReversedZ;
                 // 그림자 받기: 색 패스의 Lit 계열 뷰, 렌더러 + 머티리얼 설정 (Unlit 은 URP 처럼 받지 않음). 실제 블록은 색 패스 렌더 함수가 붙인다
@@ -1484,6 +1568,13 @@ namespace HuskyLibs.Rendering.MeshShader
                     p.vertexColors = m_Gpu.vertexColorsPtr;
                     p.drawData.materialFlags |= (uint)MeshletMaterialFlags.VertexColor;
                 }
+                // 번호 없는 MS 출력 (2026-12-03): PS 가 meshlet / 인스턴스 번호를 쓰지 않는 드로우 — 표준 셰이더 (커스텀 셰이더는 MeshletPixel 로 번호를 받는다),
+                // 정점 색 없음 (MeshletVertexColor 가 meshlet 번호로 읽는다), Lit 뷰 색 패스의 하이라이트 없음 또는 SSAO 프리패스.
+                // 인스턴스 틴트는 플러그인이 따진다 (틴트를 쓴 적 있는 버퍼면 번호 있는 PSO)
+                if (!customShader && (p.drawData.materialFlags & (uint)MeshletMaterialFlags.VertexColor) == 0 &&
+                    (depthNormals || (pass == MeshletPassKind.Color && debugMode == MeshletDebugMode.Lit &&
+                                      (p.constants.flags & (uint)MeshletDrawFlags.Highlight) == 0)))
+                    p.drawFlags |= MeshletDrawParams.k_DrawFlagNoIds;
                 // 하드웨어 뒷면 컬링: 색/모션 = Lit 모드의 단면 머티리얼 (디버그 뷰는 컬링 없음, CPU 디버그 메시 비교 유지).
                 // 그림자 = 단면 머티리얼이면 디버그 모드와 관계없이 (URP ShadowCaster Cull[_Cull]), TwoSided 면 없음.
                 bool cullBack = shadow ? !material.doubleSided && shadowCasting != ShadowCastingMode.TwoSided : lit && !material.doubleSided;
@@ -1494,10 +1585,20 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             if (templates.Count == 0)
                 return null;
+            // 통계: 불투명 패스가 세고, 투명 패스는 불투명 서브메시가 없는 렌더러만 (슬롯을 0 으로 지우고 다시 세므로 둘 다 세면 투명만 남는다)
+            if (transparentPass && anyOpaque)
+                constants.flags &= ~(uint)MeshletDrawFlags.Stats;
 
             // 배치 × 서브메시. 배치의 첫 서브메시가 Indirect 컬링 CS 를 돌리고 (나머지는 그 결과를 재사용),
             // Direct 에서는 인스턴스 통계를 센다 (색 패스만).
             bool stats = (constants.flags & (uint)MeshletDrawFlags.Stats) != 0;
+            if (!stats)
+                for (int t = 0; t < templates.Count; t++)
+                {
+                    var tp = templates[t];
+                    tp.p.constants.flags &= ~(uint)MeshletDrawFlags.Stats;
+                    templates[t] = tp;
+                }
             var draws = new List<MeshletDrawParams>(batches.Count * templates.Count);
             for (int b = 0; b < batches.Count; b++)
             {
@@ -1805,12 +1906,16 @@ namespace HuskyLibs.Rendering.MeshShader
         sealed class MeshletPass : ScriptableRenderPass
         {
             readonly MeshletRenderer m_Owner;
+            readonly bool m_Transparent;   // 투명 머티리얼 패스 (2026-12-02): 투명 서브메시만, 블렌드, HiZ / 레이트레이싱 그림자 / 통계 상태 없음
+            readonly string m_Name;
             readonly MeshletShadowCascade[] m_Cascades = new MeshletShadowCascade[MeshletShadows.k_MaxCascades];
 
-            public MeshletPass(MeshletRenderer owner)
+            public MeshletPass(MeshletRenderer owner, bool transparent)
             {
                 m_Owner = owner;
-                profilingSampler = new ProfilingSampler(owner.m_SamplerName);
+                m_Transparent = transparent;
+                m_Name = transparent ? owner.m_SamplerName + " Transparent" : owner.m_SamplerName;
+                profilingSampler = new ProfilingSampler(m_Name);
             }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
@@ -1824,11 +1929,11 @@ namespace HuskyLibs.Rendering.MeshShader
                     return; // 중간 텍스처(단일 뷰)만 지원
 
                 var lightData = frameData.Get<UniversalLightData>();
-                MeshletDrawParams[] draws = o.BuildDraws(cameraData, lightData, MeshletPassKind.Color, out InstanceUpload upload);
+                MeshletDrawParams[] draws = o.BuildDraws(cameraData, lightData, MeshletPassKind.Color, out InstanceUpload upload, m_Transparent);
                 if (draws == null)
                     return;
-                // HiZ: 1차 / 2차 드로우로 나눈다 (이 카메라에서 참여했을 때)
-                MeshletDrawParams[] postDraws = o.m_HiZHandle > 0 && cameraData.camera == o.m_HiZCamera ? o.SplitHiZ(draws) : null;
+                // HiZ: 1차 / 2차 드로우로 나눈다 (이 카메라에서 참여했을 때 — 불투명 패스만)
+                MeshletDrawParams[] postDraws = !m_Transparent && o.m_HiZHandle > 0 && cameraData.camera == o.m_HiZCamera ? o.SplitHiZ(draws) : null;
 
                 // 그림자 받기: 받는 드로우가 있고 URP 가 실제 섀도맵을 그리는 카메라일 때 (빈 섀도맵이면 URP 수신자도 그림자 없음)
                 bool wantsReceive = false;
@@ -1837,21 +1942,26 @@ namespace HuskyLibs.Rendering.MeshShader
                 bool receive = false;
                 MeshletShadowReceiver receiver = default;
                 int shadowWidth = 0, shadowHeight = 0;
+                // 상태 줄은 불투명 패스가 쓴다 (투명 패스는 불투명 서브메시가 없을 때만)
+                bool writeStatus = !m_Transparent || !o.m_HasOpaque;
+                string receiveText;
                 if (!wantsReceive)
-                    o.SetReceiveStatus(cameraData, o.receiveShadows ? "받지 않음: Lit / Main Light Shadow 뷰가 아니거나 머티리얼이 끔" : "Off");
+                    receiveText = o.receiveShadows ? "받지 않음: Lit / Main Light Shadow 뷰가 아니거나 머티리얼이 끔" : "Off";
                 else if (!MeshShaderNative.supportsShadowReceive)
-                    o.SetReceiveStatus(cameraData, "받지 않음: 플러그인 DLL 이 예전 버전 (그림자 받기 없음)");
+                    receiveText = "받지 않음: 플러그인 DLL 이 예전 버전 (그림자 받기 없음)";
                 else if (!MeshletShadows.TryGetReceiver(frameData.Get<UniversalRenderingData>(), cameraData, lightData, frameData.Get<UniversalShadowData>(),
                              m_Cascades, out receiver, out shadowWidth, out shadowHeight, out string reason))
-                    o.SetReceiveStatus(cameraData, "받지 않음: " + reason);
+                    receiveText = "받지 않음: " + reason;
                 else if (!resourceData.mainShadowsTexture.IsValid())
-                    o.SetReceiveStatus(cameraData, "받지 않음: mainShadowsTexture 없음");
+                    receiveText = "받지 않음: mainShadowsTexture 없음";
                 else
                 {
                     receive = true;
-                    o.SetReceiveStatus(cameraData, $"캐스케이드 {receiver.cascadeCount}, 소프트 품질 {receiver.shadowParams.y:0}, 강도 {receiver.shadowParams.x:0.##} " +
-                                                   $"(아틀라스 {shadowWidth}×{shadowHeight})");
+                    receiveText = $"캐스케이드 {receiver.cascadeCount}, 소프트 품질 {receiver.shadowParams.y:0}, 강도 {receiver.shadowParams.x:0.##} " +
+                                  $"(아틀라스 {shadowWidth}×{shadowHeight})";
                 }
+                if (writeStatus)
+                    o.SetReceiveStatus(cameraData, receiveText);
 
                 // URP Lit 드로우: 그림자를 받으면 캐스케이드 수 (URP _MAIN_LIGHT_SHADOWS(_CASCADE) 키워드 대신), UnityPerDraw (렌더러별 SH 등)
                 // + 추가 라이트 유무 (추가 라이트 루프를 직접 도는 커스텀 셰이더가 없을 때 건너뛴다)
@@ -1874,7 +1984,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 // 레이트레이싱 그림자: 이 카메라의 그림자 패스가 기록됐으면 그림자를 받는 URP Lit 드로우가 섀도맵 대신 그 텍스처를 읽는다
                 TextureHandle rtShadow = TextureHandle.nullHandle;
                 uint rtFlag = 0;
-                if (o.m_RtCamera == cameraData.camera)
+                if (!m_Transparent && o.m_RtCamera == cameraData.camera)   // 투명은 섀도맵으로 받는다 (RT 그림자 텍스처 = 불투명 깊이의 값)
                 {
                     if (!urpShaded)
                         o.SetRayTracingStatus(cameraData.camera, "받지 않음: URP Lit 드로우가 없음 (Unlit 머티리얼 등)");
@@ -1893,8 +2003,9 @@ namespace HuskyLibs.Rendering.MeshShader
                         o.SetRayTracingStatus(cameraData.camera, "받는 중 (" + (cut > 0 ? detail.Substring(0, cut) : detail) + ")");
                     }
                 }
-                o.SetDecalStatus(cameraData.camera, o.m_DecalPrepassText + " / 색 패스: " +
-                    (!urp ? "URP Lit 드로우 없음" : dbufferCount > 0 ? $"DBuffer {dbufferCount}장 읽음" : "DBuffer 없음"));
+                if (writeStatus)
+                    o.SetDecalStatus(cameraData.camera, o.m_DecalPrepassText + " / 색 패스: " +
+                        (!urp ? "URP Lit 드로우 없음" : m_Transparent ? "투명 (URP 처럼 데칼 없음)" : dbufferCount > 0 ? $"DBuffer {dbufferCount}장 읽음" : "DBuffer 없음"));
                 if (urp)
                 {
                     o.m_UrpPerDraw ??= new byte[MeshletUrpLayout.UnityPerDrawSize];
@@ -1917,7 +2028,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     });
                 }
 
-                using (var builder = renderGraph.AddUnsafePass<PassData>(o.m_SamplerName, out var passData, profilingSampler))
+                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
                     passData.color = resourceData.activeColorTexture;
                     passData.depth = resourceData.activeDepthTexture;

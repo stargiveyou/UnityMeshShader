@@ -101,6 +101,33 @@ namespace HuskyLibs.Rendering.MeshShader
 
         static readonly Plane[] s_CameraPlanes = new Plane[6];
 
+        // 투명 머티리얼 렌더러 (2026-12-02): 이번 카메라의 투명 패스 후보. 모든 렌더러의 BeginCamera 뒤에 뒤에서 앞으로 정렬해 넣는다
+        // (URP 는 같은 이벤트의 패스를 넣은 순서대로 실행 — 안정 정렬). 투명 렌더러는 배칭하지 않으므로 렌더러 단위
+        struct TransparentEntry
+        {
+            public MeshletRenderer renderer;
+            public ScriptableRenderer target;
+            public float key;     // 클수록 먼저 (멀다)
+            public int order;     // 같은 거리면 등록 순서
+        }
+        static readonly List<TransparentEntry> s_Transparent = new List<TransparentEntry>();
+
+        /// <summary>렌더러 BeginCamera: 이 카메라에서 투명 패스를 그린다 (정렬 키 = TransparentSortKey).</summary>
+        internal static void AddTransparent(MeshletRenderer r, ScriptableRenderer target, float sortKey)
+        {
+            s_Transparent.Add(new TransparentEntry { renderer = r, target = target, key = sortKey, order = s_Transparent.Count });
+        }
+
+        /// <summary>
+        /// 투명 정렬 키 (Unity TransparencySortMode.Default 와 같은 기준): 원근 = 카메라 위치에서 바운드 중심까지 거리 제곱,
+        /// 정사영 = 카메라 앞 방향 깊이. 큰 것 (먼 것) 부터 그린다.
+        /// </summary>
+        internal static float TransparentSortKey(Camera camera, Vector3 center)
+        {
+            Vector3 d = center - camera.transform.position;
+            return camera.orthographic ? Vector3.Dot(d, camera.transform.forward) : d.sqrMagnitude;
+        }
+
         /// <summary>
         /// 지금 카메라 (beginCameraRendering) 의 프러스텀 6 평면 (원 / 근평면 포함) 안인가. 렌더러는 바운드가 밖이면 색 / 모션 벡터 패스를
         /// 넣지 않는다 (2026-11-27 — GPU 인스턴스 컬링은 측면 4 평면만 보므로 원평면 너머 인스턴스도 그렸다).
@@ -139,6 +166,15 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             for (int i = 0; i < s_GroupList.Count; i++)
                 s_GroupList[i].BeginCamera(context, camera);
+            // 투명 패스: 뒤에서 앞으로 (렌더러 단위 — 한 렌더러 안의 서브메시 / 인스턴스 순서는 그대로)
+            if (s_Transparent.Count > 0)
+            {
+                s_Transparent.Sort((a, b) => a.key != b.key ? b.key.CompareTo(a.key) : a.order.CompareTo(b.order));
+                foreach (var t in s_Transparent)
+                    if (t.renderer != null)
+                        t.renderer.EnqueueTransparentPass(t.target);
+                s_Transparent.Clear();
+            }
             // 모든 1차 색 패스 뒤 (같은 이벤트): HiZ 빌드 → 참여 렌더러의 2차 패스
             MeshletHiZ.EndCamera(camera);
             // 모든 SSAO 프리패스 뒤 (같은 이벤트): 깊이 프라이밍이면 카메라 깊이 첨부 → _CameraDepthTexture 다시 복사
@@ -172,6 +208,7 @@ namespace HuskyLibs.Rendering.MeshShader
                         : !r.batching ? "혼자 그림 (batching 꺼짐)"
                         : r.instancing != MeshletInstancingMode.Off ? "혼자 그림 (GPU 인스턴싱 사용 중)"
                         : r.highlightSelected || r.freezeCulling ? "혼자 그림 (Highlight / Freeze Culling 사용 중)"
+                        : r.HasTransparentMaterial() ? "혼자 그림 (투명 머티리얼 — 렌더러 단위로 정렬)"
                         : "혼자 그림";
                     continue;
                 }

@@ -47,7 +47,9 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **인스턴싱**: GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (`SetInstanceTransforms` / 색 / 숨김 — 바뀐 범위만 업로드), 같은 설정 렌더러 자동 배칭
 - **URP Lit 셰이딩**: URP 17.6 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,
   렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스, 업스케일 중 URP 전역 밉 바이어스
-- **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그)
+- **머티리얼 옵션**: 투명 (Surface Type / Blend Mode / Preserve Specular — 투명 패스에서 렌더러 단위 뒤→앞 정렬), 스페큘러 하이라이트 / 환경 반사 끄기,
+  클리어코트 (URP Complex Lit)
+- **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그, 투명)
 - **URP DBuffer 데칼**: 데칼 투영기에 meshlet 깊이 / 노멀 (+ Decal Layers) 을 주고, 색 패스가 DBuffer 를 URP 와 같은 식으로 섞습니다
 - **그림자**: URP 메인 / 추가 라이트 섀도맵에 드리우기 + 받기, 레이트레이싱 그림자 (선택, 소프트 섀도 + 디노이즈)
 - **기타**: 모션 벡터 (TAA / DLSS 등), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스, 커스텀 셰이더 등록 (Shader Graph 를 surface 함수로 옮김 —
@@ -59,8 +61,8 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 
 | 셰이더 | 위치 | 내용 |
 |---|---|---|
-| `HuskyWork/Meshlet Lit` | `Shaders/MeshletLit/` | URP Lit 과 같은 이름의 프로퍼티 중 meshlet 이 지원하는 것만. 패럴랙스, DBuffer 데칼 포함 |
-| `HuskyWork/Meshlet Unlit` | `Shaders/MeshletUnlit/` | URP Unlit 과 같은 프로퍼티 (불투명만). URP Unlit 과 달리 그림자를 드리웁니다 (렌더러의 Cast Shadows 로 끔) |
+| `HuskyWork/Meshlet Lit` | `Shaders/MeshletLit/` | URP Lit 과 같은 이름의 프로퍼티 중 meshlet 이 지원하는 것만. 패럴랙스, DBuffer 데칼, 투명, 클리어코트 포함 |
+| `HuskyWork/Meshlet Unlit` | `Shaders/MeshletUnlit/` | URP Unlit 과 같은 프로퍼티 (투명 포함). URP Unlit 과 달리 그림자를 드리웁니다 (렌더러의 Cast Shadows 로 끔) |
 
 - URP Lit / Unlit 머티리얼에서 셰이더만 바꿔도 값이 그대로 남습니다. 머티리얼 에디터는 URP 에디터와 같은 규칙으로 키워드를 정합니다.
 - 색 패스 HLSL (`Shaders/MeshletLit/MeshletLitShared.hlsl`) 은 DLL 안의 네이티브 셰이더와 같은 파일입니다.
@@ -104,7 +106,8 @@ DLL 의 URP Lit 셰이더는 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` (이 저장소 = 
 
 ## 제한 사항
 
-- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 / G 버퍼 데칼, 투명 (불투명으로 그림) 은 지원하지 않습니다.
+- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 / G 버퍼 데칼은 지원하지 않습니다.
+- 투명은 렌더러 단위로 정렬합니다 (URP 투명 물체와 섞지 않고 meshlet 이 먼저, 한 렌더러 안의 인스턴스는 정렬 없음).
 - URP 내부 필드를 리플렉션으로 읽는 기능이 있어 URP 17.6 에 맞춰져 있습니다 (다른 버전에서는 일부 기능이 꺼질 수 있음).
 - 검증한 GPU 는 RTX 3070 Ti 한 대입니다.
 

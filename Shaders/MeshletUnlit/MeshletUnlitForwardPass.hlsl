@@ -49,9 +49,9 @@ half4 MeshletUnlitForwardFragment(MeshletUnlitVaryings input) : SV_Target
     float2 uv = input.uv * mat.baseMapST.xy + mat.baseMapST.zw;   // TRANSFORM_TEX(_BaseMap)
     const bool materialClip = (mat.flags & MAT_ALPHA_CLIP) != 0;
     half4 surface = MeshletUnlitSurface(mat, uv, materialClip);
-    half3 color = MeshletUnlitShade(surface.rgb, input.positionCS, input.positionWS, MESHLET_LIT_DBUFFER_MRT);
-    // URP OutputAlpha (불투명): 알파 투 커버리지면 선명화한 알파 (커버리지 마스크), 아니면 1 — 네이티브와 같음
-    return half4(color, materialClip && (mat.flags & MAT_ALPHA_TO_COVERAGE) != 0 ? surface.a : half(1.0));
+    half3 color = MeshletUnlitShade(surface.rgb, input.positionCS, input.positionWS, mat.flags, MESHLET_LIT_DBUFFER_MRT);
+    // URP OutputAlpha: 투명 = 알파, 불투명 = 알파 투 커버리지면 선명화한 알파 (커버리지 마스크), 아니면 1 — 네이티브와 같음
+    return half4(color, MeshletLitOutputAlpha(mat.flags, surface.a, materialClip));
 }
 
 #endif // HUSKYLIBS_MESHLET_UNLIT_FORWARD_PASS_INCLUDED

@@ -1,7 +1,9 @@
 // "HuskyWork/Meshlet Lit" 머티리얼 에디터 (2026-12-01).
 // URP Lit 머티리얼 에디터 (BaseShaderGUI / LitGUI) 와 같은 규칙으로 키워드 / 렌더 큐 / 알파 투 마스크를 정한다 →
 // MeshletMaterialReader (URP Lit 경로) 가 같은 키워드를 읽어 MeshletRenderer 가 같은 값을 쓴다.
-// 보여 주는 항목 = meshlet 이 지원하는 것만 (투명 / 클리어코트 / 하이라이트 · 반사 끄기 없음). 패럴랙스 (Height Map) 는 2026-12-02 추가.
+// 보여 주는 항목 = meshlet 이 지원하는 것만. 패럴랙스 (Height Map) 는 2026-12-02 추가.
+// 2026-12-02: Surface Type (투명) / Blend Mode / Preserve Specular (MeshletSurfaceGUI), 스페큘러 하이라이트 / 환경 반사 끄기,
+//             클리어코트 (URP Complex Lit 과 같은 프로퍼티 / 키워드).
 
 using UnityEditor;
 using UnityEngine;
@@ -29,18 +31,22 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             public static readonly GUIContent heightMap = new GUIContent("Height Map", "패럴랙스 높이 (G) — 표면이 들어가고 나온 것처럼 UV 를 옮긴다 (_PARALLAXMAP)");
             public static readonly GUIContent occlusionMap = new GUIContent("Occlusion Map", "G 채널");
             public static readonly GUIContent emissionMap = new GUIContent("Emission Map");
+            public static readonly GUIContent clearCoat = new GUIContent("Clear Coat", "투명 코팅 층 (URP Complex Lit 과 같음, _CLEARCOAT / _CLEARCOATMAP)");
+            public static readonly GUIContent clearCoatMap = new GUIContent("Mask", "클리어코트 마스크 (R), 스무스니스 (G) — 아래 값에 곱한다");
             public static readonly GUIContent detailMask = new GUIContent("Mask", "디테일 마스크 (A)");
             public static readonly GUIContent detailAlbedo = new GUIContent("Base Map", "디테일 알베도 ×2 (스케일 ≠ 1 이면 _DETAIL_SCALED)");
             public static readonly GUIContent detailNormal = new GUIContent("Normal Map");
+            public static readonly GUIContent specularHighlights = new GUIContent("Specular Highlights", "끄면 직접광 스페큘러 없음 (_SPECULARHIGHLIGHTS_OFF)");
+            public static readonly GUIContent environmentReflections = new GUIContent("Environment Reflections",
+                "끄면 반사 프로브 대신 환경 색 (_ENVIRONMENTREFLECTIONS_OFF)");
             public static readonly GUIContent note = new GUIContent(
                 "UnityMeshShader 표준 Lit 과 1:1 — MeshletRenderer 가 같은 값 / 같은 셰이딩 코드 (MeshletLitShared.hlsl) 를 쓴다. " +
-                "meshlet 이 지원하지 않는 URP Lit 기능 (투명, 라이트맵, 라이트 쿠키 등) 은 없다.");
+                "meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵, 라이트 쿠키 등) 은 없다.");
         }
 
         public override void OnGUI(MaterialEditor editor, MaterialProperty[] props)
         {
             MaterialProperty P(string name) => FindProperty(name, props, false);
-            var material = (Material)editor.target;
 
             EditorGUILayout.HelpBox(Styles.note.text, MessageType.None);
             EditorGUI.BeginChangeCheck();
@@ -57,6 +63,7 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                 workflowProp.floatValue = w;
                 metallic = w == 1;
             }
+            MeshletSurfaceGUI.DrawSurfaceOptions(editor, props);
             editor.ShaderProperty(P("_Cull"), "Render Face");
             MaterialProperty alphaClip = P("_AlphaClip");
             editor.ShaderProperty(alphaClip, "Alpha Clipping");
@@ -101,6 +108,19 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                 editor.TexturePropertySingleLine(Styles.heightMap, height, height.textureValue != null ? P("_Parallax") : null);
             MaterialProperty occlusion = P("_OcclusionMap");
             editor.TexturePropertySingleLine(Styles.occlusionMap, occlusion, occlusion.textureValue != null ? P("_OcclusionStrength") : null);
+            // 클리어코트 (URP ComplexLit LitGUI.DoClearCoat 와 같은 배치)
+            MaterialProperty clearCoat = P("_ClearCoat");
+            if (clearCoat != null)
+            {
+                editor.ShaderProperty(clearCoat, Styles.clearCoat);
+                if (clearCoat.floatValue > 0.5f)
+                {
+                    EditorGUI.indentLevel += 2;
+                    editor.TexturePropertySingleLine(Styles.clearCoatMap, P("_ClearCoatMap"), P("_ClearCoatMask"));
+                    editor.ShaderProperty(P("_ClearCoatSmoothness"), "Smoothness");
+                    EditorGUI.indentLevel -= 2;
+                }
+            }
             if (editor.EmissionEnabledProperty())
             {
                 EditorGUI.indentLevel += 2;
@@ -120,6 +140,12 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             // ---- Advanced ----
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(Styles.advanced, EditorStyles.boldLabel);
+            MaterialProperty highlights = P("_SpecularHighlights");
+            if (highlights != null)
+                editor.ShaderProperty(highlights, Styles.specularHighlights);
+            MaterialProperty reflections = P("_EnvironmentReflections");
+            if (reflections != null)
+                editor.ShaderProperty(reflections, Styles.environmentReflections);
             editor.EnableInstancingField();
             editor.DoubleSidedGIField();
             editor.RenderQueueField();
@@ -134,7 +160,7 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
 
         public override void AssignNewShaderToMaterial(Material material, Shader oldShader, Shader newShader)
         {
-            // 같은 이름의 프로퍼티 (URP Lit 과 같다) 는 Unity 가 그대로 둔다. URP Lit 의 투명 서피스는 불투명으로 (meshlet 은 불투명만)
+            // 같은 이름의 프로퍼티 (URP Lit / Complex Lit 과 같다) 는 Unity 가 그대로 둔다 (투명 / 클리어코트 설정 포함)
             base.AssignNewShaderToMaterial(material, oldShader, newShader);
             material.SetOverrideTag("RenderType", "");
             SetupMaterial(material);
@@ -151,17 +177,15 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
         /// <summary>URP Lit 에디터와 같은 규칙의 키워드 / 렌더 큐 (MeshletMaterialReader 가 읽는 것과 같은 키워드).</summary>
         public static void SetupMaterial(Material m)
         {
-            bool alphaClip = m.GetFloat("_AlphaClip") > 0.5f;
-            SetKeyword(m, "_ALPHATEST_ON", alphaClip);
-            m.SetFloat("_AlphaToMask", alphaClip ? 1f : 0f);   // URP: 알파 클립 + 불투명 → AlphaToMask (MSAA 에서 알파 투 커버리지)
-            m.SetOverrideTag("RenderType", alphaClip ? "TransparentCutout" : "Opaque");
-            if (m.renderQueue < (int)RenderQueue.Transparent)
-                m.renderQueue = alphaClip ? (int)RenderQueue.AlphaTest : (int)RenderQueue.Geometry;
+            // Surface Type / Blend / 알파 클립 / AlphaToMask / ZWrite / 렌더 큐 (URP BaseShaderGUI 와 같은 규칙, 2026-12-02)
+            MeshletSurfaceGUI.SetupSurface(m);
 
             bool specular = m.GetFloat("_WorkflowMode") < 0.5f;
             SetKeyword(m, "_SPECULAR_SETUP", specular);
             SetKeyword(m, "_METALLICSPECGLOSSMAP", Has(m, specular ? "_SpecGlossMap" : "_MetallicGlossMap"));
-            SetKeyword(m, "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A", m.GetFloat("_SmoothnessTextureChannel") > 0.5f);
+            // URP LitGUI: 알베도 알파 스무스니스는 불투명만 (투명이면 알파가 투명도)
+            bool opaque = !(m.HasProperty("_Surface") && m.GetFloat("_Surface") > 0.5f);
+            SetKeyword(m, "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A", m.GetFloat("_SmoothnessTextureChannel") > 0.5f && opaque);
             SetKeyword(m, "_NORMALMAP", Has(m, "_BumpMap") || Has(m, "_DetailNormalMap"));
             SetKeyword(m, "_OCCLUSIONMAP", Has(m, "_OcclusionMap"));
             if (m.HasProperty("_ParallaxMap"))   // URP LitGUI: 높이 맵이 있으면 _PARALLAXMAP
@@ -177,6 +201,20 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             SetKeyword(m, "_DETAIL_SCALED", detail && scaled);
 
             SetKeyword(m, "_RECEIVE_SHADOWS_OFF", m.GetFloat("_ReceiveShadows") < 0.5f);
+
+            // 스페큘러 하이라이트 / 환경 반사 끄기 (URP BaseShaderGUI: 프로퍼티 0 → 키워드)
+            if (m.HasProperty("_SpecularHighlights"))
+                SetKeyword(m, "_SPECULARHIGHLIGHTS_OFF", m.GetFloat("_SpecularHighlights") == 0f);
+            if (m.HasProperty("_EnvironmentReflections"))
+                SetKeyword(m, "_ENVIRONMENTREFLECTIONS_OFF", m.GetFloat("_EnvironmentReflections") == 0f);
+            // 클리어코트 (URP LitGUI.SetMaterialKeywords: 켜고 맵이 있으면 _CLEARCOATMAP, 맵이 없으면 _CLEARCOAT)
+            if (m.HasProperty("_ClearCoat"))
+            {
+                bool clearCoat = m.GetFloat("_ClearCoat") > 0f;
+                bool clearCoatMap = clearCoat && Has(m, "_ClearCoatMap");
+                SetKeyword(m, "_CLEARCOATMAP", clearCoatMap);
+                SetKeyword(m, "_CLEARCOAT", clearCoat && !clearCoatMap);
+            }
         }
     }
 }

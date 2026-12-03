@@ -26,7 +26,14 @@
 #define MAT_DETAIL_SCALED     0x4000  // _DETAIL_SCALED (아니면 _DETAIL_MULX2)
 #define MAT_URP_LIT_SHADER    0x8000  // 원본 셰이더가 URP Lit / Unlit · Meshlet Lit / Unlit (양면 뒷면 노멀을 뒤집지 않음 — Shader Graph 는 뒤집음)
 #define MAT_PARALLAX          0x10000 // URP Lit _PARALLAXMAP: _ParallaxMap (TEX_PARALLAX) G 높이로 UV 를 옮긴다 (2026-12-02)
-// bit 17..23: 비어 있음. (2026-12-02 전에는 bit 16..23 = 텍스처 0..7 의 Clamp 샘플러 — 텍스처가 12 개가 되어 DrawData.textureClampMask 로 옮김)
+// bit 17..23 (2026-12-02 URP Lit 머티리얼 옵션 — 예전 텍스처 Clamp 비트 자리. 네이티브는 런타임 분기, Unity 셰이더는 키워드라 컴파일 상수):
+#define MAT_SPECULAR_HIGHLIGHTS_OFF 0x20000  // _SPECULARHIGHLIGHTS_OFF: 직접광 스페큘러 없음
+#define MAT_ENV_REFLECTIONS_OFF     0x40000  // _ENVIRONMENTREFLECTIONS_OFF: 반사 프로브 대신 _GlossyEnvironmentColor
+#define MAT_CLEARCOAT               0x80000  // _CLEARCOAT (URP Complex Lit): 클리어코트 층 (마스크 / 스무스니스)
+#define MAT_CLEARCOAT_MAP           0x100000 // _CLEARCOATMAP: 위 값 × _ClearCoatMap.rg (TEX_CLEARCOAT)
+#define MAT_TRANSPARENT             0x200000 // _SURFACE_TYPE_TRANSPARENT: 블렌드 출력 (알파), SSAO / DBuffer 데칼 없음
+#define MAT_ALPHA_PREMULTIPLY       0x400000 // _ALPHAPREMULTIPLY_ON (Preserve Specular): 확산만 알파를 곱함 (블렌드 One, 1 − SrcAlpha)
+#define MAT_ALPHA_MODULATE          0x800000 // _ALPHAMODULATE_ON (Multiply 블렌드): 알베도 = lerp(1, 알베도, 알파)
 #define MAT_ALPHA_TO_COVERAGE 0x1000000 // 알파 투 커버리지 (네이티브: 플러그인이 MSAA 타깃일 때 채움 / Unity 셰이더: _AlphaToMaskAvailable && _AlphaToMask)
 #define MAT_VERTEX_COLOR      0x2000000 // 정점 색 버퍼 (VertexColors, t18) 가 바인딩돼 있다 — 꺼져 있으면 MeshletVertexColor = 흰색 (2026-11-27)
 #define MAT_SHADER_ID_SHIFT   26        // bit 26..31: 커스텀 셰이더 ID (0 = 표준 Lit). MeshletShaders.hlsl 의 목록 = C# MeshletShaderIds
@@ -42,7 +49,8 @@
 #define TEX_DETAIL_ALBEDO 6   // _DetailAlbedoMap  (t14)
 #define TEX_DETAIL_NORMAL 7   // _DetailNormalMap  (t15)
 #define TEX_PARALLAX      8   // _ParallaxMap      (t19, 2026-12-02)
-#define TEX_SLOT_COUNT    12  // t20..t22 = 슬롯 9..11 (커스텀 셰이더 전용)
+#define TEX_CLEARCOAT     9   // _ClearCoatMap     (t20, 2026-12-02 — 표준 Lit 의 클리어코트. 커스텀 셰이더는 그대로 MESHLET_TEX9 로 쓸 수 있다)
+#define TEX_SLOT_COUNT    12  // t20..t22 = 슬롯 9..11 (커스텀 셰이더용, 9 는 표준 Lit 클리어코트 맵도)
 
 // ---- 공유 타입 (MeshletLitShared.hlsl 의 함수 입력. Unity 셰이더의 그림자 / 깊이 패스처럼 URP 라이팅 없이 머티리얼만 읽는 곳도 쓴다) ----
 // 머티리얼 값 (URP Lit 프로퍼티와 1:1 — 이름은 MeshletLit.shader / C# MeshletDrawData 필드)
@@ -62,6 +70,8 @@ struct MeshletLitMaterial
     half   detailAlbedoMapScale;  // _DetailAlbedoMapScale (_DETAIL_SCALED)
     half   detailNormalMapScale;  // _DetailNormalMapScale
     half   parallax;              // _Parallax (_PARALLAXMAP, 2026-12-02)
+    half   clearCoatMask;         // _ClearCoatMask (MAT_CLEARCOAT / MAT_CLEARCOAT_MAP, 2026-12-02 — 네이티브: DrawData.shaderParams[7].x)
+    half   clearCoatSmoothness;   // _ClearCoatSmoothness (네이티브: shaderParams[7].y)
 };
 
 // 픽셀 입력 (보간 값 그대로)

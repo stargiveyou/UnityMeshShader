@@ -12,6 +12,10 @@
 // meshlet 이 지원하는 부분만 (라이트맵 / 섀도마스크 / LOD 크로스페이드 / 투명 / 디버그 뷰 없음, SH 는 픽셀마다).
 // 패럴랙스 (_PARALLAXMAP, 2026-12-02): MeshletLitParallaxUV — 탄젠트 공간 뷰 방향은 호출하는 쪽이 준다 (아래 함수 설명).
 // DBuffer 데칼 (_DBUFFER_MRT1/2/3, 2026-12-02): MeshletLitApplyDecals — MeshletLitLighting 이 bakedGI 앞에서 부른다.
+// 머티리얼 옵션 (2026-12-02): 스페큘러 하이라이트 / 환경 반사 끄기, 클리어코트 (Complex Lit), 투명 (알파 출력, Preserve Specular, Multiply) —
+//   조명은 UniversalFragmentPBR 를 옮긴 MeshletLitFragmentPBR 이 키워드 대신 머티리얼 플래그 (MAT_*) 로 분기한다 (네이티브 PS 변형을 늘리지 않으려고).
+//   URP 버전이 바뀌면 Lighting.hlsl UniversalFragmentPBR / LightingPhysicallyBased, GlobalIllumination.hlsl GlobalIllumination /
+//   GlossyEnvironmentReflection 과 다시 맞춘다 (17.6 기준).
 //
 // include 전에: URP Core.hlsl + Lighting.hlsl. 그리고 include 하는 쪽이 정의:
 //   half4 MeshletLitSample(uint slot, float2 uv)   // slot = TEX_* (MeshletLitDefines.hlsl). 호출부가 상수를 넘기므로 분기가 사라진다
@@ -87,6 +91,9 @@ SurfaceData MeshletLitSurface(MeshletLitMaterial m, float2 uv, bool alphaClip)
         specGloss.a = smoothnessFromAlbedo ? albedoAlpha.a * m.smoothness : m.smoothness;
     }
     o.albedo = albedoAlpha.rgb * baseColor.rgb;
+    // AlphaModulate (_ALPHAMODULATE_ON — 투명 Multiply 블렌드, 2026-12-02)
+    if ((mf & MAT_ALPHA_MODULATE) != 0)
+        o.albedo = lerp(half3(1.0, 1.0, 1.0), o.albedo, o.alpha);
 
 #if defined(_SPECULAR_SETUP)
     o.metallic = half(1.0);
@@ -103,8 +110,17 @@ SurfaceData MeshletLitSurface(MeshletLitMaterial m, float2 uv, bool alphaClip)
     o.emission = 0;
     if ((mf & MAT_EMISSION) != 0)
         o.emission = (mf & MAT_EMISSION_MAP) != 0 ? MeshletLitSample(TEX_EMISSION, uv).rgb * m.emissionColor : m.emissionColor;
+    // SampleClearCoat (_CLEARCOAT / _CLEARCOATMAP — URP Complex Lit, 2026-12-02). 끄면 URP 와 같은 (0, 0)
     o.clearCoatMask = half(0.0);
     o.clearCoatSmoothness = half(0.0);
+    if ((mf & (MAT_CLEARCOAT | MAT_CLEARCOAT_MAP)) != 0)
+    {
+        half2 clearCoat = half2(m.clearCoatMask, m.clearCoatSmoothness);
+        if ((mf & MAT_CLEARCOAT_MAP) != 0)
+            clearCoat *= MeshletLitSample(TEX_CLEARCOAT, uv).rg;
+        o.clearCoatMask = clearCoat.r;
+        o.clearCoatSmoothness = clearCoat.g;
+    }
 
     // _DETAIL: ApplyDetailAlbedo / ApplyDetailNormal
     if ((mf & MAT_DETAIL) != 0)
@@ -169,9 +185,11 @@ InputData MeshletLitInputData(MeshletLitPixel p, half3 normalTS, bool tangentFra
 //   Unity 셰이더: URP Lit 과 같은 multi_compile _DBUFFER_MRT1/2/3 → mrt = 키워드 상수 (MESHLET_LIT_DBUFFER_MRT) 라 분기가 사라진다.
 //   네이티브 PS: _DBUFFER_MRT3 고정 (텍스처 3 개 선언, MeshletUrpKeywords.hlsl) + mrt = 카메라 값 (D.urpFlags, C# 이 URP DBuffer 에서) —
 //   없는 칸은 읽지 않는다 (URP 의 그 키워드 변형과 같은 결과).
+// 투명 (_SURFACE_TYPE_TRANSPARENT) 이면 URP 처럼 데칼을 받지 않는다: Unity 셰이더는 URP DBuffer.hlsl 이 _DBUFFER 를 정의하지 않고,
+// 네이티브는 호출부 (MeshletLitLighting) 가 mrt = 0 으로 부른다.
 void MeshletLitApplyDecals(uint mrt, inout SurfaceData surfaceData, inout InputData inputData)
 {
-#if defined(_DBUFFER_MRT1) || defined(_DBUFFER_MRT2) || defined(_DBUFFER_MRT3)
+#if defined(_DBUFFER)
     if (mrt == 0u)
         return;
     int2 coord = int2(inputData.positionCS.xy);
@@ -212,15 +230,210 @@ void MeshletLitApplyDecals(uint mrt, inout SurfaceData surfaceData, inout InputD
 #endif
 }
 
-// LitPassFragment: ApplyDecalToSurfaceData (_DBUFFER) → InitializeBakedGIData → UniversalFragmentPBR + MixFog (알파는 호출부가 정한다 — OutputAlpha)
-// decalMrt = MeshletLitApplyDecals 의 mrt (0 = 데칼 없음)
-half3 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, uint decalMrt)
+// ---- PBR 조명 (2026-12-02): URP 17.6 Lighting.hlsl UniversalFragmentPBR 를 옮기고 키워드 분기를 머티리얼 플래그로 ----
+// URP 는 아래 기능을 셰이더 키워드 (컴파일 분기) 로 켜고 끈다. 네이티브 PS 는 변형을 늘리지 않으려고 같은 식을 런타임 플래그로 계산한다
+// (Unity 셰이더는 키워드 → 플래그가 컴파일 상수라 분기가 사라져 URP 와 같은 코드). 플래그가 모두 꺼지면 UniversalFragmentPBR 과 같은 식:
+//   MAT_SPECULAR_HIGHLIGHTS_OFF (_SPECULARHIGHLIGHTS_OFF) — LightingPhysicallyBased 의 specularHighlightsOff
+//   MAT_ENV_REFLECTIONS_OFF (_ENVIRONMENTREFLECTIONS_OFF) — GlossyEnvironmentReflection 이 _GlossyEnvironmentColor
+//   MAT_CLEARCOAT / MAT_CLEARCOAT_MAP (_CLEARCOAT / _CLEARCOATMAP) — CreateClearCoatBRDFData, 직접광 / 간접광의 클리어코트 층
+//   MAT_ALPHA_PREMULTIPLY (_ALPHAPREMULTIPLY_ON) — InitializeBRDFData 의 diffuse *= alpha
+//   MAT_TRANSPARENT (_SURFACE_TYPE_TRANSPARENT) — SSAO 없음 (GetScreenSpaceAmbientOcclusion = 1)
+// 메타 퀘스트 / 디버그 뷰 경로는 뺐다 (meshlet 은 Windows D3D12 만).
+
+// GlobalIllumination.hlsl GlossyEnvironmentReflection (5 인자). envOff = _ENVIRONMENTREFLECTIONS_OFF 경로 (SSR 은 그대로)
+half3 MeshletLitGlossyEnvironmentReflection(half3 reflectVector, float3 positionWS, half perceptualRoughness, half occlusion,
+    float2 normalizedScreenSpaceUV, bool envOff)
 {
-    MeshletLitApplyDecals(decalMrt, surfaceData, inputData);
+    if (!envOff)
+        return GlossyEnvironmentReflection(reflectVector, positionWS, perceptualRoughness, occlusion, normalizedScreenSpaceUV);
+    half3 irradiance = 0;
+    #if defined(_SCREENSPACEREFLECTIONS_OFF)
+    half4 ssrColor = 0;
+    #else
+    half4 ssrColor = GetScreenSpaceReflection(normalizedScreenSpaceUV, positionWS, perceptualRoughness);
+    #endif
+    #if !defined(STEREO_INSTANCING_ON) || defined(UNITY_COMPILER_DXC)
+    if (ssrColor.a < 1.0)
+    #endif
+    {
+        irradiance = _GlossyEnvironmentColor.rgb;
+    }
+    irradiance = lerp(irradiance.rgb, ssrColor.rgb, ssrColor.a);
+    return irradiance * occlusion;
+}
+
+// GlobalIllumination.hlsl GlobalIllumination (9 인자) — 클리어코트 층 / 환경 반사 끄기가 런타임 값
+half3 MeshletLitGlobalIllumination(BRDFData brdfData, BRDFData brdfDataClearCoat, float clearCoatMask,
+    half3 bakedGI, half occlusion, float3 positionWS, half3 normalWS, half3 viewDirectionWS, float2 normalizedScreenSpaceUV,
+    bool clearCoat, bool envOff)
+{
+    half3 reflectVector = reflect(-viewDirectionWS, normalWS);
+    half NoV = saturate(dot(normalWS, viewDirectionWS));
+    half fresnelTerm = Pow4(1.0 - NoV);
+
+    half3 indirectDiffuse = bakedGI;
+    half3 indirectSpecular = MeshletLitGlossyEnvironmentReflection(reflectVector, positionWS, brdfData.perceptualRoughness, 1.0h,
+                                                                   normalizedScreenSpaceUV, envOff);
+    half3 color = EnvironmentBRDF(brdfData, indirectDiffuse, indirectSpecular, fresnelTerm);
+
+    if (IsOnlyAOLightingFeatureEnabled())
+    {
+        color = half3(1,1,1); // "Base white" for AO debug lighting mode
+    }
+
+    if (clearCoat)
+    {
+        half3 coatIndirectSpecular = MeshletLitGlossyEnvironmentReflection(reflectVector, positionWS, brdfDataClearCoat.perceptualRoughness, 1.0h,
+                                                                           normalizedScreenSpaceUV, envOff);
+        half3 coatColor = EnvironmentBRDFClearCoat(brdfDataClearCoat, clearCoatMask, coatIndirectSpecular, fresnelTerm);
+        half coatFresnel = kDielectricSpec.x + kDielectricSpec.a * fresnelTerm;
+        return (color * (1.0 - coatFresnel * clearCoatMask) + coatColor) * occlusion;
+    }
+    return color * occlusion;
+}
+
+// Lighting.hlsl LightingPhysicallyBased (Light 판) — 클리어코트 층이 런타임 값 (specularHighlightsOff 는 URP 도 런타임 인자)
+half3 MeshletLitLightingPhysicallyBased(BRDFData brdfData, BRDFData brdfDataClearCoat, Light light, half3 normalWS, half3 viewDirectionWS,
+    half clearCoatMask, bool specularHighlightsOff, bool clearCoat)
+{
+    half3 lightColor = light.color;
+    half3 lightDirectionWS = light.direction;
+    float lightAttenuation = light.distanceAttenuation * light.shadowAttenuation;
+    half NdotL = saturate(dot(normalWS, lightDirectionWS));
+    half3 radiance = lightColor * (lightAttenuation * NdotL);
+    half3 brdf = brdfData.diffuse;
+    [branch]
+    if (!specularHighlightsOff)
+    {
+        brdf += brdfData.specular * DirectBRDFSpecular(brdfData, normalWS, lightDirectionWS, viewDirectionWS);
+        if (clearCoat)
+        {
+            // Clear coat evaluates the specular a second time and has some common terms with the base specular.
+            half brdfCoat = kDielectricSpec.r * DirectBRDFSpecular(brdfDataClearCoat, normalWS, lightDirectionWS, viewDirectionWS);
+            // Mix clear coat and base layer using khronos glTF recommended formula (NoV for direct too, Pow4 fresnel)
+            half NoV = saturate(dot(normalWS, viewDirectionWS));
+            half coatFresnel = kDielectricSpec.x + kDielectricSpec.a * Pow4(1.0 - NoV);
+            brdf = brdf * (1.0 - clearCoatMask * coatFresnel) + brdfCoat * clearCoatMask;
+        }
+    }
+    return brdf * radiance;
+}
+
+// Lighting.hlsl UniversalFragmentPBR (17.6). mf = 머티리얼 플래그 (위 목록)
+half4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint mf)
+{
+    const bool specularHighlightsOff = (mf & MAT_SPECULAR_HIGHLIGHTS_OFF) != 0;
+    const bool clearCoat = (mf & (MAT_CLEARCOAT | MAT_CLEARCOAT_MAP)) != 0;
+    const bool envOff = (mf & MAT_ENV_REFLECTIONS_OFF) != 0;
+    BRDFData brdfData;
+
+    // NOTE: can modify "surfaceData"...
+    InitializeBRDFData(surfaceData, brdfData);
+#if !defined(_ALPHAPREMULTIPLY_ON)
+    // _ALPHAPREMULTIPLY_ON 키워드면 InitializeBRDFData 가 이미 곱했다 (Unity 셰이더)
+    if ((mf & MAT_ALPHA_PREMULTIPLY) != 0)
+        brdfData.diffuse *= surfaceData.alpha;
+#endif
+
+    // Clear-coat calculation... (CreateClearCoatBRDFData)
+    BRDFData brdfDataClearCoat = (BRDFData)0;
+    if (clearCoat)
+        InitializeBRDFDataClearCoat(surfaceData.clearCoatMask, surfaceData.clearCoatSmoothness, brdfData, brdfDataClearCoat);
+    half4 shadowMask = CalculateShadowMask(inputData);
+    AmbientOcclusionFactor aoFactor = CreateAmbientOcclusionFactor(inputData, surfaceData);
+    if ((mf & MAT_TRANSPARENT) != 0)
+    {
+        // _SURFACE_TYPE_TRANSPARENT: GetScreenSpaceAmbientOcclusion = (1, 1) → 간접 AO = min(1, 머티리얼 AO)
+        aoFactor.directAmbientOcclusion = half(1.0);
+        aoFactor.indirectAmbientOcclusion = min(half(1.0), surfaceData.occlusion);
+    }
+    uint meshRenderingLayers = GetMeshRenderingLayer();
+
+    Light mainLight = GetMainLight(inputData, shadowMask, aoFactor);
+
+    // NOTE: We don't apply AO to the GI here because it's done in the lighting calculation below...
+    MixRealtimeAndBakedGI(mainLight, inputData.normalWS, inputData.bakedGI);
+
+    LightingData lightingData = CreateLightingData(inputData, surfaceData);
+
+    lightingData.giColor = MeshletLitGlobalIllumination(brdfData, brdfDataClearCoat, surfaceData.clearCoatMask,
+                                                        inputData.bakedGI, aoFactor.indirectAmbientOcclusion, inputData.positionWS,
+                                                        inputData.normalWS, inputData.viewDirectionWS, inputData.normalizedScreenSpaceUV,
+                                                        clearCoat, envOff);
+#ifdef _LIGHT_LAYERS
+    if (IsMatchingLightLayer(mainLight.layerMask, meshRenderingLayers))
+#endif
+    {
+        lightingData.mainLightColor = MeshletLitLightingPhysicallyBased(brdfData, brdfDataClearCoat, mainLight,
+                                                                        inputData.normalWS, inputData.viewDirectionWS,
+                                                                        surfaceData.clearCoatMask, specularHighlightsOff, clearCoat);
+    }
+
+    #if defined(_ADDITIONAL_LIGHTS)
+    uint pixelLightCount = GetAdditionalLightsCount();
+
+    #if USE_CLUSTER_LIGHT_LOOP
+    [loop] for (uint lightIndex = 0; lightIndex < min(URP_FP_DIRECTIONAL_LIGHTS_COUNT, MAX_VISIBLE_LIGHTS); lightIndex++)
+    {
+        CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
+
+        Light light = GetAdditionalLight(lightIndex, inputData, shadowMask, aoFactor);
+
+#ifdef _LIGHT_LAYERS
+        if (IsMatchingLightLayer(light.layerMask, meshRenderingLayers))
+#endif
+        {
+            lightingData.additionalLightsColor += MeshletLitLightingPhysicallyBased(brdfData, brdfDataClearCoat, light,
+                                                                                    inputData.normalWS, inputData.viewDirectionWS,
+                                                                                    surfaceData.clearCoatMask, specularHighlightsOff, clearCoat);
+        }
+    }
+    #endif
+
+    LIGHT_LOOP_BEGIN(pixelLightCount)
+        Light light = GetAdditionalLight(lightIndex, inputData, shadowMask, aoFactor);
+
+#ifdef _LIGHT_LAYERS
+        if (IsMatchingLightLayer(light.layerMask, meshRenderingLayers))
+#endif
+        {
+            lightingData.additionalLightsColor += MeshletLitLightingPhysicallyBased(brdfData, brdfDataClearCoat, light,
+                                                                                    inputData.normalWS, inputData.viewDirectionWS,
+                                                                                    surfaceData.clearCoatMask, specularHighlightsOff, clearCoat);
+        }
+    LIGHT_LOOP_END
+    #endif
+
+    #if defined(_ADDITIONAL_LIGHTS_VERTEX)
+    lightingData.vertexLightingColor += inputData.vertexLighting * brdfData.diffuse;
+    #endif
+
+#if REAL_IS_HALF
+    // Clamp any half.inf+ to HALF_MAX
+    return min(CalculateFinalColor(lightingData, surfaceData.alpha), HALF_MAX);
+#else
+    return CalculateFinalColor(lightingData, surfaceData.alpha);
+#endif
+}
+
+// LitPassFragment: ApplyDecalToSurfaceData (_DBUFFER) → InitializeBakedGIData → UniversalFragmentPBR + MixFog.
+// 반환 알파 = 표면 알파 (출력 알파 — 투명이면 그대로, 불투명이면 1 / 알파 투 커버리지 — 는 호출부가 정한다: URP OutputAlpha).
+// mf = 머티리얼 플래그 (MeshletLitFragmentPBR), decalMrt = MeshletLitApplyDecals 의 mrt (0 = 데칼 없음, 투명이면 무시)
+half4 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, uint mf, uint decalMrt)
+{
+    MeshletLitApplyDecals((mf & MAT_TRANSPARENT) != 0 ? 0u : decalMrt, surfaceData, inputData);
     inputData.bakedGI = SAMPLE_GI(0, half3(0, 0, 0), inputData.normalWS);   // InitializeBakedGIData: SampleSHPixel → 픽셀당 SH L0L1L2
-    half4 color = UniversalFragmentPBR(inputData, surfaceData);
+    half4 color = MeshletLitFragmentPBR(inputData, surfaceData, mf);
     color.rgb = MixFog(color.rgb, inputData.fogCoord);
-    return color.rgb;
+    return color;
+}
+
+// URP OutputAlpha (ShaderVariablesFunctions.hlsl): 투명 = 알파, 불투명 = 알파 투 커버리지면 (선명화한) 알파, 아니면 1
+half MeshletLitOutputAlpha(uint mf, half alpha, bool materialClip)
+{
+    if ((mf & MAT_TRANSPARENT) != 0)
+        return alpha;
+    return materialClip && (mf & MAT_ALPHA_TO_COVERAGE) != 0 ? alpha : half(1.0);
 }
 
 // Unity 셰이더 (Meshlet Lit / Meshlet Unlit) 의 데칼 텍스처 수: URP 가 DBuffer 패스에서 켜는 전역 키워드 → 컴파일 상수.
@@ -237,9 +450,10 @@ half3 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, uint deca
 
 // ---- Meshlet Unlit (2026-12-02) — URP 17.6 UnlitForwardPass.hlsl UnlitPassFragment 와 같은 식 ----
 // 두 곳이 같이 쓴다: 네이티브 URP PS (MeshletUrpLit.hlsl, MAT_UNLIT 머티리얼 — 셰이더 이름에 "Unlit") /
-// Unity 셰이더 "HuskyWork/Meshlet Unlit" (Shaders/MeshletUnlit/). 디버그 뷰 / LOD 크로스페이드 / 투명 (_ALPHAMODULATE_ON) 은 없다.
+// Unity 셰이더 "HuskyWork/Meshlet Unlit" (Shaders/MeshletUnlit/). 디버그 뷰 / LOD 크로스페이드는 없다.
+// 투명 (2026-12-02): MAT_TRANSPARENT 면 데칼 / SSAO 없음 (URP _SURFACE_TYPE_TRANSPARENT), MAT_ALPHA_MODULATE (Multiply) 면 AlphaModulate.
 
-// 표면: _BaseMap × _BaseColor, 알파 클립 (AlphaDiscard — Lit 과 같은 MeshletLitAlphaClip, 알파 투 커버리지 포함).
+// 표면: _BaseMap × _BaseColor, 알파 클립 (AlphaDiscard — Lit 과 같은 MeshletLitAlphaClip, 알파 투 커버리지 포함), AlphaModulate.
 // uv = 타일링 적용한 베이스 UV. 반환 = (색, 알파 — 알파 투 커버리지면 선명화한 알파)
 half4 MeshletUnlitSurface(MeshletLitMaterial m, float2 uv, bool alphaClip)
 {
@@ -248,24 +462,30 @@ half4 MeshletUnlitSurface(MeshletLitMaterial m, float2 uv, bool alphaClip)
     half alpha = texColor.a * m.baseColor.a;
     if (alphaClip)
         alpha = MeshletLitAlphaClip(alpha, m.alphaCutoff, (m.flags & MAT_ALPHA_TO_COVERAGE) != 0);
+    if ((m.flags & MAT_ALPHA_MODULATE) != 0)
+        color = lerp(half3(1.0, 1.0, 1.0), color, alpha);   // AlphaModulate (_ALPHAMODULATE_ON)
     return half4(color, alpha);
 }
 
 // 표면 색 → 최종 색: ApplyDecalToBaseColor (_DBUFFER, 베이스 색만) → UniversalFragmentUnlit (디버그 뷰가 없으면 색 그대로)
 // → SSAO (_SCREEN_SPACE_OCCLUSION: 직접광 AO 를 곱함) → 포그 (픽셀 포그, Lit 과 같은 InitializeInputDataFog).
-// decalMrt = MeshletLitApplyDecals 와 같은 뜻 (0 = 데칼 없음, 베이스 색은 1 장 이상이면 읽는다)
-half3 MeshletUnlitShade(half3 color, float4 positionCS, float3 positionWS, uint decalMrt)
+// mf = 머티리얼 플래그 (MAT_TRANSPARENT 면 데칼 / SSAO 없음), decalMrt = MeshletLitApplyDecals 와 같은 뜻 (0 = 데칼 없음, 베이스 색은 1 장 이상이면 읽는다)
+half3 MeshletUnlitShade(half3 color, float4 positionCS, float3 positionWS, uint mf, uint decalMrt)
 {
-#if defined(_DBUFFER_MRT1) || defined(_DBUFFER_MRT2) || defined(_DBUFFER_MRT3)
-    if (decalMrt != 0u)
+    const bool transparent = (mf & MAT_TRANSPARENT) != 0;
+#if defined(_DBUFFER)
+    if (decalMrt != 0u && !transparent)
     {
         half4 dBuffer0 = LOAD_TEXTURE2D_X(_DBufferTexture0, int2(positionCS.xy));   // 베이스 색 (색 × 알파, 1 − 알파)
         color = color * dBuffer0.w + dBuffer0.xyz;
     }
 #endif
-#if defined(_SCREEN_SPACE_OCCLUSION)
-    AmbientOcclusionFactor aoFactor = GetScreenSpaceAmbientOcclusion(GetNormalizedScreenSpaceUV(positionCS));
-    color *= aoFactor.directAmbientOcclusion;
+#if defined(_SCREEN_SPACE_OCCLUSION) && !defined(_SURFACE_TYPE_TRANSPARENT)
+    if (!transparent)
+    {
+        AmbientOcclusionFactor aoFactor = GetScreenSpaceAmbientOcclusion(GetNormalizedScreenSpaceUV(positionCS));
+        color *= aoFactor.directAmbientOcclusion;
+    }
 #endif
     return MixFog(color, InitializeInputDataFog(float4(positionWS, 1.0), 0.0));
 }

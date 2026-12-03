@@ -115,6 +115,7 @@ half4 MeshletLitSample(uint slot, float2 uv)
     case TEX_DETAIL_MASK:   return MeshletSampleTex(DetailMask, TEX_DETAIL_MASK, uv);
     case TEX_DETAIL_ALBEDO: return MeshletSampleTex(DetailAlbedoMap, TEX_DETAIL_ALBEDO, uv);
     case TEX_PARALLAX:      return MeshletSampleTex(ParallaxMap, TEX_PARALLAX, uv);
+    case TEX_CLEARCOAT:     return MeshletSampleTex(MaterialTex9, TEX_CLEARCOAT, uv);   // _ClearCoatMap (2026-12-02)
     default:                return MeshletSampleTex(DetailNormalMap, TEX_DETAIL_NORMAL, uv);
     }
 }
@@ -139,6 +140,9 @@ MeshletLitMaterial MeshletLitMaterialFromDrawData()
     m.detailAlbedoMapScale = half(D.detailAlbedoMapScale);
     m.detailNormalMapScale = half(D.detailNormalMapScale);
     m.parallax = half(D.parallax);
+    // 클리어코트 (2026-12-02): 표준 Lit 은 커스텀 셰이더 파라미터를 쓰지 않으므로 마지막 칸 (C# MeshletMaterialInfo.ApplyTo)
+    m.clearCoatMask = half(D.shaderParams[7].x);
+    m.clearCoatSmoothness = half(D.shaderParams[7].y);
     return m;
 }
 
@@ -202,8 +206,8 @@ float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFr
         // 이미션: URP Unlit 에는 없다. 이름에 "Unlit" 이 든 다른 셰이더가 _EMISSION 을 쓰면 예전 PS 처럼 더한다 (Meshlet Unlit 은 끔)
         if ((mat.flags & MAT_EMISSION) != 0u)
             unlitColor += (mat.flags & MAT_EMISSION_MAP) != 0u ? MeshletLitSample(TEX_EMISSION, uv).rgb * mat.emissionColor : mat.emissionColor;
-        float3 uc = MeshletUnlitShade(unlitColor, v.pos, v.worldPos, MeshletDecalMrt());
-        return float4(MeshletDebugOverlay(uc, v.meshlet, bary), materialClip && (mat.flags & MAT_ALPHA_TO_COVERAGE) != 0 ? unlit.a : 1.0);
+        float3 uc = MeshletUnlitShade(unlitColor, v.pos, v.worldPos, mat.flags, MeshletDecalMrt());
+        return float4(MeshletDebugOverlay(uc, v.meshlet, bary), MeshletLitOutputAlpha(mat.flags, unlit.a, materialClip));
     }
 
     // 표면: 표준 Lit (공유 MeshletLitSurface = LitInput.hlsl 과 같은 식) 또는 커스텀 셰이더 (셰이더 ID, Shader Graph PBRForwardPass 와 같은 순서 — 표면 → 알파 클립)
@@ -240,17 +244,21 @@ float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFr
     px.tangentWS = v.tangent;
     InputData inputData = MeshletLitInputData(px, surfaceData.normalTS, tangentFrame, flipBackface, MeshletShadowCoord(v.worldPos));
     // DBuffer 데칼 (2026-12-02): URP LitPassFragment / Shader Graph PBRForwardPass 처럼 표준 Lit · 커스텀 셰이더 모두 (bakedGI 앞)
-    float3 c = MeshletDebugOverlay(MeshletLitLighting(inputData, surfaceData, MeshletDecalMrt()), v.meshlet, bary);
-    // URP OutputAlpha (불투명): 알파 투 커버리지가 가능하면 선명화한 알파 (커버리지 마스크가 된다), 아니면 1
-    return float4(c, materialClip && (mf & MAT_ALPHA_TO_COVERAGE) != 0 ? surfaceData.alpha : 1.0);
+    // 머티리얼 옵션 (하이라이트 / 반사 끄기, 클리어코트, 투명 — 2026-12-02) 은 mf 로 런타임 분기 (MeshletLitFragmentPBR)
+    half4 litColor = MeshletLitLighting(inputData, surfaceData, mf, MeshletDecalMrt());
+    float3 c = MeshletDebugOverlay(litColor.rgb, v.meshlet, bary);
+    // URP OutputAlpha: 투명 = 알파, 불투명 = 알파 투 커버리지가 가능하면 선명화한 알파 (커버리지 마스크가 된다), 아니면 1
+    return float4(c, MeshletLitOutputAlpha(mf, litColor.a, materialClip));
 }
 
-float4 PSMeshletUrpLit(VertexOut v, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
+// 불투명: HMS_LEAN 변형 (2026-12-03) 은 삼각형 속성 입력 없음 (MESHLET_PRIM_INPUT — 커스텀 셰이더 / 정점 색 / 하이라이트 없는 드로우만)
+float4 PSMeshletUrpLit(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
 {
-    return MeshletUrpLitShade(v, prim, bary, isFrontFace, false);
+    MESHLET_PRIM_DEFAULT
+    return MeshletUrpLitShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, false);
 }
 
-float4 PSMeshletUrpLitAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
+float4 PSMeshletUrpLitAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
 {
-    return MeshletUrpLitShade(v, prim, bary, isFrontFace, true);
+    return MeshletUrpLitShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, true);
 }

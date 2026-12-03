@@ -10,6 +10,75 @@
 - 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
 -->
 
+## [Unreleased]
+
+(다음 버전을 만들 때 이 제목을 "[X.Y.Z] - 날짜" 로 바꾼다)
+
+### 수정
+- **밉 스트리밍 텍스처**: Unity 텍스처 밉 스트리밍이 밉을 올리거나 버리면 GPU 리소스가 새로 만들어지는데 `Texture.updateCount` 는 그대로라,
+  플러그인의 텍스처 캐시 (`MeshletTextureCache`) 가 해제된 리소스를 묶을 수 있었다. 스트리밍 텍스처는 `loadedMipmapLevel` 도 캐시 키에 넣는다.
+  (Play 모드에서 스트리밍 예산을 낮춰 밉 0 → 6 → 0 으로 바뀌는 동안 MeshRenderer 와 같은 그림 확인. 스트리밍을 쓰지 않는 텍스처는 결과 그대로)
+
+### 변경
+- **정점 출력 줄이기 (색 패스 처리량 1단계, 그림 그대로)**: LOD 를 끈 인스턴싱 장면에서 색 패스 시간 약 절반
+  (Gate 2,500 overview 14.5 → 7.2 ms, BRG 6.3 ms / 구 10,000 overview 1.67 → 0.80 ms, BRG 1.29 ms — RTX 3070 Ti 1080p).
+  - MS → PS 정점 속성 6 행 → 4 행 (`MeshletVaryings`: uv 를 노멀 / 월드 위치의 w 에), meshlet / 인스턴스 번호는 삼각형 속성으로.
+  - 출력 정점 64 선언 MS: 드로우의 meshlet 이 모두 정점 64 이하면 (`MeshletDrawParams.k_DrawFlagSmallMeshlets`, `MeshletGpuAsset.MaxMeshletVertices`)
+    색 / 깊이-노멀 PSO 가 64 선언 MS 를 쓴다. LOD 를 켠 에셋은 상위 레벨이 128 정점이라 해당 없었다 (→ 아래 3단계).
+  - 번호 없는 출력 (`HMS_NO_IDS`): PS 가 번호를 쓰지 않는 드로우 (`k_DrawFlagNoIds` — 표준 셰이더, 정점 색 / 하이라이트 없음, 인스턴스 틴트를 쓴 적 없는 버퍼) 의
+    URP Lit / 깊이-노멀 PSO 는 번호를 내보내지 않는다 (LOD 켬에서도 −12 ~ −14 %). 디버그 뷰 · 커스텀 셰이더 · 틴트는 예전처럼.
+  - 결과와 해석: `Docs/CG-DEV-Study/Meshlet/ms-vertex-output-reduction.md` (시간은 선언한 출력 성분 수를 따른다).
+- **남는 출력 빼기 + 그림자 / 모션 벡터 64 선언 (처리량 2단계, 그림 그대로)**: LOD 를 끈 인스턴싱 장면에서
+  그림자 패스 −37 % (Gate 2,500 overview 15.3 → 9.7 ms, BRG 10.7 ms) / −18 % (구 10,000), 모션 벡터 패스 −34 ~ −39 %,
+  색 패스 −5 % (Gate) / −13 % (구) — RTX 3070 Ti 1080p. LOD 켬은 그림자 −9 ~ −15 %, 색 변화 없음.
+  - 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (`HMS_LEAN`): 그림자 캐스터 (PS 없음) = 위치만, 모션 벡터 = uv · 삼각형 속성 없음,
+    번호 없는 URP Lit / 깊이-노멀 = 삼각형 속성 없음. 알파 테스트 PSO (알파 클립 · LOD 크로스페이드) 는 그대로.
+  - 그림자 / 모션 벡터 MS 도 출력 정점 64 선언 (`k_DrawFlagSmallMeshlets` — C# 은 이미 모든 패스에 켜고 있었다).
+  - 진단 변형 `HMS_SetPerfDiag` 11 ~ 13 (출력 구성 비교, 모든 패스), `msBottleneckDiag.cs` 에 그림자 / 모션 벡터 패스 측정.
+- **LOD 상위 레벨 meshlet 정점 64 (처리량 3단계)**: `MeshletLodSettings.upperLevelMaxVertices / upperLevelMaxTriangles` 기본값 128 / 128 → 0 / 0
+  (레벨 0 과 같음). 모든 레벨이 정점 64 이하라 LOD 드로우도 출력 정점 64 선언 MS 를 쓴다. 예제 LOD 에셋 4 종을 다시 빌드했다.
+  LOD 켬 (τ 1 px) 1080p: 색 패스 −18 ~ −49 % (Gate 2,500 overview 2.32 → 1.34 ms, 숲 14,400 aerial 27.3 → 22.3 ms), 모션 벡터 −14 ~ −40 %,
+  그림자 −10 % 안팎, 실제 장면 (숲 + 마을 + 바위, 그림자 포함) −10 ~ −21 %. 그려지는 meshlet 은 약 2 배, 삼각형과 화질은 같은 수준.
+  - 기존 LOD 에셋은 상위 레벨 값 (128) 이 저장돼 있다 → 인스펙터에서 상위 레벨 최대 정점 / 삼각형을 0 으로 바꾸고 Rebuild 해야 적용된다.
+  - 먼 거리에서 상위 레벨이 덜 차는 에셋은 느려질 수 있다 (예제 Hull overview: 색 +6 %, 모션 벡터 +36 %). 그런 에셋은 128 로 둘 수 있다.
+  - 결과와 해석: `Docs/CG-DEV-Study/Meshlet/ms-vertex-output-reduction.md` (3단계).
+
+### 추가
+- **색 패스 처리량 진단** (진단용, 평소 렌더링에는 영향 없음): export `HMS_SetPerfDiag(n)` 이 색 패스 PSO 의 셰이더를
+  진단 변형 (`Source~/Shaders/MeshletPerfDiag.hlsl` — PS 싸게 / 위치만 출력 / 위치만 읽기 / 빈 MS / AS 만 / 삼각형 분류 통계 `Stats[12..15]`) 으로 바꾼다.
+  하네스 `Source~/Tests/msBottleneckDiag.cs`, 결과 `Docs/CG-DEV-Study/Meshlet/ms-throughput-diagnosis.md` (정점 출력이 색 패스의 약 65 %).
+
+## [1.0.1] - 2026-12-02
+
+URP Lit 머티리얼 옵션: 스페큘러 하이라이트 / 환경 반사 끄기, 클리어코트, 투명.
+
+### 추가
+- **투명 머티리얼** (Surface Type Transparent — URP Lit / Complex Lit / Unlit / Meshlet Lit / Unlit): 투명 서브메시를 투명 패스
+  (`MeshletRenderer.transparentPassEvent`, 기본 BeforeRenderingTransparents) 에서 머티리얼 블렌드 (`_SrcBlend` / `_DstBlend` / `_SrcBlendAlpha` /
+  `_DstBlendAlpha` / `_BlendOp` / `_ZWrite`) 로 그린다. 투명 렌더러끼리는 카메라 거리로 뒤에서 앞으로 (`MeshletBatcher`).
+  Preserve Specular (`_ALPHAPREMULTIPLY_ON`), Multiply (`_ALPHAMODULATE_ON`) 포함. URP 처럼 SSAO / DBuffer 데칼 / 깊이 프리패스 / 모션 벡터 / 그림자 드리우기 없음.
+- **스페큘러 하이라이트 / 환경 반사 끄기** (`_SPECULARHIGHLIGHTS_OFF` / `_ENVIRONMENTREFLECTIONS_OFF`).
+- **클리어코트** (`_CLEARCOAT` / `_CLEARCOATMAP`, `Universal Render Pipeline/Complex Lit` 을 URP Lit 경로로 읽는다).
+- Meshlet Lit / Unlit 셰이더와 에디터: 위 옵션 (URP 와 같은 프로퍼티 / 키워드 / 블렌드 규칙 — `MeshletSurfaceGUI`).
+
+### 변경
+- 조명: URP `UniversalFragmentPBR` / `LightingPhysicallyBased` / `GlobalIllumination` / `GlossyEnvironmentReflection` 을 공유 HLSL
+  (`MeshletLitFragmentPBR` 등) 로 옮겨 키워드 대신 머티리얼 플래그 (`materialFlags` bit 17..23) 로 분기한다 — 네이티브 PS 변형이 늘지 않는다.
+  옵션을 쓰지 않는 머티리얼은 결과가 같다. URP 버전을 올리면 이 함수들을 다시 맞춘다.
+- `MeshletDrawParams.hizPad` → `blendState` (크기 그대로). 플러그인 PSO 캐시 키에 블렌드 상태.
+- 투명 머티리얼이 있는 렌더러는 배칭하지 않는다 (렌더러 단위 정렬).
+
+### 검증
+- `materialOptionsTest` (DLSS, SSAO, 그림자): URP 머티리얼 MeshRenderer vs MeshletRenderer — 하이라이트 끔 23.4 → 66.6, 환경 반사 끔 29.4 → 65.4,
+  클리어코트 25.5 → 64.6, 투명 Alpha / Premultiply / Additive / Multiply / Unlit 10 ~ 19 → 93.7 dB ~ 바이트 동일, 투명 두 개 정렬 16.6 → 82.3 dB.
+  MeshRenderer 에서 Meshlet Lit / Unlit == URP (픽셀 동일), meshlet 에서 두 머티리얼 동일.
+- 기존 머티리얼 바이트 동일: regressionCapture 28/28, LOD 캡처 38/38, `meshletLitShaderTest` / `meshletUnlitShaderTest` 보고서 동일.
+- 패키지: DLL == 릴리스 빌드 (URP 기본 설정, 라이트 256), `.meta` GUID == 모듈 (62 개), tgz == 패키지 폴더 == 바이너리 zip, 소스 zip 에 Tests / Build / SceneBackup 없음.
+
+### 알려진 문제
+- 투명 정렬은 렌더러 단위 (URP 투명 물체와는 섞지 않고 meshlet 이 먼저, 인스턴스 / meshlet 순서는 그대로, 렌더 큐 값 무시).
+- 레이트레이싱 그림자의 가속 구조는 투명 서브메시를 빼지 않는다.
+
 ## [1.0.0] - 2026-12-02
 
 첫 정식 버전: 0.7.0 까지의 기능 + Meshlet Unlit 셰이더, 네이티브 Unlit 을 URP Unlit 과 같은 식으로.

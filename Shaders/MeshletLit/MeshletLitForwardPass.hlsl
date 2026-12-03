@@ -88,9 +88,9 @@ half4 MeshletLitForwardFragment(MeshletLitVaryings input) : SV_Target
     float4 shadowCoord = float4(0, 0, 0, 0);
 #endif
     InputData inputData = MeshletLitInputData(px, surfaceData.normalTS, tangentFrame, false, shadowCoord);
-    half3 color = MeshletLitLighting(inputData, surfaceData, MESHLET_LIT_DBUFFER_MRT);
-    // URP OutputAlpha (불투명): 알파 투 커버리지면 선명화한 알파 (커버리지 마스크), 아니면 1 — 네이티브와 같음
-    return half4(color, materialClip && (mat.flags & MAT_ALPHA_TO_COVERAGE) != 0 ? surfaceData.alpha : half(1.0));
+    half4 color = MeshletLitLighting(inputData, surfaceData, mat.flags, MESHLET_LIT_DBUFFER_MRT);
+    // URP OutputAlpha: 투명 = 알파, 불투명 = 알파 투 커버리지면 선명화한 알파 (커버리지 마스크), 아니면 1 — 네이티브와 같음
+    return half4(color.rgb, MeshletLitOutputAlpha(mat.flags, color.a, materialClip));
 }
 
 #endif // HUSKYLIBS_MESHLET_LIT_FORWARD_PASS_INCLUDED

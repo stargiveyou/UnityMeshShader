@@ -30,6 +30,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint[] lodChunkOffset = Array.Empty<uint>(), lodChunkCount = Array.Empty<uint>();
         /// <summary>서브메시 하나의 최대 청크 수 (Indirect 컬링 버퍼의 청크 작업 영역 = 인스턴스 수 × 이 값).</summary>
         public int maxLodChunksPerSubmesh { get; private set; }
+        // 서브메시마다 meshlet 정점 수 최댓값: 레벨 0 만 (LOD 끔) / LOD 전체 레벨 (2026-12-03, MaxMeshletVertices)
+        int[] m_MaxVerticesLevel0 = Array.Empty<int>(), m_MaxVerticesAll = Array.Empty<int>();
         /// <summary>에셋 전체를 감싸는 구 (object space, xyz 중심 / w 반지름).</summary>
         public Vector4 sphere { get; private set; }
         public bool isUploaded => m_Vertices != null;
@@ -105,7 +107,42 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             version = asset.version;
             sphere = ComputeSphere(asset);
+            ComputeMaxVertices(asset, out m_MaxVerticesLevel0, out m_MaxVerticesAll);
             return true;
+        }
+
+        /// <summary>
+        /// 서브메시가 디스패치하는 meshlet 의 정점 수 최댓값 (데이터 기준 — 빌드 설정이 아니라). lod = LOD 켬 (모든 레벨), 아니면 레벨 0 만.
+        /// 64 이하면 드로우에 k_DrawFlagSmallMeshlets (출력 정점 64 선언 PSO). 범위 밖 서브메시는 128 (= 큰 PSO).
+        /// </summary>
+        public int MaxMeshletVertices(int submesh, bool lod)
+        {
+            int[] table = lod ? m_MaxVerticesAll : m_MaxVerticesLevel0;
+            return submesh >= 0 && submesh < table.Length ? table[submesh] : 128;
+        }
+
+        static void ComputeMaxVertices(MeshletAsset a, out int[] level0, out int[] all)
+        {
+            int submeshCount = a.submeshCount;
+            level0 = new int[submeshCount];
+            all = new int[submeshCount];
+            for (int s = 0; s < submeshCount; s++)
+            {
+                MeshletSubmesh sm = a.GetSubmesh(s);
+                int start = (int)sm.meshletOffset;
+                int end0 = Mathf.Min(start + (int)sm.meshletCount, a.meshlets.Length);
+                int endAll = Mathf.Min(start + (int)sm.totalMeshletCount, a.meshlets.Length);
+                int max = 0;
+                for (int m = start; m < endAll; m++)
+                {
+                    if (m == end0)
+                        level0[s] = max;
+                    max = Mathf.Max(max, (int)a.meshlets[m].vertexCount);
+                }
+                if (endAll <= end0)
+                    level0[s] = max;
+                all[s] = max;
+            }
         }
 
         void ReleaseBuffers()
@@ -122,6 +159,7 @@ namespace HuskyLibs.Rendering.MeshShader
             verticesPtr = meshletsPtr = meshletVerticesPtr = meshletTrianglesPtr = boundsPtr = lodsPtr = vertexColorsPtr = IntPtr.Zero;
             lodChunkOffset = lodChunkCount = Array.Empty<uint>();
             maxLodChunksPerSubmesh = 0;
+            m_MaxVerticesLevel0 = m_MaxVerticesAll = Array.Empty<int>();
             version = -1;
         }
 

@@ -1,6 +1,8 @@
 // 상위 레벨 128 정점 채택 검증 (2026-11-27): 화면 화질 — 이전 설정 (상위 레벨 64v/124t, 메모리 빌드) vs 저장된 새 에셋 (128v/128t).
 // lodImageTest 와 같은 지표: 같은 카메라에서 레벨 0 (lodMode Off) 대비 Auto τ 1 px — 실루엣 (Normal 뷰, 배경 검정) 잃은 / 얻은 픽셀,
 // 핀홀 (Auto 에서 배경인데 레벨 0 은 물체이고 4-이웃 중 3개 이상 물체), Lit PSNR, CPU 컷 삼각형 / meshlet. 1280×720, FOV 60, 거리 1 ~ 64 R.
+// 2026-12-03 (상위 레벨 64 정점으로 되돌림): %TEMP%/hms-lod/upper_quality_before.txt 에 "128" 이 있으면 before = 상위 레벨 128v/128t (11-27 ~ 12-03 기본값),
+//   after = 저장된 에셋 (그때는 64v). 파일이 없으면 위 11-27 비교 그대로.
 // Result -> %TEMP%/hms-lod/upper_quality.txt
 using UnityEngine;
 using UnityEditor;
@@ -17,6 +19,8 @@ Vector3 origin = new Vector3(5000f, 300f, 5000f);
 Vector3 dir = new Vector3(0.55f, 0.35f, -1f).normalized;
 float[] distances = { 1f, 2f, 4f, 8f, 16f, 32f, 64f };
 var sb = new StringBuilder();
+string beforeFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hms-lod", "upper_quality_before.txt");
+int beforeUpper = System.IO.File.Exists(beforeFile) ? int.Parse(System.IO.File.ReadAllText(beforeFile).Trim()) : 0;
 var temps = new List<Object>();
 List<Material> FindMaterials(Mesh mesh)
 {
@@ -60,7 +64,7 @@ try
     {
         var saved = AssetDatabase.LoadAssetAtPath<MeshletAsset>(path);
         var s = saved.settings.Clone();
-        s.lod.upperLevelMaxVertices = 0; s.lod.upperLevelMaxTriangles = 0; // 이전 설정
+        s.lod.upperLevelMaxVertices = beforeUpper; s.lod.upperLevelMaxTriangles = beforeUpper; // 이전 설정
         var before = ScriptableObject.CreateInstance<MeshletAsset>();
         before.hideFlags = HideFlags.DontSave; before.name = saved.name + "_before"; before.sourceMesh = saved.sourceMesh; before.settings = s;
         before.SetData(MeshletLodBuilder.Build(saved.sourceMesh, s));
@@ -74,7 +78,7 @@ try
         var r = go.AddComponent<MeshletRenderer>();
         r.materials = FindMaterials(saved.sourceMesh); r.renderInSceneView = false; r.collectStats = false; r.motionVectors = MeshletMotionVectorMode.Off;
         r.shadowCasting = ShadowCastingMode.Off; r.shadowProxyCaster = false; r.batching = false; r.lodPixelError = 1f;
-        sb.AppendLine($"== {saved.name} (R {R:G4}): before (64v) | after (128v)");
+        sb.AppendLine($"== {saved.name} (R {R:G4}): before ({(beforeUpper == 0 ? 64 : beforeUpper)}v) | after (saved, upper {saved.maxVertices}v)");
         foreach (float k in distances)
         {
             cam.transform.position = center + dir * (R * k);

@@ -174,13 +174,14 @@ namespace HuskyLibs.Rendering.MeshShader
                  "커질 수 있어, 끄면 크게 부푼 삼각형이 1 px 오차 안인 것처럼 선택된다")]
         public bool areaPreservationError = true;
 
-        [Tooltip("레벨 1 이상 (단순화한 레벨) meshlet 의 최대 정점 수. 0 = 레벨 0 과 같음. 상위 레벨은 그룹 경계 잠금·UV 시임 때문에 정점이 먼저 차서 " +
-                 "(정점 ~60 개에 삼각형 35~45 개) 메시 셰이더 그룹이 많아진다 → 128 이면 같은 삼각형을 더 적은 그룹으로 (셰이더 상한 128).\n" +
-                 "기본 128 (2026-11-27 비교: 상위 레벨 meshlet −44%, 숲 장면 GPU 32~45% 빠름, 화질·크랙 영향 없음)")]
-        [Range(0, 128)] public int upperLevelMaxVertices = 128;
+        [Tooltip("레벨 1 이상 (단순화한 레벨) meshlet 의 최대 정점 수. 0 = 레벨 0 과 같음 (기본).\n" +
+                 "모든 레벨이 정점 64 이하면 플러그인이 출력 정점 64 선언 메시 셰이더를 쓴다 — 상위 레벨 meshlet 은 늘지만 (정점 ~60 개에 삼각형 35~45 개) " +
+                 "meshlet 하나가 훨씬 싸서 LOD 장면이 빨라진다 (2026-12-03: 색 패스 −19 ~ −50 %, 모션 벡터 −14 ~ −40 %, 그림자 ~ −10 %. 화질 같음).\n" +
+                 "128 이면 같은 삼각형을 더 적은 그룹으로 만들지만 드로우 전체가 128 선언 MS 를 쓴다 (2026-11-27 ~ 12-03 기본값, 64 선언이 생기기 전에는 숲 장면 32~45% 빠름)")]
+        [Range(0, 128)] public int upperLevelMaxVertices;
 
-        [Tooltip("레벨 1 이상 meshlet 의 최대 삼각형 수 (4 의 배수). 0 = 레벨 0 과 같음. 기본 128")]
-        [Range(0, 128)] public int upperLevelMaxTriangles = 128;
+        [Tooltip("레벨 1 이상 meshlet 의 최대 삼각형 수 (4 의 배수). 0 = 레벨 0 과 같음 (기본)")]
+        [Range(0, 128)] public int upperLevelMaxTriangles;
 
         [Tooltip("레벨 1 이상을 meshopt_buildMeshletsSpatial (채움 가중치) 로 클러스터화 — 끄면 레벨 0 과 같은 Flex (공간 분할 우선)")]
         public bool upperLevelSpatialClusters;
@@ -477,14 +478,22 @@ namespace HuskyLibs.Rendering.MeshShader
         DetailScaled = 0x4000,   // _DETAIL_SCALED
         UrpLitShader = 0x8000,   // 원본 셰이더가 URP Lit / Unlit · Meshlet Lit / Unlit (양면 뒷면 노멀을 뒤집지 않음)
         Parallax = 0x10000,      // URP Lit _PARALLAXMAP (_ParallaxMap = MeshletTextureSlot.Parallax, _Parallax = MeshletDrawData.parallax, 2026-12-02)
-        // bit 17..23 = 비어 있음 (2026-12-02 전에는 텍스처 Clamp — MeshletDrawData.textureClampMask 로 옮김), 0x1000000 = 알파 투 커버리지 (플러그인이 채움)
+        // bit 17..23 = URP Lit 머티리얼 옵션 (2026-12-02 — 예전 텍스처 Clamp 비트 자리, MeshletLitDefines.hlsl MAT_*). 네이티브 PS 가 런타임 분기
+        SpecularHighlightsOff = 0x20000,  // _SPECULARHIGHLIGHTS_OFF
+        EnvironmentReflectionsOff = 0x40000, // _ENVIRONMENTREFLECTIONS_OFF
+        ClearCoat = 0x80000,     // _CLEARCOAT (URP Complex Lit / Meshlet Lit)
+        ClearCoatMap = 0x100000, // _CLEARCOATMAP (_ClearCoatMap = MeshletTextureSlot.ClearCoat)
+        Transparent = 0x200000,  // 투명 서피스 (_SURFACE_TYPE_TRANSPARENT): 투명 패스에서 블렌드 (MeshletMaterialInfo.blendState)
+        AlphaPremultiply = 0x400000, // _ALPHAPREMULTIPLY_ON (Preserve Specular)
+        AlphaModulate = 0x800000,    // _ALPHAMODULATE_ON (Multiply 블렌드)
+        // 0x1000000 = 알파 투 커버리지 (플러그인이 채움)
         VertexColor = 0x2000000, // 정점 색 버퍼가 바인딩돼 있다 (렌더러가 채움 — 에셋에 정점 색 + 커스텀 셰이더가 사용, 2026-11-27)
         // bit 26..31 = 커스텀 셰이더 ID (MeshletShaderIds, MeshletMaterialInfo.ApplyTo 가 채움)
     }
 
     /// <summary>
     /// 머티리얼 텍스처 슬롯 (MeshletLitDefines.hlsl TEX_*: 0..4 → t5..t9, 5..7 → t13..t15, 8..11 → t19..t22).
-    /// 2026-12-02: 8 → 12 칸. 9..11 은 표준 Lit 이 쓰지 않는다 (커스텀 셰이더 MESHLET_TEX9..11).
+    /// 2026-12-02: 8 → 12 칸. 9..11 은 커스텀 셰이더 (MESHLET_TEX9..11), 9 는 표준 Lit 의 클리어코트 맵도 (같은 날 클리어코트).
     /// </summary>
     public enum MeshletTextureSlot
     {
@@ -497,7 +506,8 @@ namespace HuskyLibs.Rendering.MeshShader
         DetailAlbedo = 6,
         DetailNormal = 7,
         Parallax = 8,        // URP Lit _ParallaxMap (높이 G, 2026-12-02)
-        Custom9 = 9,         // 커스텀 셰이더 전용
+        Custom9 = 9,         // 커스텀 셰이더 / 표준 Lit 클리어코트 맵 (ClearCoat)
+        ClearCoat = 9,       // URP Complex Lit _ClearCoatMap (MeshletLitDefines.hlsl TEX_CLEARCOAT, 2026-12-02)
         Custom10 = 10,
         Custom11 = 11,
     }
@@ -642,7 +652,11 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint hizHandle;          // MeshShaderNative.CreateHiZ (카메라마다)
         public uint hizMode;            // k_HiZMode*
         public uint hizSeq;             // Post / Test: 이번 프레임 HiZ 빌드 번호 (MeshletHiZEvent.seq)
-        public uint hizPad;
+        /// <summary>
+        /// 색 패스의 블렌드 / 깊이 쓰기 (2026-12-02 투명 머티리얼, 예전 hizPad 자리). 0 = 불투명 (One Zero, 깊이 씀).
+        /// k_BlendState* 비트 + Unity BlendMode / BlendOp 값 (MeshletMaterialInfo.blendState — UnityMeshShader.cpp 가 PSO 블렌드로).
+        /// </summary>
+        public uint blendState;
         // ---- 텍스처 슬롯 8..11 (2026-12-02, t19..t22 — 앞쪽 필드 오프셋을 바꾸지 않으려고 끝에 붙임) ----
         public IntPtr parallaxMap;      // MeshletTextureSlot.Parallax (URP Lit _ParallaxMap)
         public IntPtr customMap9;       // 커스텀 셰이더 슬롯 9..11
@@ -672,6 +686,22 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_DrawFlagColorSNorm = 16;
         /// <summary>drawFlags: URP Lit 색 패스의 알파 클립 드로우 — 머티리얼의 AlphaToMask 가 켜져 있다 (MSAA 타깃이면 플러그인이 알파 투 커버리지 PSO 를 쓴다).</summary>
         public const uint k_DrawFlagAlphaToCoverage = 32;
+        /// <summary>
+        /// drawFlags: 디스패치하는 meshlet 이 모두 정점 64 이하 (MeshletGpuAsset.MaxMeshletVertices) — 플러그인이 MS 를
+        /// 출력 정점 64 선언 PSO 로 고른다 (출력 메모리 절반, 2026-12-03 정점 출력 줄이기: 색 / 깊이-노멀, 같은 날 2 단계에서 그림자 / 모션 벡터도).
+        /// 64 를 넘는 meshlet 은 그 PSO 에서 그려지지 않는다.
+        /// </summary>
+        public const uint k_DrawFlagSmallMeshlets = 64;
+        /// <summary>
+        /// drawFlags: PS 가 meshlet / 인스턴스 번호를 쓰지 않는다 (표준 셰이더의 Lit 색 패스 · SSAO 프리패스, 정점 색 / 하이라이트 없음) —
+        /// 플러그인이 URP Lit / 깊이-노멀 PSO 를 번호 없는 MS 출력으로 고른다 (인스턴스 틴트를 쓴 적 없는 버퍼만, 2026-12-03 정점 출력 줄이기).
+        /// </summary>
+        public const uint k_DrawFlagNoIds = 128;
+
+        /// <summary>blendState bit0: 블렌드 켬 (투명). 나머지 비트는 MeshletMaterialInfo.PackBlendState.</summary>
+        public const uint k_BlendStateEnable = 1;
+        /// <summary>blendState bit1: 깊이 쓰기 끔 (URP 투명 = ZWrite Off).</summary>
+        public const uint k_BlendStateNoDepthWrite = 2;
 
         public void SetTexture(MeshletTextureSlot slot, IntPtr resource)
         {

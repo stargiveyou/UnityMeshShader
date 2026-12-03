@@ -10,6 +10,8 @@
 //  _Cutoff, _ALPHATEST_ON (_AlphaClip)    → alphaCutoff, MAT_ALPHA_CLIP
 //  _AlphaToMask                           → MAT_ALPHA_TO_COVERAGE (MSAA 일 때)
 //  _Cull                                  → MAT_DOUBLE_SIDED / 래스터 컬링
+//  _Surface 1 → _SURFACE_TYPE_TRANSPARENT, _ALPHAMODULATE_ON (Multiply), _SrcBlend.. / _ZWrite (2026-12-02)
+//                                         → MAT_TRANSPARENT / MAT_ALPHA_MODULATE, 블렌드 (네이티브 blendState)
 //  (셰이더 자체)                          → MAT_UNLIT | MAT_URP_LIT_SHADER (양면 뒷면 노멀을 뒤집지 않음 — URP UnlitDepthNormalsPass 와 같음)
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
@@ -34,6 +36,12 @@ MeshletLitMaterial MeshletUnlitGetMaterial()
 {
     MeshletLitMaterial m = (MeshletLitMaterial)0;
     m.flags = MAT_BASE_MAP | MAT_UNLIT | MAT_URP_LIT_SHADER;
+#if defined(_SURFACE_TYPE_TRANSPARENT)
+    m.flags |= MAT_TRANSPARENT;
+#endif
+#if defined(_ALPHAMODULATE_ON)
+    m.flags |= MAT_ALPHA_MODULATE;
+#endif
 #if defined(_ALPHATEST_ON)
     m.flags |= MAT_ALPHA_CLIP;
     // 알파 투 커버리지: URP 가 MSAA 불투명 패스에서 _AlphaToMaskAvailable 을 켜고, 렌더 상태 AlphaToMask[_AlphaToMask]

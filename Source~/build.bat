@@ -3,6 +3,8 @@ rem UnityMeshShader native plugin build (ASCII only - cmd parses this file in th
 rem Location: the module's Source~ folder (Unity ignores folders ending with '~'). Every path is derived from this file's own
 rem           location: module = parent folder, Unity project = first folder above it with ProjectSettings\ProjectVersion.txt
 rem   1) DXC (Windows SDK, signed via dxil.dll): cube PoC + meshlet AS/MS/PS (+alpha test PS) + instance cull CS + motion vector MS/PS + shadow caster MS/PS -> SM 6.5 DXIL
+rem      (color MS x4: 128 / 64 declared output vertices x with / without meshlet+instance ids; URP Lit / DepthNormals PS also without ids, 2026-12-03;
+rem       step 2: lean opaque variants without the primitive attribute (HMS_LEAN) for color / motion / shadow, motion / shadow MS also 64 declared)
 rem      + URP Lit PS (Shaders\MeshletUrpLit.hlsl compiles the URP 17.6 ShaderLibrary: -HV 2018, URP resources auto-bound to space1,
 rem        include paths via directory junctions Build\inc\Packages\... made by Tools\urp_includes.py)
 rem      + Tools\urp_bindings.py: DXC binding dump -> Build\UrpBindingsGenerated.h, Runtime\MeshletUrpLayout.cs, Resources\MeshletUrpSnapshot.compute
@@ -61,6 +63,14 @@ set MESHLET=%ROOT%Shaders\MeshletRender.hlsl
 %DXC% -nologo -T ps_6_5 -E PSMain    -O3 -Qstrip_debug -Fo "%BUILD%\ps.cso"         "%CUBES%"   || goto :fail
 %DXC% -nologo -T as_6_5 -E ASMeshlet -O3 -Qstrip_debug -Fo "%BUILD%\as_meshlet.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ms_6_5 -E MSMeshlet -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet.cso" "%MESHLET%" || goto :fail
+rem   + 64 output vertices (2026-12-03): draws whose meshlets all have <= 64 vertices (kDrawFlagSmallMeshlets)
+%DXC% -nologo -T ms_6_5 -E MSMeshlet -D MAX_VERTS=64 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet64.cso" "%MESHLET%" || goto :fail
+rem   + without meshlet / instance ids (HMS_NO_IDS, 2026-12-03): draws whose PS never reads them (kDrawFlagNoIds) - URP Lit / DepthNormals PS below
+%DXC% -nologo -T ms_6_5 -E MSMeshlet -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_noids.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshlet -D MAX_VERTS=64 -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet64_noids.cso" "%MESHLET%" || goto :fail
+rem   + lean (HMS_LEAN, 2026-12-03 step 2): opaque PSOs without ids drop the primitive attribute too - opaque URP Lit / DepthNormals PS below
+%DXC% -nologo -T ms_6_5 -E MSMeshlet -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_lean.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshlet -D MAX_VERTS=64 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet64_lean.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshlet -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_alphatest.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T cs_6_5 -E CSCullInstances -O3 -Qstrip_debug -Fo "%BUILD%\cs_cull_instances.cso" "%MESHLET%" || goto :fail
@@ -71,12 +81,39 @@ set MESHLET=%ROOT%Shaders\MeshletRender.hlsl
 %DXC% -nologo -T ps_6_5 -E PSMeshletMotionAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion_alphatest.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ms_6_5 -E MSMeshletShadow -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_shadow.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletShadowAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_shadow_alphatest.cso" "%MESHLET%" || goto :fail
+rem   motion / shadow (2026-12-03 step 2): 64 output vertices (kDrawFlagSmallMeshlets) x lean (opaque: motion without uv / primitive attribute, shadow position only)
+%DXC% -nologo -T ms_6_5 -E MSMeshletMotion -D MAX_VERTS=64 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion64.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshletMotion -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion_lean.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshletMotion -D MAX_VERTS=64 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion64_lean.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletMotion -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion_lean.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshletShadow -D MAX_VERTS=64 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_shadow64.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshletShadow -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_shadow_lean.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSMeshletShadow -D MAX_VERTS=64 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_shadow64_lean.cso" "%MESHLET%" || goto :fail
 rem SSAO prepass (2026-11-27): world normal into URP _CameraNormalsTexture + depth
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormals -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_alphatest.cso" "%MESHLET%" || goto :fail
 rem   + rendering layers (2026-12-02, decal layers): second target = URP rendering layers texture (uint)
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayers -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayersAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_alphatest.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormals -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_noids.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsAlphaTest -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_alphatest_noids.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayers -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_noids.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayersAlphaTest -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_alphatest_noids.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormals -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_lean.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayers -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_lean.cso" "%MESHLET%" || goto :fail
+rem color pass throughput diagnostics (2026-12-02, HMS_SetPerfDiag): Shaders\MeshletPerfDiag.hlsl + AS without mesh groups
+set PERFDIAG=%ROOT%Shaders\MeshletPerfDiag.hlsl
+%DXC% -nologo -T as_6_5 -E ASMeshlet -D HMS_DIAG_AS_NO_MESH=1 -O3 -Qstrip_debug -Fo "%BUILD%\as_meshlet_diag_nomesh.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSDiagPosFull -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_posfull.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSDiagPosMin -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_posmin.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSDiagEmpty -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_empty.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSDiagTriStats -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_tristats.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSDiagConst -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_const.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSDiagCheap -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap.cso" "%PERFDIAG%" || goto :fail
+rem   vertex output reduction comparison (2026-12-03): 1.0.1 output layout, new layout without ids
+%DXC% -nologo -T ms_6_5 -E MSDiagLegacy -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_legacy.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSDiagCheapLegacy -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap_legacy.cso" "%PERFDIAG%" || goto :fail
+%DXC% -nologo -T ps_6_5 -E PSDiagCheapNoIds -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap_noids.cso" "%PERFDIAG%" || goto :fail
 rem HiZ occlusion culling (2026-11-27): depth -> R32F mip pyramid (single-sample / MSAA depth, then 2x2 reduce)
 set HIZ=%ROOT%Shaders\MeshletHiZ.hlsl
 %DXC% -nologo -T cs_6_5 -E CSHiZDepth -O3 -Qstrip_debug -Fo "%BUILD%\cs_hiz_depth.cso" "%HIZ%" || goto :fail
@@ -91,6 +128,14 @@ set URPFLAGS=-nologo -HV 2018 -auto-binding-space 1 -O3 -Qstrip_debug -I "%BUILD
 %DXC% %URPFLAGS% -T ps_6_5 -E PSMeshletUrpLitAlphaTest -Fo "%BUILD%\ps_urp_lit_alphatest.cso" "%URPLIT%" || goto :fail
 %DXC% %URPFLAGS% -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_spec.cso" "%URPLIT%" || goto :fail
 %DXC% %URPFLAGS% -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLitAlphaTest -Fo "%BUILD%\ps_urp_lit_spec_alphatest.cso" "%URPLIT%" || goto :fail
+rem   + the same 4 without meshlet / instance ids (HMS_NO_IDS, 2026-12-03 - same bindings, only the input signature differs)
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -T ps_6_5 -E PSMeshletUrpLitAlphaTest -Fo "%BUILD%\ps_urp_lit_alphatest_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_spec_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLitAlphaTest -Fo "%BUILD%\ps_urp_lit_spec_alphatest_noids.cso" "%URPLIT%" || goto :fail
+rem   + opaque lean (HMS_LEAN, 2026-12-03 step 2): no primitive attribute input
+%DXC% %URPFLAGS% -D HMS_LEAN=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_lean.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_LEAN=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_spec_lean.cso" "%URPLIT%" || goto :fail
 set URP_LAYOUT_CS=%BUILD%\MeshletUrpLayout.cs
 set URP_SNAPSHOT=%BUILD%\MeshletUrpSnapshot.compute
 if /I not "%2"=="nodeploy" set URP_LAYOUT_CS=%RUNTIME_DIR%\MeshletUrpLayout.cs
@@ -99,19 +144,39 @@ if /I not "%2"=="nodeploy" if not exist "%ROOT%..\Resources" mkdir "%ROOT%..\Res
 python -I "%ROOT%Tools\urp_bindings.py" "%BUILD%\urp_lit_bindings.txt" "%BUILD%\UrpBindingsGenerated.h" "%URP_LAYOUT_CS%" "%URP_SNAPSHOT%" "%ROOT%Shaders\MeshletUrpKeywords.hlsl" || goto :fail
 echo DXC OK
 
+rem .cso names relative to the build folder: with absolute paths this command passes the cmd 8191 character line limit (2026-12-03)
+pushd "%BUILD%"
 python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersGenerated.h" ^
-  g_ASMain="%BUILD%\as.cso" g_MSMain="%BUILD%\ms.cso" g_PSMain="%BUILD%\ps.cso" ^
-  g_ASMeshlet="%BUILD%\as_meshlet.cso" g_MSMeshlet="%BUILD%\ms_meshlet.cso" g_PSMeshlet="%BUILD%\ps_meshlet.cso" ^
-  g_PSMeshletAlphaTest="%BUILD%\ps_meshlet_alphatest.cso" g_CSCullInstances="%BUILD%\cs_cull_instances.cso" ^
-  g_CSCullLodChunks="%BUILD%\cs_cull_lod_chunks.cso" g_CSLodChunkArgs="%BUILD%\cs_lod_chunk_args.cso" ^
-  g_CSHiZDepth="%BUILD%\cs_hiz_depth.cso" g_CSHiZDepthMS="%BUILD%\cs_hiz_depth_ms.cso" g_CSHiZReduce="%BUILD%\cs_hiz_reduce.cso" ^
-  g_MSMeshletMotion="%BUILD%\ms_meshlet_motion.cso" g_PSMeshletMotion="%BUILD%\ps_meshlet_motion.cso" ^
-  g_PSMeshletMotionAlphaTest="%BUILD%\ps_meshlet_motion_alphatest.cso" ^
-  g_MSMeshletShadow="%BUILD%\ms_meshlet_shadow.cso" g_PSMeshletShadowAlphaTest="%BUILD%\ps_meshlet_shadow_alphatest.cso" ^
-  g_PSMeshletDepthNormals="%BUILD%\ps_meshlet_depthnormals.cso" g_PSMeshletDepthNormalsAlphaTest="%BUILD%\ps_meshlet_depthnormals_alphatest.cso" ^
-  g_PSMeshletDepthNormalsLayers="%BUILD%\ps_meshlet_depthnormals_layers.cso" g_PSMeshletDepthNormalsLayersAlphaTest="%BUILD%\ps_meshlet_depthnormals_layers_alphatest.cso" ^
-  g_PSMeshletUrpLit="%BUILD%\ps_urp_lit.cso" g_PSMeshletUrpLitAlphaTest="%BUILD%\ps_urp_lit_alphatest.cso" ^
-  g_PSMeshletUrpLitSpec="%BUILD%\ps_urp_lit_spec.cso" g_PSMeshletUrpLitSpecAlphaTest="%BUILD%\ps_urp_lit_spec_alphatest.cso" || goto :fail
+  g_ASMain="as.cso" g_MSMain="ms.cso" g_PSMain="ps.cso" ^
+  g_ASMeshlet="as_meshlet.cso" g_MSMeshlet="ms_meshlet.cso" g_MSMeshlet64="ms_meshlet64.cso" g_PSMeshlet="ps_meshlet.cso" ^
+  g_MSMeshletNoIds="ms_meshlet_noids.cso" g_MSMeshlet64NoIds="ms_meshlet64_noids.cso" ^
+  g_PSMeshletDepthNormalsNoIds="ps_meshlet_depthnormals_noids.cso" g_PSMeshletDepthNormalsAlphaTestNoIds="ps_meshlet_depthnormals_alphatest_noids.cso" ^
+  g_PSMeshletDepthNormalsLayersNoIds="ps_meshlet_depthnormals_layers_noids.cso" g_PSMeshletDepthNormalsLayersAlphaTestNoIds="ps_meshlet_depthnormals_layers_alphatest_noids.cso" ^
+  g_PSMeshletUrpLitNoIds="ps_urp_lit_noids.cso" g_PSMeshletUrpLitAlphaTestNoIds="ps_urp_lit_alphatest_noids.cso" ^
+  g_PSMeshletUrpLitSpecNoIds="ps_urp_lit_spec_noids.cso" g_PSMeshletUrpLitSpecAlphaTestNoIds="ps_urp_lit_spec_alphatest_noids.cso" ^
+  g_MSMeshletLean="ms_meshlet_lean.cso" g_MSMeshlet64Lean="ms_meshlet64_lean.cso" ^
+  g_PSMeshletUrpLitLean="ps_urp_lit_lean.cso" g_PSMeshletUrpLitSpecLean="ps_urp_lit_spec_lean.cso" ^
+  g_PSMeshletDepthNormalsLean="ps_meshlet_depthnormals_lean.cso" g_PSMeshletDepthNormalsLayersLean="ps_meshlet_depthnormals_layers_lean.cso" ^
+  g_MSMeshletMotion64="ms_meshlet_motion64.cso" g_MSMeshletMotionLean="ms_meshlet_motion_lean.cso" ^
+  g_MSMeshletMotion64Lean="ms_meshlet_motion64_lean.cso" g_PSMeshletMotionLean="ps_meshlet_motion_lean.cso" ^
+  g_MSMeshletShadow64="ms_meshlet_shadow64.cso" g_MSMeshletShadowLean="ms_meshlet_shadow_lean.cso" ^
+  g_MSMeshletShadow64Lean="ms_meshlet_shadow64_lean.cso" ^
+  g_PSMeshletAlphaTest="ps_meshlet_alphatest.cso" g_CSCullInstances="cs_cull_instances.cso" ^
+  g_CSCullLodChunks="cs_cull_lod_chunks.cso" g_CSLodChunkArgs="cs_lod_chunk_args.cso" ^
+  g_CSHiZDepth="cs_hiz_depth.cso" g_CSHiZDepthMS="cs_hiz_depth_ms.cso" g_CSHiZReduce="cs_hiz_reduce.cso" ^
+  g_MSMeshletMotion="ms_meshlet_motion.cso" g_PSMeshletMotion="ps_meshlet_motion.cso" ^
+  g_PSMeshletMotionAlphaTest="ps_meshlet_motion_alphatest.cso" ^
+  g_MSMeshletShadow="ms_meshlet_shadow.cso" g_PSMeshletShadowAlphaTest="ps_meshlet_shadow_alphatest.cso" ^
+  g_PSMeshletDepthNormals="ps_meshlet_depthnormals.cso" g_PSMeshletDepthNormalsAlphaTest="ps_meshlet_depthnormals_alphatest.cso" ^
+  g_PSMeshletDepthNormalsLayers="ps_meshlet_depthnormals_layers.cso" g_PSMeshletDepthNormalsLayersAlphaTest="ps_meshlet_depthnormals_layers_alphatest.cso" ^
+  g_PSMeshletUrpLit="ps_urp_lit.cso" g_PSMeshletUrpLitAlphaTest="ps_urp_lit_alphatest.cso" ^
+  g_PSMeshletUrpLitSpec="ps_urp_lit_spec.cso" g_PSMeshletUrpLitSpecAlphaTest="ps_urp_lit_spec_alphatest.cso" ^
+  g_ASMeshletDiagNoMesh="as_meshlet_diag_nomesh.cso" g_MSDiagPosFull="ms_diag_posfull.cso" g_MSDiagPosMin="ms_diag_posmin.cso" ^
+  g_MSDiagEmpty="ms_diag_empty.cso" g_MSDiagTriStats="ms_diag_tristats.cso" ^
+  g_PSDiagConst="ps_diag_const.cso" g_PSDiagCheap="ps_diag_cheap.cso" ^
+  g_MSDiagLegacy="ms_diag_legacy.cso" g_PSDiagCheapLegacy="ps_diag_cheap_legacy.cso" ^
+  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" || goto :fail
+popd
 
 call %VCVARS% >nul 2>nul
 where cl >nul 2>nul || goto :fail

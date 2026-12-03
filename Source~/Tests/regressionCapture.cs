@@ -15,10 +15,12 @@ using System.IO;
 string root = "C:/Users/Husky/AppData/Local/Temp/hms-regression/";
 Directory.CreateDirectory(root);
 string tag = File.Exists(root + "tag.txt") ? File.ReadAllText(root + "tag.txt").Trim() : "current";
+// <root>/lodoff.txt 가 있으면 LOD 를 끈다 (레벨 0 만 — 2026-12-03 정점 출력 64 선언 경로 확인용)
+bool lodOff = File.Exists(root + "lodoff.txt");
 string outDir = root + "caps/" + tag + "/";
 Directory.CreateDirectory(outDir);
 var sb = new StringBuilder();
-sb.AppendLine($"tag={tag} dll={MeshShaderNative.dllName} failsBefore={MeshShaderNative.failCount}");
+sb.AppendLine($"tag={tag} dll={MeshShaderNative.dllName} lodOff={lodOff} failsBefore={MeshShaderNative.failCount}");
 
 string[] assetNames = { "Gate_400_01_LOD0_Meshlets", "CherryTree_01_LOD0_Meshlets", "Hull_Meshlets", "Cliff_02_LOD0_Meshlets" };
 // (label, debugMode, instancing)
@@ -86,6 +88,8 @@ try
         mr.asset = asset;
         mr.materials = mats;
         mr.motionVectors = MeshletMotionVectorMode.Off;
+        if (lodOff)
+            mr.lodMode = MeshletLodMode.Off;
         // 그림자 없는 기준 장면 (P0 기준 이미지). M3-3 부터 프록시 캐스터 덕분에 meshlet 혼자서도 그림자가 생기므로 명시적으로 끈다.
         mr.shadowCasting = ShadowCastingMode.Off;
         mr.renderInSceneView = false;
@@ -96,7 +100,7 @@ try
         mr.gridMirrorRatio = 0.35f;
         mr.gridSeed = 7;
         go.SetActive(true);
-        sb.Append($"{name}: R={R:F2} mats={mats.Count} ");
+        sb.Append($"{name}: R={R:F2} mats={mats.Count} lod={mr.lodActive} ");
         // warm-up (first draw after creation can be skipped while buffers/materials are set up)
         cam.transform.position = center + new Vector3(0.55f, 0.45f, -1f).normalized * R * 2.4f;
         cam.transform.LookAt(center);

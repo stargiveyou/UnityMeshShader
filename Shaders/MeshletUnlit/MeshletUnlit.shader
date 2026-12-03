@@ -1,10 +1,11 @@
 // UnityMeshShader Unlit 과 1:1 로 대응하는 Unity 셰이더 (2026-12-02). "HuskyWork/Meshlet Lit" 의 Unlit 판.
 //
-// - 프로퍼티 = URP Unlit 과 같은 이름 (불투명만: _BaseMap / _BaseColor / _Cutoff / _AlphaClip / _Cull) → URP Unlit 머티리얼에서 셰이더만 바꿔도
-//   값이 유지된다. 대응표: MeshletUnlitInput.hlsl 머리말.
+// - 프로퍼티 = URP Unlit 과 같은 이름 (_BaseMap / _BaseColor / _Cutoff / _AlphaClip / _Cull, 투명 _Surface / _Blend / _SrcBlend.. — 2026-12-02)
+//   → URP Unlit 머티리얼에서 셰이더만 바꿔도 값이 유지된다. 대응표: MeshletUnlitInput.hlsl 머리말.
 // - 색 패스 코드 = 네이티브 PS 의 Unlit 분기와 같은 파일 (../MeshletLit/MeshletLitShared.hlsl MeshletUnlitSurface / MeshletUnlitShade):
 //   URP Unlit 과 같은 식 — 베이스 색, 알파 클립 (+ MSAA 알파 투 커버리지), DBuffer 데칼 (베이스 색), SSAO, 포그.
-//   meshlet 이 지원하지 않는 URP Unlit 기능 (투명 / 블렌드 모드, LOD 크로스페이드, 디버그 뷰, Meta 패스) 은 없다.
+//   투명 (2026-12-02): Surface Type / Blend Mode (Alpha / Premultiply / Additive / Multiply) — MeshletRenderer 는 투명 패스에서 같은 블렌드로.
+//   meshlet 이 지원하지 않는 URP Unlit 기능 (LOD 크로스페이드, 디버그 뷰, Meta 패스) 은 없다.
 // - 패스: Unlit (공유 코드, URP Unlit 처럼 LightMode 없음 = SRPDefaultUnlit), ShadowCaster / DepthOnly / DepthNormalsOnly / MotionVectors (URP 코드).
 //   **ShadowCaster 는 URP Unlit 에 없다** — MeshletRenderer 는 머티리얼과 상관없이 렌더러의 Cast Shadows 로 그림자를 드리우므로 같게 맞췄다.
 //   그림자를 드리우지 않으려면 렌더러의 Cast Shadows 를 끈다 (MeshRenderer / MeshletRenderer 둘 다).
@@ -17,7 +18,15 @@ Shader "HuskyWork/Meshlet Unlit"
         [MainColor] _BaseColor("Color", Color) = (1,1,1,1)
         _Cutoff("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
 
-        // 렌더 상태 (불투명만 — meshlet 은 투명을 그리지 않는다)
+        // 렌더 상태 (URP Unlit 과 같은 이름 — 투명은 2026-12-02 부터)
+        _Surface("__surface", Float) = 0.0
+        _Blend("__mode", Float) = 0.0
+        [HideInInspector] _BlendOp("__blendop", Float) = 0.0
+        [HideInInspector] _SrcBlend("__src", Float) = 1.0
+        [HideInInspector] _DstBlend("__dst", Float) = 0.0
+        [HideInInspector] _SrcBlendAlpha("__srcA", Float) = 1.0
+        [HideInInspector] _DstBlendAlpha("__dstA", Float) = 0.0
+        [HideInInspector] _ZWrite("__zw", Float) = 1.0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull("Render Face", Float) = 2.0
         [ToggleUI] _AlphaClip("Alpha Clipping", Float) = 0.0
         [HideInInspector] _AlphaToMask("__alphaToMask", Float) = 0.0
@@ -38,8 +47,9 @@ Shader "HuskyWork/Meshlet Unlit"
         {
             Name "Unlit"
 
-            Blend One Zero
-            ZWrite On
+            Blend [_SrcBlend][_DstBlend], [_SrcBlendAlpha][_DstBlendAlpha]
+            BlendOp [_BlendOp]
+            ZWrite [_ZWrite]
             Cull [_Cull]
             AlphaToMask [_AlphaToMask]
 
@@ -50,6 +60,8 @@ Shader "HuskyWork/Meshlet Unlit"
 
             // 머티리얼 키워드 (네이티브: MeshletDrawData.materialFlags)
             #pragma shader_feature_local_fragment _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _SURFACE_TYPE_TRANSPARENT
+            #pragma shader_feature_local_fragment _ALPHAMODULATE_ON
 
             // URP 전역 키워드 (URP Unlit 과 같은 것. 네이티브는 상위 집합 고정 + 데이터로 무력화 — Source~/Shaders/MeshletUrpKeywords.hlsl)
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION

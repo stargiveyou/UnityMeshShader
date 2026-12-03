@@ -16,10 +16,14 @@
 //               (_NORMALMAP / _METALLICSPECGLOSSMAP / _OCCLUSIONMAP / _EMISSION) 텍스처가 비어 있으면 셰이더 기본 텍스처(white / bump)를 쓴다.
 //               _SPECULAR_SETUP (_SpecColor, _SpecGlossMap), _DETAIL_MULX2 / _DETAIL_SCALED (_DetailMask / _DetailAlbedoMap / _DetailNormalMap),
 //               _PARALLAXMAP (_ParallaxMap, _Parallax — 2026-12-02)
+//               _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF, Complex Lit 클리어코트 _CLEARCOAT / _CLEARCOATMAP (_ClearCoatMask /
+//               _ClearCoatSmoothness / _ClearCoatMap) — 2026-12-02 ("Universal Render Pipeline/Complex Lit" 도 URP Lit 경로)
+//   투명 (2026-12-02): _Surface 1 또는 렌더 큐 > 2500 → Transparent 플래그 + 블렌드 (_SrcBlend / _DstBlend / _SrcBlendAlpha / _DstBlendAlpha /
+//               _BlendOp / _ZWrite, 없으면 알파 블렌드 · 깊이 쓰기 끔), _ALPHAPREMULTIPLY_ON / _ALPHAMODULATE_ON. 렌더러가 투명 패스에서 그린다
 //   Lit 뷰의 셰이딩은 URP 17.6 라이팅 코드(MeshletUrpLit.hlsl)로 한다 — 추가 라이트 / 반사 프로브 / SSAO / 포그 포함.
 //   커스텀 셰이더 (2026-11-27): MeshletShaderRegistry 에 등록된 Unity 셰이더 (Shader Graph 등) 는 위 공통 읽기 뒤에 그 셰이더의
 //               read 함수가 텍스처 슬롯 / 파라미터 / 플래그를 채우고, 표면 계산은 Source~/Shaders/Custom/<이름>.hlsl 이 한다.
-// 미지원: 투명(불투명으로 그림), _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF, 등록되지 않은 셰이더의 고유 로직
+// 미지원: 등록되지 않은 셰이더의 고유 로직, Shader Graph 에 구워진 블렌드 상태 (프로퍼티가 없으면 알파 블렌드로)
 
 using System;
 using System.Collections.Generic;
@@ -38,7 +42,10 @@ namespace HuskyLibs.Rendering.MeshShader
         public Vector4 baseMapST;
         public Color emissionColor;   // 선형 HDR
         public float metallic, smoothness, occlusionStrength, bumpScale, alphaCutoff;
-        public bool transparent;      // 투명 서피스 (불투명으로 그려짐)
+        public bool transparent;      // 투명 서피스 (2026-12-02 부터 투명 패스에서 블렌드 — flags 의 Transparent, blendState)
+        /// <summary>투명 머티리얼의 블렌드 / 깊이 쓰기 (MeshletDrawParams.blendState 형식, 불투명 = 0).</summary>
+        public uint blendState;
+        public float clearCoatMask, clearCoatSmoothness;   // Complex Lit 클리어코트 (_ClearCoatMask / _ClearCoatSmoothness, 2026-12-02)
         public bool receiveShadows;   // 메인 라이트 그림자를 받는가 (URP _ReceiveShadows / _RECEIVE_SHADOWS_OFF)
         public bool alphaToMask;      // 알파 클립 + 렌더 상태 AlphaToMask (MSAA 에서 알파 투 커버리지, URP Lit 색 패스)
         public Texture baseMap, normalMap, metallicGlossMap, occlusionMap, emissionMap;
@@ -130,6 +137,9 @@ namespace HuskyLibs.Rendering.MeshShader
             d.shaderParam5 = param5;
             d.shaderParam6 = param6;
             d.shaderParam7 = param7;
+            // 클리어코트 (2026-12-02): 표준 Lit 은 커스텀 파라미터를 쓰지 않으므로 마지막 칸 (MeshletUrpLit.hlsl MeshletLitMaterialFromDrawData)
+            if (shaderId == 0 && (flags & (MeshletMaterialFlags.ClearCoat | MeshletMaterialFlags.ClearCoatMap)) != 0)
+                d.shaderParam7 = new Vector4(clearCoatMask, clearCoatSmoothness, 0f, 0f);
             d.baseColor = baseColor;
             d.baseMapST = baseMapST;
             d.emissionColor = new Vector3(emissionColor.r, emissionColor.g, emissionColor.b);
@@ -165,7 +175,12 @@ namespace HuskyLibs.Rendering.MeshShader
             if ((flags & MeshletMaterialFlags.Parallax) != 0) Add($"Parallax {parallax:0.###}");
             if (urpLit) Add("URP Lit");
             if (shader != null) Add($"커스텀 셰이더 '{shader.name}'");
-            if (transparent) Add("투명→불투명");
+            if (transparent) Add((flags & MeshletMaterialFlags.AlphaModulate) != 0 ? "투명 (Multiply)" :
+                                 (flags & MeshletMaterialFlags.AlphaPremultiply) != 0 ? "투명 (Preserve Specular)" : "투명");
+            if ((flags & (MeshletMaterialFlags.ClearCoat | MeshletMaterialFlags.ClearCoatMap)) != 0)
+                Add(((flags & MeshletMaterialFlags.ClearCoatMap) != 0 ? "클리어코트(map) " : "클리어코트 ") + clearCoatMask.ToString("0.##"));
+            if ((flags & MeshletMaterialFlags.SpecularHighlightsOff) != 0) Add("하이라이트 끔");
+            if ((flags & MeshletMaterialFlags.EnvironmentReflectionsOff) != 0) Add("환경 반사 끔");
             if (!receiveShadows) Add("그림자 안 받음");
             return sb.Length == 0 ? "색만" : sb.ToString();
         }
@@ -204,7 +219,18 @@ namespace HuskyLibs.Rendering.MeshShader
         static readonly int k_DetailNormalMapScale = Id("_DetailNormalMapScale");
         static readonly int k_ParallaxMap = Id("_ParallaxMap");
         static readonly int k_Parallax = Id("_Parallax");
+        static readonly int k_SrcBlend = Id("_SrcBlend");
+        static readonly int k_DstBlend = Id("_DstBlend");
+        static readonly int k_SrcBlendAlpha = Id("_SrcBlendAlpha");
+        static readonly int k_DstBlendAlpha = Id("_DstBlendAlpha");
+        static readonly int k_BlendOp = Id("_BlendOp");
+        static readonly int k_ZWrite = Id("_ZWrite");
+        static readonly int k_ClearCoatMask = Id("_ClearCoatMask");
+        static readonly int k_ClearCoatSmoothness = Id("_ClearCoatSmoothness");
+        static readonly int k_ClearCoatMap = Id("_ClearCoatMap");
         public const string k_UrpLitShaderName = "Universal Render Pipeline/Lit";
+        /// <summary>URP Complex Lit (Lit + 클리어코트, 2026-12-02): URP Lit 과 같은 경로로 읽는다.</summary>
+        public const string k_UrpComplexLitShaderName = "Universal Render Pipeline/Complex Lit";
         /// <summary>
         /// UnityMeshShader 표준 Lit 과 1:1 인 Unity 셰이더 (2026-12-01, Shaders/MeshletLit/MeshletLit.shader). 프로퍼티 / 키워드가 URP Lit 과 같은
         /// 이름이라 URP Lit 과 같은 경로로 읽고, 색 패스 셰이딩 코드는 네이티브 PS 와 같은 파일 (MeshletLitShared.hlsl).
@@ -243,7 +269,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 string name = shader.name;
                 kind = new ShaderKind
                 {
-                    urpLit = name == k_UrpLitShaderName || name == k_MeshletLitShaderName,
+                    urpLit = name == k_UrpLitShaderName || name == k_MeshletLitShaderName || name == k_UrpComplexLitShaderName,
                     unlit = name.IndexOf("Unlit", StringComparison.OrdinalIgnoreCase) >= 0,
                     urpUnlit = name == k_UrpUnlitShaderName || name == k_MeshletUnlitShaderName,
                     definition = MeshletShaderRegistry.Find(name),
@@ -342,7 +368,21 @@ namespace HuskyLibs.Rendering.MeshShader
             else doubleSided = alphaClip || m.doubleSidedGI;
             if (doubleSided) flags |= MeshletMaterialFlags.DoubleSided;
 
-            info.transparent = (m.HasProperty(k_Surface) && m.GetFloat(k_Surface) > 0.5f) || m.renderQueue > (int)RenderQueue.GeometryLast;
+            info.transparent = IsTransparent(m);
+            if (info.transparent)
+            {
+                // 투명 (2026-12-02): URP BaseShaderGUI 가 정한 블렌드 프로퍼티 그대로 (없으면 URP 알파 블렌드 기본값). 키워드는 URP Lit / Unlit 과 같은 뜻
+                flags |= MeshletMaterialFlags.Transparent;
+                if (m.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON")) flags |= MeshletMaterialFlags.AlphaPremultiply;
+                if (m.IsKeywordEnabled("_ALPHAMODULATE_ON")) flags |= MeshletMaterialFlags.AlphaModulate;
+                info.blendState = PackBlendState(
+                    m.HasProperty(k_SrcBlend) ? (int)m.GetFloat(k_SrcBlend) : (int)BlendMode.SrcAlpha,
+                    m.HasProperty(k_DstBlend) ? (int)m.GetFloat(k_DstBlend) : (int)BlendMode.OneMinusSrcAlpha,
+                    m.HasProperty(k_SrcBlendAlpha) ? (int)m.GetFloat(k_SrcBlendAlpha) : (int)BlendMode.One,
+                    m.HasProperty(k_DstBlendAlpha) ? (int)m.GetFloat(k_DstBlendAlpha) : (int)BlendMode.OneMinusSrcAlpha,
+                    m.HasProperty(k_BlendOp) ? (int)m.GetFloat(k_BlendOp) : (int)BlendOp.Add,
+                    m.HasProperty(k_ZWrite) && m.GetFloat(k_ZWrite) > 0.5f);
+            }
             // URP 렌더 상태 AlphaToMask[_AlphaToMask]: 머티리얼 에디터가 (알파 클립 && 불투명) 일 때 1 로 둔다.
             // 속성이 없는 Shader Graph (Material Override 끔) 는 알파 클립이면 포워드 패스에 AlphaToMask On 이 구워진다
             info.alphaToMask = alphaClip && !info.transparent && (!m.HasProperty(k_AlphaToMask) || m.GetFloat(k_AlphaToMask) > 0.5f);
@@ -474,11 +514,36 @@ namespace HuskyLibs.Rendering.MeshShader
                 info.parallaxMap = (m.HasProperty(k_ParallaxMap) ? Valid(m.GetTexture(k_ParallaxMap)) : null) ?? Texture2D.blackTexture;
                 info.parallax = m.HasProperty(k_Parallax) ? m.GetFloat(k_Parallax) : 0.005f;
             }
+            // 하이라이트 / 환경 반사 끄기 (2026-12-02, URP Lit _SpecularHighlights / _EnvironmentReflections 0 → 키워드)
+            if (m.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF")) flags |= MeshletMaterialFlags.SpecularHighlightsOff;
+            if (m.IsKeywordEnabled("_ENVIRONMENTREFLECTIONS_OFF")) flags |= MeshletMaterialFlags.EnvironmentReflectionsOff;
+            // 클리어코트 (2026-12-02, Complex Lit / Meshlet Lit: _ClearCoat 켬 → _CLEARCOAT, 맵이 있으면 _CLEARCOATMAP). URP SampleClearCoat 와 같은 값
+            bool clearCoatMap = m.IsKeywordEnabled("_CLEARCOATMAP");
+            if (clearCoatMap || m.IsKeywordEnabled("_CLEARCOAT"))
+            {
+                flags |= clearCoatMap ? MeshletMaterialFlags.ClearCoatMap : MeshletMaterialFlags.ClearCoat;
+                info.clearCoatMask = m.HasProperty(k_ClearCoatMask) ? m.GetFloat(k_ClearCoatMask) : 0f;
+                info.clearCoatSmoothness = m.HasProperty(k_ClearCoatSmoothness) ? m.GetFloat(k_ClearCoatSmoothness) : 1f;
+                if (clearCoatMap)
+                    info.customMap9 = (m.HasProperty(k_ClearCoatMap) ? Valid(m.GetTexture(k_ClearCoatMap)) : null) ?? Texture2D.whiteTexture;
+            }
             // URP Lit: _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A 키워드 그대로 (머티리얼 에디터가 알파 클립 조건까지 반영해 켠다)
             if (m.IsKeywordEnabled("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A")) flags |= MeshletMaterialFlags.SmoothnessFromAlbedoAlpha;
             else flags &= ~MeshletMaterialFlags.SmoothnessFromAlbedoAlpha;
             // URP Lit 의 스무스니스는 항상 _Smoothness (맵이 있으면 맵 알파 × _Smoothness)
             if (m.HasProperty(k_Smoothness)) info.smoothness = m.GetFloat(k_Smoothness);
+        }
+
+        /// <summary>투명 서피스인가 (URP _Surface 1, 또는 렌더 큐 > 2500). 렌더러 / 배처가 프레임마다 부르는 가벼운 판정.</summary>
+        public static bool IsTransparent(Material m) =>
+            m != null && ((m.HasProperty(k_Surface) && m.GetFloat(k_Surface) > 0.5f) || m.renderQueue > (int)RenderQueue.GeometryLast);
+
+        /// <summary>MeshletDrawParams.blendState: 블렌드 켬 | 깊이 쓰기 끔 | Unity BlendMode × 4 | BlendOp (UnityMeshShader.cpp kBlendState*).</summary>
+        public static uint PackBlendState(int src, int dst, int srcAlpha, int dstAlpha, int op, bool zWrite)
+        {
+            uint Nibble(int v) => (uint)Mathf.Clamp(v, 0, 15);
+            return MeshletDrawParams.k_BlendStateEnable | (zWrite ? 0u : MeshletDrawParams.k_BlendStateNoDepthWrite) |
+                   (Nibble(src) << 4) | (Nibble(dst) << 8) | (Nibble(srcAlpha) << 12) | (Nibble(dstAlpha) << 16) | (Nibble(op) << 20);
         }
 
         static int Find(Material m, int[] ids)
@@ -497,6 +562,8 @@ namespace HuskyLibs.Rendering.MeshShader
     /// Texture → ID3D12Resource* 캐시. GetNativeTexturePtr 는 렌더 스레드와 동기화하므로 매 프레임 부르지 않고
     /// Texture.updateCount 가 바뀌었을 때(Apply/재업로드)만 다시 얻는다. 에디터에서 에셋이 임포트되면 전체를 비운다
     /// (MeshletTextureCacheInvalidator). RenderTexture 는 언제든 재생성될 수 있어 매번 얻는다.
+    /// 밉 스트리밍 (2026-12-02): 스트리밍이 밉을 올리거나 버리면 Unity 가 GPU 리소스를 새로 만드는데 updateCount 는 그대로다
+    /// (확인: 포인터가 바뀌어도 updateCount 0) → 스트리밍 텍스처는 로드된 밉 번호도 키에 넣는다. 그 전에는 해제된 리소스를 묶을 수 있었다.
     /// </summary>
     public static class MeshletTextureCache
     {
@@ -504,6 +571,7 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             public IntPtr ptr;
             public uint updateCount;
+            public int loadedMip;   // 스트리밍 밉 텍스처의 Texture2D.loadedMipmapLevel (아니면 0)
         }
 
         static readonly Dictionary<Texture, Entry> s_Entries = new Dictionary<Texture, Entry>();
@@ -518,12 +586,13 @@ namespace HuskyLibs.Rendering.MeshShader
             if (t is RenderTexture rt)
                 return rt.IsCreated() ? rt.GetNativeTexturePtr() : IntPtr.Zero;
             uint updateCount = t.updateCount;
-            if (s_Entries.TryGetValue(t, out Entry e) && e.updateCount == updateCount && e.ptr != IntPtr.Zero)
+            int loadedMip = t is Texture2D t2 && t2.streamingMipmaps ? t2.loadedMipmapLevel : 0;
+            if (s_Entries.TryGetValue(t, out Entry e) && e.updateCount == updateCount && e.loadedMip == loadedMip && e.ptr != IntPtr.Zero)
                 return e.ptr;
             if (s_Entries.Count > 512)
                 Purge();
             IntPtr ptr = t.GetNativeTexturePtr();
-            s_Entries[t] = new Entry { ptr = ptr, updateCount = updateCount };
+            s_Entries[t] = new Entry { ptr = ptr, updateCount = updateCount, loadedMip = loadedMip };
             return ptr;
         }
 

@@ -439,7 +439,9 @@ D3D12 커맨드 리스트에 직접 `DispatchMesh` 를 기록한다.
 - 모션 벡터 (TAA / DLSS 등 시간적 업스케일러), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스
 - 커스텀 셰이더: 등록된 Shader Graph 는 surface 함수로 옮겨져 있다 (현재 `Shader Graphs/VegetationSSS_Graph`). 머티리얼 텍스처 12 칸
 - **Meshlet Lit 셰이더** (`Shader "HuskyWork/Meshlet Lit"`, `Shaders/MeshletLit/`): 네이티브 표준 Lit 과 1:1 인 Unity 셰이더 (아래)
-- **Meshlet Unlit 셰이더** (`Shader "HuskyWork/Meshlet Unlit"`, `Shaders/MeshletUnlit/`): URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그),
+- 머티리얼 옵션: 투명 (Surface Type / Blend Mode / Preserve Specular — 투명 패스에서 렌더러 단위 뒤→앞 정렬), 스페큘러 하이라이트 / 환경 반사 끄기,
+  클리어코트 (URP Complex Lit)
+- **Meshlet Unlit 셰이더** (`Shader "HuskyWork/Meshlet Unlit"`, `Shaders/MeshletUnlit/`): URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그, 투명),
   네이티브 Unlit 경로와 같은 HLSL. URP Unlit 과 달리 그림자를 드리운다 (MeshletRenderer 와 같게 — 렌더러의 Cast Shadows 로 끈다)
 
 ## Meshlet Lit 셰이더
@@ -447,15 +449,16 @@ D3D12 커맨드 리스트에 직접 `DispatchMesh` 를 기록한다.
 MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도 같은 셰이딩이 되는 Unity 셰이더.
 
 - 프로퍼티 / 키워드는 MeshletRenderer 가 표준 Lit 으로 읽는 것만 있고 이름은 URP Lit 과 같다 → URP Lit 머티리얼에서 셰이더만 바꿔도 값이 유지된다.
-  meshlet 이 지원하지 않는 URP Lit 기능 (투명, 라이트맵, 라이트 쿠키 등) 은 이 셰이더에도 없어서, 머티리얼 에디터에서 보이는 것이
-  곧 MeshletRenderer 가 그리는 것이다. 패럴랙스 (Height Map, 0.6.0) 와 DBuffer 데칼 (0.7.0) 은 있다.
+  meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵, 라이트 쿠키 등) 은 이 셰이더에도 없어서, 머티리얼 에디터에서 보이는 것이
+  곧 MeshletRenderer 가 그리는 것이다. 패럴랙스 (Height Map, 0.6.0), DBuffer 데칼 (0.7.0), 투명 / 클리어코트 / 하이라이트 · 반사 끄기 (1.0.1) 도 있다.
 - 색 패스의 표면 / 조명 HLSL (`MeshletLitShared.hlsl`) 은 DLL 안의 네이티브 셰이더와 같은 파일에서 컴파일된다. 검증: MeshRenderer 에서
   URP Lit 과 픽셀 동일, MeshletRenderer 가 Meshlet Lit / URP Lit 머티리얼을 같은 값으로 읽음 (바이트 동일).
 - 머티리얼 에디터 `MeshletLitShaderGUI` 가 URP Lit 에디터와 같은 규칙으로 키워드를 정한다.
 
 ## 제한 사항
 
-- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 쿠키, 스크린 스페이스 / G 버퍼 데칼 (DBuffer 데칼은 지원), 투명 (불투명으로 그림) 미지원
+- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 쿠키, 스크린 스페이스 / G 버퍼 데칼 (DBuffer 데칼은 지원) 미지원
+- 투명은 렌더러 단위로 정렬한다 (URP 투명 물체와 섞지 않고 meshlet 이 먼저, 한 렌더러 안의 인스턴스는 정렬 없음)
 - URP 내부 필드를 리플렉션으로 읽는 기능이 있어 URP {URP_VERSION} 에 맞춰져 있다 (다른 버전은 일부 기능이 꺼질 수 있음)
 - 셰이더는 DLL 안에 컴파일돼 있다. 커스텀 셰이더를 추가하거나 URP 설정을 바꾸려면 네이티브 소스 (`Source~`, `build.bat`) 로 DLL 을 다시
   빌드해야 한다 (DXC · MSVC · Windows SDK 필요)

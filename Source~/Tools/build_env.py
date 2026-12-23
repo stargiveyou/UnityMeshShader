@@ -6,7 +6,7 @@ usage: python -I build_env.py <프로젝트 루트>
 MeshShaderNativeNameU7.cs, MeshletUrpLayoutU7.cs, MeshletUrpSnapshotU7.compute 를 쓰고 Unity 6 용 파일은 건드리지 않는다.
 
 출력: UNITY_DATA (에디터 Data 폴더), UNITY_VER (셰이더 UNITY_VERSION 값, 6000.6.9 = 60060009, 7000.0.0 = 70000000), GEN, DXC, VCVARS
-환경 변수로 바꾸기: HMS_UNITY_DATA, HMS_DXC (dxc.exe), HMS_VCVARS (vcvars64.bat)
+환경 변수로 바꾸기: HMS_UNITY_DATA, HMS_DXC (dxc.exe), HMS_VCVARS (vcvars64.bat 또는 vcvarsx86_amd64.bat)
 """
 import glob
 import io
@@ -54,6 +54,17 @@ def find_dxc():
     fail(f"dxc.exe not found under {kits} (install the Windows SDK or set HMS_DXC)")
 
 
+def vcvars_name(install):
+    # 64비트 호스트 컴파일러 없이 32비트 호스트용만 설치된 경우가 있다 (둘 다 x64 DLL 을 만든다)
+    tools = os.path.join(install, "VC", "Tools", "MSVC")
+    default = os.path.join(install, "VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.default.txt")
+    version = io.open(default, encoding="utf-8-sig").read().strip() if os.path.isfile(default) else "*"
+    for host, name in (("Hostx64", "vcvars64.bat"), ("Hostx86", "vcvarsx86_amd64.bat")):
+        if glob.glob(os.path.join(glob.escape(tools), version, "bin", host, "x64", "cl.exe")):
+            return name
+    return "vcvars64.bat"
+
+
 def find_vcvars():
     override = os.environ.get("HMS_VCVARS")
     if override:
@@ -63,10 +74,11 @@ def find_vcvars():
         out = subprocess.run([vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                               "-property", "installationPath", "-utf8"], capture_output=True, encoding="utf-8").stdout
         for install in out.splitlines():
-            path = os.path.join(install.strip(), "VC", "Auxiliary", "Build", "vcvars64.bat")
+            install = install.strip()
+            path = os.path.join(install, "VC", "Auxiliary", "Build", vcvars_name(install))
             if os.path.isfile(path):
                 return path
-    fail("vcvars64.bat not found (install Visual Studio with the C++ x64 tools or set HMS_VCVARS)")
+    fail("vcvars batch file not found (install Visual Studio with the C++ x64 tools or set HMS_VCVARS)")
 
 
 text = io.open(os.path.join(sys.argv[1], "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8-sig").read()

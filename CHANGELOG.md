@@ -49,6 +49,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 
 ### 알려진 문제
 - 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.
+- URP 에셋의 Rendering Layers 가 꺼져 있으면 (URP 기본값) meshlet 이 직접광을 받지 못한다: URP 는 이때 라이트의 레이어 마스크를 0 으로 두는데 URP Lit PS 는 `_LIGHT_LAYERS` 를 늘 켜고 컴파일한다.
+  Rendering Layers 를 켜면 나온다. 1.1.0 에도 있는 문제이고 다음 변경에서 고친다.
 - Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
 
 ## [1.1.0] - 2026-12-03

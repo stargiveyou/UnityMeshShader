@@ -36,6 +36,7 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   `MeshletUrpSnapshotU7.compute` 를 쓰고 다른 세대의 파일은 그대로 둔다. 6000.7 과 Unity 7 은 URP 버전이 둘 다 17.7.0 이지만
   cbuffer 순서, 직접광 식 (1/PI), 그림자 함수가 달라 따로 빌드한다. 그 세대의 DLL 을 빌드하기 전에는 6000.6 용 DLL 을 쓴다.
 - `build.bat`: 에디터 버전을 `ProjectVersion.txt` 에서, `dxc` / Visual Studio 는 설치된 것에서 찾는다 (`Tools/build_env.py`). 6000.6.9f1 고정 경로 제거.
+- `Shaders/Custom/VegetationSSS.hlsl` 이 쓰는 프로젝트 파일이 없어도 DLL 을 빌드할 수 있다. 그때는 이 셰이더의 추가 라이트 산란만 빠진다.
 
 ### 검증
 - DXC 로 URP Lit PS 와 스냅샷 컴퓨트를 Graphics 저장소의 6000.6 / 6000.7 / master 헤더로 컴파일: 에러 0. 6000.6 의 알파 테스트 PS 는 수정 전과 같은 DXIL.

@@ -66,6 +66,7 @@ Shader "HuskyWork/Meshlet Unlit"
             // URP 전역 키워드 (URP Unlit 과 같은 것. 네이티브는 상위 집합 고정 + 데이터로 무력화 — Source~/Shaders/MeshletUrpKeywords.hlsl)
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
+            #pragma multi_compile_fragment _ _EXPOSURE   // Unity 6.7 / 7 Use Exposure (2026-12-23)
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
 
             #pragma multi_compile_instancing

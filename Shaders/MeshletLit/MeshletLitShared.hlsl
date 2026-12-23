@@ -323,8 +323,24 @@ half3 MeshletLitLightingPhysicallyBased(BRDFData brdfData, BRDFData brdfDataClea
     return brdf * radiance;
 }
 
+// ---- 노출 (URP 17.7+ 의 Use Exposure, 2026-12-23) ----
+// 조명을 다 더한 뒤 (포그 포함) 카메라의 노출 배율을 곱하고 fp16 범위로 자른다 (LitForwardPass.hlsl LitPassFragment 와 같은 순서).
+// 17.6 이하는 기능이 없어 그대로. 네이티브 PS 는 MESHLET_PRE_EXPOSURE 를 런타임 판정으로 바꿔 둔다 (MeshletUrpLit.hlsl).
+#if defined(UNITY_EXPOSURE_FUNCTIONS_INCLUDED)
+    #define MESHLET_LIGHT3 URP_LIGHT_ACCUM3   // 노출을 곱하기 전에는 fp16 을 넘을 수 있다
+    #define MESHLET_LIGHT4 URP_LIGHT_ACCUM4
+    #if !defined(MESHLET_PRE_EXPOSURE)
+        #define MESHLET_PRE_EXPOSURE() GetPreExposureMultiplier()
+    #endif
+    MESHLET_LIGHT3 MeshletApplyExposure(MESHLET_LIGHT3 color) { return ClampExposed(MESHLET_PRE_EXPOSURE() * color); }
+#else
+    #define MESHLET_LIGHT3 half3
+    #define MESHLET_LIGHT4 half4
+    half3 MeshletApplyExposure(half3 color) { return color; }
+#endif
+
 // Lighting.hlsl UniversalFragmentPBR (17.6). mf = 머티리얼 플래그 (위 목록)
-half4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint mf)
+MESHLET_LIGHT4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint mf)
 {
     const bool specularHighlightsOff = (mf & MAT_SPECULAR_HIGHLIGHTS_OFF) != 0;
     const bool clearCoat = (mf & (MAT_CLEARCOAT | MAT_CLEARCOAT_MAP)) != 0;
@@ -342,7 +358,7 @@ half4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint m
     #else
     const bool receiveShadows = true;   // 네이티브: 메인 라이트는 섀도 좌표 z = 2 로 끈다 (MeshletShadowCoord)
     #endif
-    return half4(UniversalFragmentPBR(inputData, surfaceData, specularSetup, !specularHighlightsOff, (mf & MAT_ALPHA_PREMULTIPLY) != 0,
+    return MESHLET_LIGHT4(UniversalFragmentPBR(inputData, surfaceData, specularSetup, !specularHighlightsOff, (mf & MAT_ALPHA_PREMULTIPLY) != 0,
                                       clearCoat, receiveShadows, (mf & MAT_TRANSPARENT) != 0, !envOff));
 #else
     BRDFData brdfData;
@@ -440,12 +456,12 @@ half4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint m
 // LitPassFragment: ApplyDecalToSurfaceData (_DBUFFER) → InitializeBakedGIData → UniversalFragmentPBR + MixFog.
 // 반환 알파 = 표면 알파 (출력 알파 — 투명이면 그대로, 불투명이면 1 / 알파 투 커버리지 — 는 호출부가 정한다: URP OutputAlpha).
 // mf = 머티리얼 플래그 (MeshletLitFragmentPBR), decalMrt = MeshletLitApplyDecals 의 mrt (0 = 데칼 없음, 투명이면 무시)
-half4 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, uint mf, uint decalMrt)
+MESHLET_LIGHT4 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, uint mf, uint decalMrt)
 {
     MeshletLitApplyDecals((mf & MAT_TRANSPARENT) != 0 ? 0u : decalMrt, surfaceData, inputData);
     inputData.bakedGI = SAMPLE_GI(0, half3(0, 0, 0), inputData.normalWS);   // InitializeBakedGIData: SampleSHPixel → 픽셀당 SH L0L1L2
-    half4 color = MeshletLitFragmentPBR(inputData, surfaceData, mf);
-    color.rgb = MixFog(color.rgb, inputData.fogCoord);
+    MESHLET_LIGHT4 color = MeshletLitFragmentPBR(inputData, surfaceData, mf);
+    color.rgb = MeshletApplyExposure(MixFog(color.rgb, inputData.fogCoord));
     return color;
 }
 
@@ -491,7 +507,7 @@ half4 MeshletUnlitSurface(MeshletLitMaterial m, float2 uv, bool alphaClip)
 // 표면 색 → 최종 색: ApplyDecalToBaseColor (_DBUFFER, 베이스 색만) → UniversalFragmentUnlit (디버그 뷰가 없으면 색 그대로)
 // → SSAO (_SCREEN_SPACE_OCCLUSION: 직접광 AO 를 곱함) → 포그 (픽셀 포그, Lit 과 같은 InitializeInputDataFog).
 // mf = 머티리얼 플래그 (MAT_TRANSPARENT 면 데칼 / SSAO 없음), decalMrt = MeshletLitApplyDecals 와 같은 뜻 (0 = 데칼 없음, 베이스 색은 1 장 이상이면 읽는다)
-half3 MeshletUnlitShade(half3 color, float4 positionCS, float3 positionWS, uint mf, uint decalMrt)
+MESHLET_LIGHT3 MeshletUnlitShade(half3 color, float4 positionCS, float3 positionWS, uint mf, uint decalMrt)
 {
     const bool transparent = (mf & MAT_TRANSPARENT) != 0;
 #if defined(_DBUFFER)
@@ -508,7 +524,13 @@ half3 MeshletUnlitShade(half3 color, float4 positionCS, float3 positionWS, uint 
         color *= aoFactor.directAmbientOcclusion;
     }
 #endif
+#if defined(UNITY_EXPOSURE_FUNCTIONS_INCLUDED)
+    // URP Unlit: 표면 색에는 노출을 곱하지 않고 포그 색에만 곱한다 (UnlitForwardPass.hlsl BlendDistanceFogExposed)
+    return ClampExposed(MixFogColor(MESHLET_LIGHT3(color), MESHLET_LIGHT3(unity_FogColor.rgb * MESHLET_PRE_EXPOSURE()),
+                                    InitializeInputDataFog(float4(positionWS, 1.0), 0.0)));
+#else
     return MixFog(color, InitializeInputDataFog(float4(positionWS, 1.0), 0.0));
+#endif
 }
 
 #endif // HUSKYLIBS_MESHLET_LIT_SHARED_INCLUDED

@@ -10,7 +10,7 @@ Unity 6.6 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (
 
 | 항목 | 값 |
 |---|---|
-| Unity | 6000.6.9f1 에서 검증. Unity 7 은 URP 17.7 헤더로 셰이더 컴파일만 확인했고 실제 에디터에서는 아직 확인하지 않았습니다. Unity 7 에서는 `Source~/build.bat` 으로 DLL 을 다시 빌드해야 URP Lit 과 밝기가 맞습니다 (직접광에 1/PI 가 추가됨) |
+| Unity | 6000.6.9f1 에서 검증. Unity 6000.7 과 Unity 7 은 URP 17.7 헤더로 셰이더 컴파일만 확인했고 실제 에디터에서는 아직 확인하지 않았습니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 / Unity 7) 로 따로 두며, Unity 7 에서는 `Source~/build.bat` 으로 DLL 을 다시 빌드해야 URP Lit 과 밝기가 맞습니다 (직접광에 1/PI 가 추가됨) |
 | URP | 17.6 (Forward+) |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |

@@ -88,8 +88,8 @@ def text_meta(guid, importer="TextScriptImporter"):
             f"  assetBundleName: \n  assetBundleVariant: \n")
 
 
-def plugin_meta(guid, constraint=None):
-    constraints = f"\n  - {constraint}" if constraint else " []"
+def plugin_meta(guid, define_constraints=()):
+    constraints = "".join(f"\n  - '{c}'" for c in define_constraints) or " []"
     return f"""fileFormatVersion: 2
 guid: {guid}
 PluginImporter:
@@ -243,34 +243,38 @@ def main():
         if not release and abs(cs_time - dll_time) > 600:
             notes.append(f"주의: {dll}.dll 과 MeshShaderNativeName.cs 의 수정 시각이 {abs(cs_time - dll_time) / 60:.0f} 분 차이 납니다")
 
-    # ---- Unity 7 용 DLL (2026-12-23): 릴리스 폴더에 있으면 그 DLL 과 생성 파일, 없으면 모듈의 DLL. 둘 다 없으면 Unity 7 도 위 DLL 을 쓴다 ----
-    u7_dll = BASE_DLL + "U7"
-    u7_cs = os.path.join(MODULE, "Runtime", "MeshShaderNativeNameU7.cs")
-    u7_m = re.search(r'Dll\s*=\s*"([^"]+)"', read(u7_cs)) if os.path.isfile(u7_cs) else None
-    u7_name = u7_m.group(1) if u7_m else BASE_DLL
-    u7_src = os.path.join(release, u7_dll + ".dll") if release else ""
-    if os.path.isfile(u7_src):
-        for rel_dst, fname in (("Runtime", "MeshletUrpLayoutU7.cs"), ("Resources", "MeshletUrpSnapshotU7.compute")):
-            src = os.path.join(release, fname)
-            if not os.path.isfile(src):
-                errors.append(f"--release-build 에 {fname} 가 없습니다")
-                continue
-            shutil.copy2(src, os.path.join(stage, rel_dst, fname))
-    else:
-        u7_src = os.path.join(plugins, "x86_64", u7_name + ".dll")
-    if u7_name.startswith(u7_dll):
-        if not os.path.isfile(u7_src):
-            errors.append(f"{u7_src} 가 없습니다 (Unity 7 프로젝트에서 build.bat 으로 빌드)")
+    # ---- 다른 Unity 세대용 DLL (2026-12-23, 구분은 build_env.py): 릴리스 폴더에 있으면 그 DLL 과 생성 파일, 없으면 모듈의 DLL.
+    #      둘 다 없으면 그 세대도 위 DLL 을 쓴다 ----
+    for gen, editor, constraints in (("U67", "Unity 6000.7", ["UNITY_6000_7_OR_NEWER", "!UNITY_7000_0_OR_NEWER"]),
+                                     ("U7", "Unity 7", ["UNITY_7000_0_OR_NEWER"])):
+        gen_dll = BASE_DLL + gen
+        gen_cs = os.path.join(MODULE, "Runtime", f"MeshShaderNativeName{gen}.cs")
+        gen_m = re.search(r'Dll\s*=\s*"([^"]+)"', read(gen_cs)) if os.path.isfile(gen_cs) else None
+        gen_name = gen_m.group(1) if gen_m else BASE_DLL
+        gen_src = os.path.join(release, gen_dll + ".dll") if release else ""
+        from_release = os.path.isfile(gen_src)
+        if not from_release and not gen_name.startswith(gen_dll):
+            notes.append(f"주의: {editor} 용 DLL 이 없습니다 — {editor} 에서는 URP 17.6 으로 빌드한 DLL 을 써서 화면이 URP Lit 과 다를 수 있습니다")
+            continue
+        if from_release:
+            for rel_dst, fname in (("Runtime", f"MeshletUrpLayout{gen}.cs"), ("Resources", f"MeshletUrpSnapshot{gen}.compute")):
+                src = os.path.join(release, fname)
+                if not os.path.isfile(src):
+                    errors.append(f"--release-build 에 {fname} 가 없습니다")
+                    continue
+                shutil.copy2(src, os.path.join(stage, rel_dst, fname))
         else:
-            dst = os.path.join(stage, "Plugins", "x86_64", u7_dll + ".dll")
-            shutil.copy2(u7_src, dst)
-            u7_meta = os.path.join(plugins, "x86_64", u7_dll + ".dll.meta")
-            write(dst + ".meta", plugin_meta(meta_guid(u7_meta) if os.path.isfile(u7_meta) else guid_for(a.name, u7_dll + ".dll"), "UNITY_7000_0_OR_NEWER"))
-            staged = os.path.join(stage, "Runtime", "MeshShaderNativeNameU7.cs")
-            raw = io.open(staged, encoding="utf-8", newline="").read()
-            io.open(staged, "w", encoding="utf-8", newline="").write(raw.replace(f'"{u7_name}"', f'"{u7_dll}"'))
-    else:
-        notes.append("주의: Unity 7 용 DLL 이 없습니다 — Unity 7 에서는 17.6 으로 빌드한 DLL 을 쓰므로 직접광 밝기가 URP Lit 과 다릅니다")
+            gen_src = os.path.join(plugins, "x86_64", gen_name + ".dll")
+            if not os.path.isfile(gen_src):
+                errors.append(f"{gen_src} 가 없습니다 ({editor} 프로젝트에서 build.bat 으로 빌드)")
+                continue
+        dst = os.path.join(stage, "Plugins", "x86_64", gen_dll + ".dll")
+        shutil.copy2(gen_src, dst)
+        gen_meta = os.path.join(plugins, "x86_64", gen_dll + ".dll.meta")
+        write(dst + ".meta", plugin_meta(meta_guid(gen_meta) if os.path.isfile(gen_meta) else guid_for(a.name, gen_dll + ".dll"), constraints))
+        staged = os.path.join(stage, "Runtime", f"MeshShaderNativeName{gen}.cs")
+        raw = io.open(staged, encoding="utf-8", newline="").read()
+        io.open(staged, "w", encoding="utf-8", newline="").write(raw.replace(f'"{gen_name}"', f'"{gen_dll}"'))
 
     # ---- 샘플 ----
     samples = []

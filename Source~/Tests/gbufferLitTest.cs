@@ -3,7 +3,8 @@
 //   V1 every G-buffer target (albedo + flags, specular + occlusion, normal + smoothness, lighting, depth, rendering layers) per pixel
 //   V2 final image after URP's deferred lighting (also proves the stencil value: URP lights only pixels marked as Lit)
 //   V3 the shader variants of one material (default, with ids, without lean) write identical bytes
-//   V4 a Forward+ camera has no G-buffer: nothing is drawn, the plugin reports no failure
+//   V4 the same materials in a Forward+ camera: MeshRenderer against meshlets drawn forward (Rendering Layers off except in the last case)
+//   V5 a Forward+ camera has no G-buffer: nothing is drawn, the plugin reports no failure
 // Cases: metallic / specular setup x opaque / alpha test, highlights + reflections off, receive shadows off, Accurate G-buffer Normals, rendering layers.
 // Lights: directional + point light with shadows, box projected reflection probe over half of the object, sky ambient. SSAO / decals are not in this test.
 // Uses temporary copies of the active URP asset and its renderer (QualitySettings.renderPipeline is set while it runs and restored at the end).
@@ -414,6 +415,7 @@ try
         Object.DestroyImmediate(t);
     }
 
+    var forwardCases = new List<(string label, Material material, List<int> pixels)>();
     void Case(string label, Material material, bool clip, int expectedTargets)
     {
         mrA.sharedMaterial = material;
@@ -442,10 +444,8 @@ try
             Check(bad <= MaxBadPixels, $"{label}: target {i} {(i < 5 ? names[i] : "layers / mask")} {formats[i]} differs in {bad:0.000} % of the pixels, PSNR {psnr:0.0} dB");
         }
         double final = FinalPsnr(a.final, b.final, pixels, out int max);
-        var forward = Shot(false, true, false); // 지금까지처럼 G 버퍼 뒤에 Forward 로 그린 meshlet
-        double forwardPsnr = FinalPsnr(a.final, forward.final, pixels, out int forwardMax);
         Check(final >= MinFinalPsnr, $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
-        Check(forwardPsnr >= MinFinalPsnr, $"{label}: the same meshlets drawn forward: final image PSNR {forwardPsnr:0.0} dB (max {forwardMax}/255)");
+        forwardCases.Add((label, material, pixels));
         foreach (int diag in clip ? new[] { ForceIds } : new[] { ForceIds, NoLean })
         {
             var v = Shot(false, true, true, diag);
@@ -480,6 +480,17 @@ try
     Case("accurate normals", Lit("oct", false, false), false, 5);
     UsePipeline(RenderingMode.DeferredPlus, false, true);
     Case("rendering layers", Lit("layers", false, false), false, 6);
+
+    // 같은 meshlet 을 Forward 로: MeshRenderer 도 Forward+ 로 그려 비교한다. Deferred+ 의 MeshRenderer 와는 비교하지 않는다 —
+    // URP 의 두 경로가 MeshRenderer 끼리도 다르다 (_SPECULARHIGHLIGHTS_OFF 재질에서 14 ~ 22 dB, 나머지 약 38 ~ 54 dB)
+    foreach ((string label, Material material, List<int> pixels) in forwardCases)
+    {
+        UsePipeline(RenderingMode.ForwardPlus, false, label == "rendering layers");
+        mrA.sharedMaterial = material;
+        mrB.materials = new List<Material> { material };
+        double psnr = FinalPsnr(Shot(true, false, false).final, Shot(false, true, false).final, pixels, out int max);
+        Check(psnr >= MinFinalPsnr, $"{label}: Forward+ camera, drawn forward: final image PSNR {psnr:0.0} dB (max {max}/255)");
+    }
 
     // Forward+ 카메라에는 G 버퍼가 없다 → 그리지 않는다
     UsePipeline(RenderingMode.ForwardPlus, false, false);

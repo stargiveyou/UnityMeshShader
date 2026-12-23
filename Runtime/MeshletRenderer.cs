@@ -1485,7 +1485,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 }
                 if (m_Gpu.isPacked)
                 {
-                    MeshletVertexDecode decode = m_Gpu.vertexDecode;
+                    MeshletVertexDecode decode = m_Gpu.VertexDecode(s);
                     d.positionOrigin = decode.positionOrigin;
                     d.positionStep = decode.positionStep;
                     d.uvOrigin = decode.uvOrigin;

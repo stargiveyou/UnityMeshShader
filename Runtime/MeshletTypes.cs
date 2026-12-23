@@ -592,7 +592,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public float parallax;                // URP Lit _Parallax (MeshletMaterialFlags.Parallax)
         public uint renderingLayers;          // SSAO / 데칼 프리패스 (2026-12-02): URP 렌더링 레이어 텍스처에 쓸 값 (렌더러 레이어 & _RenderingLayerMaxInt)
         public float mipBias;                 // 이 카메라의 URP _GlobalMipBias.x (2026-12-02, MeshletUrpLighting.GlobalMipBias) — 네이티브 SampleMaterialTexture 가 더한다
-        // ---- 정점 압축 상수 (2026-12-23, k_DrawFlagPackedVertices 일 때 — MeshletVertexPacking, 에셋마다) ----
+        // ---- 정점 압축 상수 (2026-12-23, k_DrawFlagPackedVertices 일 때 — MeshletVertexPacking, 위치는 에셋마다, UV 는 서브메시마다) ----
         public Vector3 positionOrigin;
         public float positionStep;
         public Vector2 uvOrigin;

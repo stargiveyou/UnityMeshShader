@@ -1623,7 +1623,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (gpu.isPacked)
             {
                 // 래스터와 같은 (양자화한) 위치 — 자기 그림자 어긋남이 없게
-                MeshletVertexDecode decode = gpu.vertexDecode;
+                MeshletVertexDecode decode = gpu.VertexDecode(0); // 위치 상수는 모든 서브메시가 같다
                 var positions = new Vector3[a.vertices.Length];
                 for (int i = 0; i < positions.Length; i++)
                     positions[i] = MeshletVertexPacking.UnpackPosition(MeshletVertexPacking.Pack(a.vertices[i], decode), decode);

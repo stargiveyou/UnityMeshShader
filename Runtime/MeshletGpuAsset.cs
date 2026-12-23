@@ -42,8 +42,9 @@ namespace HuskyLibs.Rendering.MeshShader
         public GraphicsBuffer vertexBuffer => m_Vertices;
         /// <summary>정점이 압축돼 있는가 (드로우에 k_DrawFlagPackedVertices). MeshletVertexPacking.enabled 이고 압축할 수 있는 에셋일 때.</summary>
         public bool isPacked { get; private set; }
-        /// <summary>정점을 푸는 상수 (isPacked 일 때).</summary>
-        public MeshletVertexDecode vertexDecode { get; private set; }
+        MeshletVertexDecode[] m_VertexDecodes = Array.Empty<MeshletVertexDecode>();
+        /// <summary>서브메시의 정점을 푸는 상수 (isPacked 일 때). 위치 상수는 모든 서브메시가 같다.</summary>
+        public MeshletVertexDecode VertexDecode(int submesh) => m_VertexDecodes[submesh];
         /// <summary>버퍼를 올릴 때마다 1 씩 는다 (에셋 버전이 같아도 압축 스위치가 바뀌면 다시 올린다).</summary>
         public int uploadSerial { get; private set; }
         /// <summary>올라가 있는 버퍼 크기 합 (bytes, 진단용).</summary>
@@ -92,11 +93,17 @@ namespace HuskyLibs.Rendering.MeshShader
             ReleaseBuffers();
             // 정점 / 정점 번호 압축 (2026-12-23, MeshletVertexPacking). 에셋 데이터는 그대로 두고 올릴 때만 줄인다
             m_PackingRequested = MeshletVertexPacking.enabled;
-            MeshletVertexDecode decode = default;
-            isPacked = m_PackingRequested && MeshletVertexPacking.TryGetDecode(asset.vertices, out decode);
-            vertexDecode = decode;
+            int[] vertexOwner = null;
+            isPacked = false;
+            if (m_PackingRequested)
+            {
+                var submeshes = new MeshletSubmesh[asset.submeshCount];
+                for (int s = 0; s < submeshes.Length; s++)
+                    submeshes[s] = asset.GetSubmesh(s);
+                isPacked = MeshletVertexPacking.TryGetDecodes(asset.vertices, asset.meshlets, asset.meshletVertices, submeshes, out m_VertexDecodes, out vertexOwner);
+            }
             m_Vertices = isPacked
-                ? Create(MeshletVertexPacking.PackVertices(asset.vertices, decode), $"{asset.name} Packed Vertices")
+                ? Create(MeshletVertexPacking.PackVertices(asset.vertices, m_VertexDecodes, vertexOwner), $"{asset.name} Packed Vertices")
                 : Create(asset.vertices, $"{asset.name} Vertices", GraphicsBuffer.Target.Vertex | GraphicsBuffer.Target.Structured);
             m_Meshlets = Create(MeshletVertexPacking.PackMeshlets(asset.meshlets, asset.meshletVertices, isPacked, out uint[] vertexIndices), $"{asset.name} Meshlets");
             m_MeshletVertices = Create(vertexIndices, $"{asset.name} MeshletVertices");
@@ -180,7 +187,7 @@ namespace HuskyLibs.Rendering.MeshShader
             lodChunkOffset = lodChunkCount = Array.Empty<uint>();
             maxLodChunksPerSubmesh = 0;
             isPacked = false;
-            vertexDecode = default;
+            m_VertexDecodes = Array.Empty<MeshletVertexDecode>();
             gpuBytes = 0;
             m_MaxVerticesLevel0 = m_MaxVerticesAll = Array.Empty<int>();
             version = -1;

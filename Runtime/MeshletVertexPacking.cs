@@ -11,7 +11,9 @@
 //               (FMA 여부와 무관하게 비트 단위로 같다 → 색 / 모션 벡터 패스의 깊이 일치 유지, 같은 위치의 정점은 어느 meshlet / LOD 에서도 같은 값 → 크랙 없음).
 //               한도: 에셋에서 가장 긴 축 L 에 대해 step ≤ 2L / (2^21 − 1), 오차 ≤ step / 2 (L = 10 m 이면 step 7.6 µm, 오차 3.8 µm)
 //   UV        = uvOrigin + 정수 × uvStep (같은 방식, 22 비트). UV 범위가 1 이면 오차 ≤ 2^-22 (4K 텍스처에서 0.001 텍셀).
-//               범위가 넓어 (256 초과) 오차가 4K 에서 1/8 텍셀을 넘을 에셋은 압축하지 않는다 (TryGetDecode → 예전 48 bytes 로 올림)
+//               범위는 서브메시마다 따로 잰다 (TryGetDecodes): 줄기 UV 가 0..240 인 나무에서 UV 가 0..1 인 잎까지 정밀도를 잃지 않게.
+//               위치 상수는 에셋 전체가 같다 (서브메시 경계의 정점도 같은 값으로 풀린다)
+//               범위가 넓어 (256 초과) 오차가 4K 에서 1/8 텍셀을 넘을 에셋은 압축하지 않는다 (TryGetDecodes → 예전 48 bytes 로 올림)
 //   노멀      14 비트 팔면체 (각도 오차 약 0.015° 이하), 탄젠트 12 비트 팔면체 (약 0.06° 이하). 0 벡터는 예약값 (모든 비트 1).
 //               길이는 저장하지 않는다 (MS 가 변환 뒤 정규화한다). tangent.w 는 부호만 (MS 가 부호만 읽는다)
 //
@@ -47,7 +49,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_Index16 = 0x10000;
     }
 
-    /// <summary>정점 압축을 푸는 상수 (에셋마다, 드로우의 MeshletDrawData 끝 32 bytes).</summary>
+    /// <summary>정점 압축을 푸는 상수 (서브메시마다 — 위치는 에셋 안에서 같다, 드로우의 MeshletDrawData 끝 32 bytes).</summary>
     public struct MeshletVertexDecode
     {
         public Vector3 positionOrigin;
@@ -71,14 +73,11 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>UV 간격이 이보다 크면 압축하지 않는다 (오차 = 절반 = 4K 텍스처의 1/8 텍셀).</summary>
         public const float k_MaxUvStep = 1f / 16384f;
 
-        /// <summary>
-        /// 에셋의 압축 상수를 구한다. false = 압축하지 않는다 (UV 범위가 너무 넓거나 값이 유한하지 않다).
-        /// </summary>
-        public static bool TryGetDecode(MeshletVertex[] vertices, out MeshletVertexDecode decode)
+        /// <summary>정점 전체 범위의 압축 상수. false = 유한하지 않은 값이 있거나 위치 범위가 너무 넓다.</summary>
+        static bool TryGetBounds(MeshletVertex[] vertices, out MeshletVertexDecode decode, out double uvStep)
         {
             decode = default;
-            if (vertices == null || vertices.Length == 0)
-                return false;
+            uvStep = 0.0;
             Vector3 pMin = vertices[0].position, pMax = pMin;
             Vector2 tMin = vertices[0].uv, tMax = tMin;
             for (int i = 0; i < vertices.Length; i++)
@@ -93,14 +92,69 @@ namespace HuskyLibs.Rendering.MeshShader
                 tMax = Vector2.Max(tMax, t);
             }
             double pStep = Math.Max(Step(pMin.x, pMax.x, k_PositionMax), Math.Max(Step(pMin.y, pMax.y, k_PositionMax), Step(pMin.z, pMax.z, k_PositionMax)));
-            double tStep = Math.Max(Step(tMin.x, tMax.x, k_UvMax), Step(tMin.y, tMax.y, k_UvMax));
-            if (tStep > k_MaxUvStep || pStep > 1e30)
+            if (pStep > 1e30)
                 return false;
             decode.positionStep = (float)pStep;
             decode.positionOrigin = new Vector3(Origin(pMin.x, pStep), Origin(pMin.y, pStep), Origin(pMin.z, pStep));
-            decode.uvStep = (float)tStep;
-            decode.uvOrigin = new Vector2(Origin(tMin.x, tStep), Origin(tMin.y, tStep));
+            uvStep = SetUv(ref decode, tMin, tMax);
             return true;
+        }
+
+        /// <summary>
+        /// 서브메시마다의 압축 상수: 위치는 에셋 전체가 같고 UV 만 서브메시 범위로. owner[v] = 정점 v 를 쓰는 서브메시.
+        /// 여러 서브메시가 함께 쓰는 정점이 있으면 UV 도 에셋 전체 범위로 둔다. false = 압축하지 않는다.
+        /// </summary>
+        public static bool TryGetDecodes(MeshletVertex[] vertices, MeshletDesc[] meshlets, uint[] meshletVertices, MeshletSubmesh[] submeshes,
+            out MeshletVertexDecode[] decodes, out int[] owner)
+        {
+            decodes = Array.Empty<MeshletVertexDecode>();
+            owner = Array.Empty<int>();
+            if (vertices == null || vertices.Length == 0)
+                return false;
+            var used = new int[vertices.Length];
+            var uvMin = new Vector2[submeshes.Length];
+            var uvMax = new Vector2[submeshes.Length];
+            bool shared = false;
+            for (int s = 0; s < submeshes.Length; s++)
+            {
+                uvMin[s] = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+                uvMax[s] = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+                uint end = submeshes[s].meshletOffset + submeshes[s].totalMeshletCount;
+                for (uint m = submeshes[s].meshletOffset; m < end; m++)
+                    for (uint i = 0; i < meshlets[m].vertexCount; i++)
+                    {
+                        uint v = meshletVertices[meshlets[m].vertexOffset + i];
+                        shared |= used[v] != 0 && used[v] != s + 1;
+                        used[v] = s + 1;
+                        uvMin[s] = Vector2.Min(uvMin[s], vertices[v].uv);
+                        uvMax[s] = Vector2.Max(uvMax[s], vertices[v].uv);
+                    }
+            }
+            if (!TryGetBounds(vertices, out MeshletVertexDecode whole, out double wholeUvStep))
+                return false;
+            var result = new MeshletVertexDecode[Math.Max(1, submeshes.Length)];
+            for (int s = 0; s < result.Length; s++)
+            {
+                result[s] = whole;
+                double step = wholeUvStep;
+                if (!shared && s < submeshes.Length && uvMin[s].x <= uvMax[s].x)
+                    step = SetUv(ref result[s], uvMin[s], uvMax[s]);
+                if (step > k_MaxUvStep)
+                    return false;
+            }
+            for (int v = 0; v < used.Length; v++)
+                used[v] = Math.Max(0, used[v] - 1);
+            decodes = result;
+            owner = used;
+            return true;
+        }
+
+        static double SetUv(ref MeshletVertexDecode decode, Vector2 min, Vector2 max)
+        {
+            double step = Math.Max(Step(min.x, max.x, k_UvMax), Step(min.y, max.y, k_UvMax));
+            decode.uvStep = (float)step;
+            decode.uvOrigin = new Vector2(Origin(min.x, step), Origin(min.y, step));
+            return step;
         }
 
         /// <summary>
@@ -192,11 +246,11 @@ namespace HuskyLibs.Rendering.MeshShader
             return new Vector3(ex + (ex >= 0f ? -t : t), ey + (ey >= 0f ? -t : t), z);
         }
 
-        public static MeshletPackedVertex[] PackVertices(MeshletVertex[] vertices, in MeshletVertexDecode decode)
+        public static MeshletPackedVertex[] PackVertices(MeshletVertex[] vertices, MeshletVertexDecode[] decodes, int[] owner)
         {
             var packed = new MeshletPackedVertex[vertices.Length];
             for (int i = 0; i < vertices.Length; i++)
-                packed[i] = Pack(vertices[i], decode);
+                packed[i] = Pack(vertices[i], decodes[owner[i]]);
             return packed;
         }
 

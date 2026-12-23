@@ -263,7 +263,8 @@ UNITY7_SCALAR_X = {"_AdditionalLightsLightTypes", "_AdditionalLightsCookieEnable
 # → URP 17.7+ 헤더로 만든 레이아웃에서도 복사하지 않는다 (2026-12-23).
 RASTER_ONLY = {"_DepthEncodingParams", "_DepthDecodingParams", "_VBufferSize", "_VBufferRcpSliceCount", "_VBufferLastSliceDist",
                "_AnalyticFogColor", "_MaxFogDistance", "_VolumetricFilteringEnabled", "_AnalyticFogEnabled", "_AnalyticFogExtinction",
-               "_AnalyticFogHeightMode", "_AnalyticFogBaseHeight", "_AnalyticFogExponents"}
+               "_AnalyticFogHeightMode", "_AnalyticFogBaseHeight", "_AnalyticFogExponents",
+               "_FogColumnGridSize", "_FogColumnKnotParams"}   # 뒤의 둘은 7000.0.0b2 의 VolumetricFog.hlsl
 CLUSTER_LOADERS = {"urp_ZBins": "LoadZBin", "urp_Tiles": "LoadTileWord"}
 
 def gated(cond, comment, new_lines, old_lines):

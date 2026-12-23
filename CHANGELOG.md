@@ -41,7 +41,9 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 ### 검증
 - DXC 로 URP Lit PS 와 스냅샷 컴퓨트를 Graphics 저장소의 6000.6 / 6000.7 / master 헤더로 컴파일: 에러 0. 6000.6 의 알파 테스트 PS 는 수정 전과 같은 DXIL.
 - 리플렉션 멤버는 7000.0.0b2 에 내장된 URP 소스와 하나씩 대조.
-- G 버퍼 패스: 이 변경 전후로 URP 헤더가 필요 없는 셰이더 50 개의 컴파일 결과가 바이트 단위로 같음. DLL 빌드와 `Source~/Tests/gbufferTargetsTest.cs` 실행은 아직 하지 않음.
+- G 버퍼 패스: 이 변경 전후로 URP 헤더가 필요 없는 셰이더 50 개의 컴파일 결과가 바이트 단위로 같음. Unity 7000.0.0b2 (RTX 4080) 에서 새로 빌드한 DLL 로
+  `Source~/Tests/gbufferTargetsTest.cs` 통과 (타깃 5 ~ 7 개, 빈 타깃, 스텐실 비트, 거절해야 하는 구성), Forward 비교 장면 12 개의 meshlet 이미지는 변경 전 DLL 과 픽셀까지 같음.
+  Unity 6 과 실제 디퍼드 장면에서는 아직 확인하지 않음.
 
 ### 알려진 문제
 - 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.

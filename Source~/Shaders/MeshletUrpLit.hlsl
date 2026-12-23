@@ -72,6 +72,7 @@ float MeshletProbeExposure(float probeExposureMultiplier) { return MeshletExposu
 // (렌더러의 Accurate G-buffer Normals = URP _GBUFFER_NORMALS_OCT)
 #define URP_FLAG_GBUFFER_SHADOWS_OFF 256u
 #define URP_FLAG_GBUFFER_NORMALS_OCT 512u
+#define URP_FLAG_LIGHT_LAYERS 1024u   // bit10 = 라이트의 렌더링 레이어로 거른다 (URP _LIGHT_LAYERS, MeshletLightLayersOn)
 static float2 s_MeshletPixel;   // 이 픽셀의 SV_Position.xy (PS 진입점이 채운다)
 
 #if !defined(URP_LIGHT_ACCUM3)   // URP 17.6 이하. 17.7+ 는 아래 MeshletGetMainLight / MeshletGetAdditionalLight
@@ -171,7 +172,22 @@ Light MeshletGetAdditionalLight(uint i, InputData inputData, half4 shadowMask, A
 #define GetAdditionalLight MeshletGetAdditionalLight
 #endif
 
+// ---- 라이트 레이어 (2026-12-23) ----
+// _LIGHT_LAYERS 는 늘 켜고 컴파일하지만 URP 는 에셋의 Rendering Layers 가 켜져 있을 때만 라이트의 마스크를 채운다 (_MainLightLayerMask,
+// _AdditionalLightsLayerMasks — 꺼져 있으면 0). 꺼진 카메라에서는 URP 의 _LIGHT_LAYERS 없는 변형처럼 거르지 않는다 (D.urpFlags bit10, C# GetLightFlags).
+// 그 전에는 꺼진 에셋 (URP 기본값) 에서 모든 직접광이 빠졌다.
+bool MeshletLightLayersOn() { return (D.urpFlags & URP_FLAG_LIGHT_LAYERS) != 0u; }
+#if defined(URP_LIGHT_ACCUM3)   // URP 17.7+: Lighting.hlsl 이 이 이름을 bool 식으로 읽는다 (FOG_LINEAR 와 같은 방식)
+#undef _LIGHT_LAYERS
+#define _LIGHT_LAYERS MeshletLightLayersOn()
+#define _LIGHT_LAYERS_KEYWORD_DECLARED 1
+#endif
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+// 공유 조명 코드 (17.6 이하에서 옮긴 식) 와 커스텀 셰이더의 라이트 루프가 부르는 것
+bool MeshletIsMatchingLightLayer(uint lightLayers, uint renderingLayers) { return !MeshletLightLayersOn() || IsMatchingLightLayer(lightLayers, renderingLayers); }
+bool MeshletIsMatchingLightLayer(Light light, uint renderingLayers) { return MeshletIsMatchingLightLayer(light.layerMask, renderingLayers); }
+#define IsMatchingLightLayer MeshletIsMatchingLightLayer
 
 // 머티리얼 텍스처 (Wrap / Clamp 정적 샘플러, URP SAMPLE_TEXTURE2D = 전역 밉 바이어스 포함)
 half4 MeshletSampleTex(Texture2D tex, uint index, float2 uv)

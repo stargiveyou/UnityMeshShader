@@ -1999,7 +1999,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
                 // URP Lit 드로우: 그림자를 받으면 캐스케이드 수 (URP _MAIN_LIGHT_SHADOWS(_CASCADE) 키워드 대신), UnityPerDraw (렌더러별 SH 등)
                 // + 추가 라이트 유무 (추가 라이트 루프를 직접 도는 커스텀 셰이더가 없을 때 건너뛴다)
-                uint lightFlags = lightData.additionalLightsCount > 0 ? MeshletDrawData.k_UrpFlagAdditionalLights : 0u;
+                uint lightFlags = MeshletUrpLighting.GetLightFlags(cameraData, lightData);
                 // DBuffer 데칼 (2026-12-02): URP DBuffer 패스가 이번 카메라에 만든 텍스처 수 (_DBUFFER_MRT1..3) → 셰이더가 그만큼 읽는다.
                 // 색 패스가 DBuffer 패스 (AfterRenderingPrePasses + 1) 보다 먼저면 아직 없다 (0)
                 int dbufferCount = MeshletDecals.GetDBuffer(resourceData, o.m_DBuffer);
@@ -2186,9 +2186,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
                     int dbufferCount = MeshletDecals.GetDBuffer(resourceData, o.m_DBuffer);
                     TextureHandle exposure = MeshletUrpLighting.GetExposureTexture(resourceData);
-                    uint urpFlags = (uint)dbufferCount << MeshletDrawData.k_UrpFlagDBufferShift;
-                    if (lightData.additionalLightsCount > 0)
-                        urpFlags |= MeshletDrawData.k_UrpFlagAdditionalLights;
+                    uint urpFlags = MeshletUrpLighting.GetLightFlags(cameraData, lightData) | (uint)dbufferCount << MeshletDrawData.k_UrpFlagDBufferShift;
                     if (exposure.IsValid())
                         urpFlags |= MeshletDrawData.k_UrpFlagExposure;
                     if (octNormals)

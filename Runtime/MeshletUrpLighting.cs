@@ -311,6 +311,18 @@ namespace HuskyLibs.Rendering.MeshShader
         internal static TextureHandle GetExposureTexture(UniversalResourceData resourceData) =>
             s_GetExposure != null && s_HasExposureSrv ? s_GetExposure(resourceData) : TextureHandle.nullHandle;
 
+        /// <summary>
+        /// 색 / G 버퍼 패스 기록: 이 카메라의 라이트에 대한 urpFlags. 라이트 레이어의 조건은 URP 가 _LIGHT_LAYERS 키워드를 켜는 조건과 같다
+        /// (꺼져 있으면 URP 가 라이트의 마스크를 0 으로 두므로 셰이더가 거르면 직접광이 모두 빠진다, 2026-12-23).
+        /// </summary>
+        internal static uint GetLightFlags(UniversalCameraData cameraData, UniversalLightData lightData)
+        {
+            uint flags = lightData.additionalLightsCount > 0 ? MeshletDrawData.k_UrpFlagAdditionalLights : 0u;
+            if (lightData.supportsLightLayers && !CoreUtils.IsSceneLightingDisabled(cameraData.camera))
+                flags |= MeshletDrawData.k_UrpFlagLightLayers;
+            return flags;
+        }
+
         /// <summary>렌더 함수에서: 카메라 블록을 이벤트 링에 쓴다.</summary>
         public static IntPtr WriteFrame(in FrameTextures t)
         {

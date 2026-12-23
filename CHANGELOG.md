@@ -22,6 +22,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - **URP Lit PS**: URP 17.7 헤더로 컴파일되지 않던 것. 17.7 부터는 옮겨 적은 식 대신 URP `UniversalFragmentPBR` 를 직접 불러 1/PI 정규화처럼 URP 가 바꾼 식을 따른다.
   수신 노멀 바이어스 (Unity 7 새 프로젝트의 기본값) 도 적용. 17.6 으로 컴파일한 결과는 그대로.
 - 스냅샷 컴퓨트가 Unity 6.7 에서 `VertexPositionInputs` 로 실패하던 것.
+- **Rendering Layers 가 꺼진 URP 에셋 (URP 기본값) 에서 meshlet 의 직접광이 모두 빠지던 것** (Unity 6, 7 공통). URP 는 이 옵션이 켜져 있을 때만 라이트의
+  레이어 마스크를 채우는데 URP Lit PS 는 늘 레이어로 걸러 마스크 0 인 라이트를 버렸다. 이제 URP 가 `_LIGHT_LAYERS` 를 켜는 카메라에서만 거른다.
 
 ### 추가
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.

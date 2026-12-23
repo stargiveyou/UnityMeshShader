@@ -635,7 +635,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint fogMode;                  // 0 없음, 1 Linear, 2 Exp, 3 Exp2
         public uint urpFlags;                 // bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 = 이 카메라에 추가 라이트가 있다,
                                               // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출,
-                                              // bit8-9 G 버퍼 패스 (그림자 받지 않음, 옥타헤드럴 노멀)
+                                              // bit8-9 G 버퍼 패스 (그림자 받지 않음, 옥타헤드럴 노멀),
+                                              // bit10 라이트를 렌더링 레이어로 거른다
 
         /// <summary>urpFlags: 이 카메라에 추가 라이트가 있다 (MeshletRender.hlsl MeshletHasAdditionalLights).</summary>
         public const uint k_UrpFlagAdditionalLights = 8;
@@ -649,6 +650,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_UrpFlagGBufferShadowsOff = 256;
         /// <summary>urpFlags: G 버퍼 패스 — 노멀을 옥타헤드럴로 쓴다 (렌더러의 Accurate G-buffer Normals, MeshletUrpLit.hlsl URP_FLAG_GBUFFER_NORMALS_OCT).</summary>
         public const uint k_UrpFlagGBufferNormalsOct = 512;
+        /// <summary>urpFlags: 라이트를 렌더링 레이어로 거른다 — URP 에셋의 Rendering Layers 가 켜져 라이트의 마스크가 채워진 카메라 (URP _LIGHT_LAYERS 키워드, MeshletUrpLit.hlsl URP_FLAG_LIGHT_LAYERS, 2026-12-23).</summary>
+        public const uint k_UrpFlagLightLayers = 1024;
         // ---- Meshlet LOD (2026-11-26 M8-2). lodScale == 0 이고 강제 레벨이 없으면 LOD 선택 없음 ----
         public Vector3 lodCameraPos;          // LOD 기준 카메라 위치 (월드)
         public float lodScale;                // 화면 높이 × P[1][1] / 2 / τ(픽셀)

@@ -27,8 +27,14 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
 - **G 버퍼 패스의 플러그인 기반** (`MeshletPassKind.GBuffer`, 디퍼드 지원 1 단계): 한 번에 색 타깃 7 개까지 묶고 스텐실을 쓴다. 타깃 번호의 뜻은 고정
   (`MeshletGBufferTarget`)이고 URP 구성에 없는 타깃은 비워 둔다. URP 17.6 과 17.7 의 G 버퍼 포맷 / 스텐실 비트가 같아 두 버전이 같은 코드를 쓴다.
-  아직 진단 셰이더 (`PSMeshletGBufferTest`) 만 있고 `MeshletRenderer` 는 이 패스를 쓰지 않아 화면은 달라지지 않는다.
+  `MeshletRenderer` 는 아직 이 패스를 쓰지 않아 화면은 달라지지 않는다.
   `MeshletDrawParams` 크기는 그대로라 예전 DLL 과도 맞고, `MeshShaderNative.supportsGBufferTargets` 로 지원 여부를 확인한다.
+- **G 버퍼용 URP Lit 셰이더** (`PSMeshletUrpGBuffer`, 디퍼드 지원 2 단계): URP `LitGBufferPass` 와 같은 값 (알베도와 머티리얼 플래그, 스페큘러 / 반사율과 AO,
+  노멀과 스무스니스, 이미션 + 간접광, 깊이, 렌더링 레이어, 섀도 마스크) 을 쓴다. Metallic / Specular × 불투명 / 알파 테스트, 커스텀 셰이더, DBuffer 데칼, 노출,
+  Accurate G-buffer Normals 를 따른다. 표면 계산은 Forward 셰이더와 같은 함수다. Unlit, 클리어코트, 투명 머티리얼은 G 버퍼에 넣지 않는다.
+  `build.bat` 이 이 셰이더의 URP 리소스 번호를 Forward 셰이더의 목록에 맞춰 준다 (`urp_bindings.py`). 맞출 수 없으면 빌드를 멈춘다.
+  렌더러의 G 버퍼 패스는 내부 테스트 스위치 (`MeshletRenderer.drawInGBuffer`, 기본 꺼짐) 뿐이라 화면은 달라지지 않는다.
+  지원 여부는 `MeshShaderNative.supportsUrpGBuffer`.
 - Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
   Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.
 - Unity 7 의 **Slope-Scale 깊이 바이어스**: meshlet 그림자 캐스터가 고정값 2.5 대신 URP 가 라이트마다 구한 경사 바이어스를 쓴다. 17.6 이하는 2.5 그대로.
@@ -47,6 +53,9 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - G 버퍼 패스: 이 변경 전후로 URP 헤더가 필요 없는 셰이더 50 개의 컴파일 결과가 바이트 단위로 같음. Unity 7000.0.0b2 (RTX 4080) 에서 새로 빌드한 DLL 로
   `Source~/Tests/gbufferTargetsTest.cs` 통과 (타깃 5 ~ 7 개, 빈 타깃, 스텐실 비트, 거절해야 하는 구성), Forward 비교 장면 12 개의 meshlet 이미지는 변경 전 DLL 과 픽셀까지 같음.
   Unity 6 과 실제 디퍼드 장면에서는 아직 확인하지 않음.
+- G 버퍼용 URP Lit 셰이더: 변형 10 개를 6000.6 / 6000.7 / master 헤더로 컴파일해 에러 0. 같은 헤더로 컴파일한 Forward 셰이더 30 개는 변경 전과 명령이 같고
+  (선언 순서만 다름), URP 헤더가 필요 없는 셰이더 50 개는 바이트까지 같음. Unity 에서는 아직 실행하지 않았다 — 비교 스크립트는 `Source~/Tests/gbufferLitTest.cs`
+  (같은 머티리얼의 MeshRenderer 와 타깃별 값 / 최종 화면 비교).
 - Unity 7000.0.0b2 (RTX 4080, D3D12, Forward+) 에서 DLL 을 빌드하고 같은 물체를 MeshRenderer / MeshletRenderer 로 그려 비교 (노출과 경사 바이어스를 고치기 전,
   Use Exposure 끔): 방향광, 스폿 / 점 라이트, 그림자, SSAO, GTAO 의 물체 밝기 비율 0.990 ~ 1.000. 노출과 경사 바이어스 수정은 셰이더 컴파일만 확인했다.
 

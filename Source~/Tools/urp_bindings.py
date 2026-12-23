@@ -1,6 +1,6 @@
 """URP Lit meshlet PS (Shaders/MeshletUrpLit.hlsl) 의 DXC -Fc 덤프 -> 플러그인 / C# / Unity 컴퓨트 생성 (2026-11-26).
 
-usage: python -I urp_bindings.py <ps.Fc.txt> <out header.h> <out layout.cs> <out snapshot.compute> <keywords.hlsl> <UNITY_VERSION>
+usage: python -I urp_bindings.py <ps.Fc.txt> <out header.h> <out layout.cs> <out snapshot.compute> <keywords.hlsl> <UNITY_VERSION> <gbuffer ps.Fc.txt ...>
 
 PS 는 프로젝트의 URP ShaderLibrary 를 그대로 include 해 컴파일한다. URP 가 선언한 cbuffer / 텍스처 / 샘플러는 레지스터가 자동 배치되므로
 (-auto-binding-space 1, $Globals 는 space0 의 빈 b 레지스터) 그 결과를 읽어
@@ -9,54 +9,66 @@ PS 는 프로젝트의 URP ShaderLibrary 를 그대로 include 해 컴파일한�
   3) .compute   : URP 가 이 카메라에 설정한 전역 값($Globals, LightShadows, AdditionalLights, Forward+ 클러스터, 반사 프로브 ...)을
                   PS 와 같은 cbuffer 레이아웃 그대로 버퍼에 복사하는 Unity 컴퓨트 (UnityPerDraw 는 렌더러별이라 제외)
 를 만든다.
+
+G 버퍼 PS (PSMeshletUrpGBuffer, 2026-12-23) 는 섀도맵 / 추가 라이트 / SSAO 를 읽지 않으므로 같은 리소스라도 자동 배치 레지스터가 색 PS 와 다르다.
+루트 시그니처 / 스냅샷 / C# 의 SRV 순서는 색 PS 것을 같이 쓰고, 테이블의 칸마다 색 PS 의 어느 리소스를 놓을지 (kUrpGBufferCbvs / kUrpGBufferSrvs) 만
+header.h 에 더 적는다. 그렇게 할 수 없는 차이 (정적 샘플러 / $Globals 의 레지스터, cbuffer 레이아웃, 변형끼리 다른 배치) 는 여기서 빌드를 멈춘다.
 """
 import io
 import re
 import sys
 
 ps_dump, out_h, out_cs, out_compute, keywords_path, unity_version = sys.argv[1:7]
-text = io.open(ps_dump, encoding="utf-8", errors="replace").read().splitlines()
+gbuffer_dumps = sys.argv[7:]
 
-# ---- 바인딩 표 ----
-bindings = []  # (name, type, dim, reg_kind, reg, space)
-in_table = False
-for line in text:
-    if line.startswith("; Resource Bindings:"):
-        in_table = True
-        continue
-    if in_table:
-        if line.startswith("; ViewId") or (line.strip() == ";" and bindings):
-            if bindings:
-                break
-            continue
-        m = re.match(r";\s+(\S+)\s+(cbuffer|sampler|texture|UAV)\s+(\S+)\s+(\S+)\s+\S+\s+(\w+?)(\d+)(?:,space(\d+))?\s+\d+", line)
-        if m:
-            name, typ, fmt, dim, kind, reg, space = m.groups()
-            bindings.append((name, typ, dim, kind, int(reg), int(space or 0)))
-
-# ---- cbuffer 레이아웃 ----
-layouts = {}  # name -> (size, [members])
-cur = None
-members = []
 member_re = re.compile(r";\s+(?:(column_major|row_major)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)((?:\[\d+\])*)\s*;\s*;\s*Offset:\s*(\d+)")
-for line in text:
-    m = re.match(r"; cbuffer (\S+)$", line)
-    if m:
-        cur = m.group(1)
-        members = []
-        continue
-    if cur is None:
-        continue
-    m = re.match(r";\s+\}\s+\S+;\s*;\s*Offset:\s*\d+\s+Size:\s*(\d+)", line)
-    if m:
-        layouts[cur] = (int(m.group(1)), members)
-        cur = None
-        continue
-    m = member_re.match(line)
-    if m:
-        major, typ, name, dims, off = m.groups()
-        dims = [int(d) for d in re.findall(r"\[(\d+)\]", dims)]
-        members.append((major or "", typ, name, dims, int(off)))
+
+def read_dump(path):
+    """-Fc 덤프 -> (바인딩 [(name, type, dim, reg_kind, reg, space)], cbuffer 레이아웃 {name: (size, [members])})"""
+    text = io.open(path, encoding="utf-8", errors="replace").read().splitlines()
+
+    # ---- 바인딩 표 ----
+    bindings = []
+    in_table = False
+    for line in text:
+        if line.startswith("; Resource Bindings:"):
+            in_table = True
+            continue
+        if in_table:
+            if line.startswith("; ViewId") or (line.strip() == ";" and bindings):
+                if bindings:
+                    break
+                continue
+            m = re.match(r";\s+(\S+)\s+(cbuffer|sampler|texture|UAV)\s+(\S+)\s+(\S+)\s+\S+\s+(\w+?)(\d+)(?:,space(\d+))?\s+\d+", line)
+            if m:
+                name, typ, fmt, dim, kind, reg, space = m.groups()
+                bindings.append((name, typ, dim, kind, int(reg), int(space or 0)))
+
+    # ---- cbuffer 레이아웃 ----
+    layouts = {}
+    cur = None
+    members = []
+    for line in text:
+        m = re.match(r"; cbuffer (\S+)$", line)
+        if m:
+            cur = m.group(1)
+            members = []
+            continue
+        if cur is None:
+            continue
+        m = re.match(r";\s+\}\s+\S+;\s*;\s*Offset:\s*\d+\s+Size:\s*(\d+)", line)
+        if m:
+            layouts[cur] = (int(m.group(1)), members)
+            cur = None
+            continue
+        m = member_re.match(line)
+        if m:
+            major, typ, name, dims, off = m.groups()
+            dims = [int(d) for d in re.findall(r"\[(\d+)\]", dims)]
+            members.append((major or "", typ, name, dims, int(off)))
+    return bindings, layouts
+
+bindings, layouts = read_dump(ps_dump)
 
 def align(x, a):
     return (x + a - 1) // a * a
@@ -82,6 +94,37 @@ for group, label in ((cbvs, "CBV"), (srvs, "SRV"), (samplers, "sampler")):
     for i, b in enumerate(group):
         if b[4] != i:
             sys.exit(f"urp_bindings: space1 {label} registers are not contiguous: {group}")
+
+# ---- G 버퍼 PS: 레지스터 i 에 놓을 색 PS 리소스의 인덱스 (cbvs / srvs 순서 = kUrpCbvs / kUrpSrvs) ----
+def gbuffer_map(path):
+    gb, gb_layouts = read_dump(path)
+    if [b for b in gb if b[0] == "$Globals"] != globals_bind:
+        sys.exit(f"urp_bindings: $Globals of {path} is not at b{globals_bind[0][4]} space{globals_bind[0][5]} like the forward PS")
+    for name, layout in gb_layouts.items():
+        if name in layouts and layout != layouts[name]:
+            sys.exit(f"urp_bindings: cbuffer {name} of {path} has another layout than in the forward PS")
+    maps = []
+    for typ, group, label in (("cbuffer", cbvs, "CBV"), ("texture", srvs, "SRV"), ("sampler", samplers, "sampler")):
+        used = sorted((b for b in gb if b[1] == typ and b[5] == 1), key=lambda b: b[4])
+        index = {b[0]: i for i, b in enumerate(group)}
+        for i, b in enumerate(used):
+            if b[4] != i:
+                sys.exit(f"urp_bindings: space1 {label} registers of {path} are not contiguous: {used}")
+            if b[0] not in index:
+                sys.exit(f"urp_bindings: {label} {b[0]} of {path} is not used by the forward PS - nothing fills it")
+            if typ == "sampler" and index[b[0]] != i:
+                sys.exit(f"urp_bindings: sampler {b[0]} of {path} is s{i}, the root signature has it at s{index[b[0]]}")
+        maps.append([index[b[0]] for b in used])
+    return maps[:2]
+
+gbuffer = None
+for path in gbuffer_dumps:
+    m = gbuffer_map(path)
+    if gbuffer is not None and m != gbuffer:
+        sys.exit(f"urp_bindings: {path} has other space1 registers than {gbuffer_dumps[0]}")
+    gbuffer = m
+if gbuffer is None:
+    sys.exit("urp_bindings: no G-buffer PS dump given")
 
 # 스냅샷 레이아웃: $Globals 먼저, 이어서 UnityPerDraw 를 뺀 space1 cbuffer (256 정렬)
 snapshot = []  # (name, offset, size)
@@ -136,6 +179,15 @@ h.append("constexpr UrpSamplerInfo kUrpSamplers[] = {")
 for b in samplers:
     h.append(f'    {{"{b[0]}", {b[4]}, {sampler_kind(b[0])}}},')
 h.append("};")
+h.append("// G 버퍼 PS (PSMeshletUrpGBuffer): space1 레지스터 i 에 놓을 위 배열의 인덱스. 샘플러는 위와 같은 레지스터")
+for name, group, what in (("Cbvs", gbuffer[0], cbvs), ("Srvs", gbuffer[1], srvs)):
+    h.append(f"constexpr UINT kUrpGBuffer{name[:-1]}Count = {len(group)};")
+    h.append(f"constexpr UINT kUrpGBuffer{name}[] = {{")
+    for i in group:
+        h.append(f"    {i}, // {what[i][0]}")
+    if not group:
+        h.append("    0, // 없음 (Count = 0)")
+    h.append("};")
 io.open(out_h, "w", encoding="utf-8").write("\n".join(h) + "\n")
 
 # ---- 세대별 생성 파일 (한 저장소로 Unity 6 과 7 을 함께 지원, 2026-12-23. 구분은 build_env.py 참고) ----
@@ -342,4 +394,5 @@ if COMPUTE_IF:
 io.open(out_compute, "w", encoding="utf-8", newline="\n").write("\n".join(k) + "\n")
 
 print(f"urp_bindings: $Globals b{globals_bind[0][4]} space{globals_bind[0][5]}, {len(cbvs)} CBV / {len(srvs)} SRV / {len(samplers)} sampler (space1), "
-      f"snapshot {snapshot_size} B, UnityPerDraw {per_draw_size} B, snapshot groups {align(max_len, 64) // 64}")
+      f"snapshot {snapshot_size} B, UnityPerDraw {per_draw_size} B, snapshot groups {align(max_len, 64) // 64}, "
+      f"G-buffer PS {len(gbuffer[0])} CBV / {len(gbuffer[1])} SRV")

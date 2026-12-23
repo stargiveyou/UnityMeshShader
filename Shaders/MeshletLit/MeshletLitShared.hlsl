@@ -465,6 +465,65 @@ MESHLET_LIGHT4 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, 
     return color;
 }
 
+// ---- G 버퍼 (2026-12-23) — URP LitGBufferPass.hlsl LitGBufferPassFragment + GBufferOutput.hlsl PackGBuffersBRDFData 와 같은 식 ----
+// 플래그 값과 채널의 뜻은 URP GBufferCommon.hlsl 과 같다 (17.6 / 6.7 / 7 에서 같음을 확인). 그 파일의 함수 대신 여기서 묶는 이유:
+// 17.6 은 하이라이트 끄기 / 그림자 받기 / 노멀 형식이 키워드 (컴파일 분기) 라 런타임 플래그로 고를 수 없다.
+#define MESHLET_GBUFFER_RECEIVE_SHADOWS_OFF     1u   // kMaterialFlagReceiveShadowsOff
+#define MESHLET_GBUFFER_SPECULAR_HIGHLIGHTS_OFF 2u   // kMaterialFlagSpecularHighlightsOff
+#define MESHLET_GBUFFER_SPECULAR_SETUP          8u   // kMaterialFlagSpecularSetup (4 = 라이트맵 Subtractive — meshlet 은 라이트맵 없음)
+
+struct MeshletLitGBuffer
+{
+    half4 albedoFlags;         // 알베도, 플래그 / 255
+    half4 specularOcclusion;   // Specular 방식 = 스페큘러 색, Metallic 방식 = (반사율, 0, 0). 알파 = 머티리얼 AO (SSAO 는 Deferred 조명이 곱한다)
+    half4 normalSmoothness;    // 월드 노멀 (−1..1) 또는 옥타헤드럴 (0..1), 스무스니스
+    half3 lighting;            // (이미션 + 간접광) × 노출
+};
+
+// octNormals = URP _GBUFFER_NORMALS_OCT (렌더러의 Accurate G-buffer Normals). 나머지 인자는 MeshletLitLighting 과 같다.
+// 직접광이 없으므로 GetMainLight 도 없다 (URP 는 라이트맵 Subtractive 에만 쓴다: MixRealtimeAndBakedGI). 포그는 URP 가 조명 뒤에 전체 화면으로 넣는다
+MeshletLitGBuffer MeshletLitGBufferPack(InputData inputData, SurfaceData surfaceData, uint mf, uint decalMrt, bool receiveShadows, bool octNormals)
+{
+    MeshletLitApplyDecals(decalMrt, surfaceData, inputData);
+    inputData.bakedGI = SAMPLE_GI(0, half3(0, 0, 0), inputData.normalWS);
+    const bool envOff = (mf & MAT_ENV_REFLECTIONS_OFF) != 0;
+#if defined(_SPECULAR_SETUP)
+    const bool specularSetup = true;
+#else
+    const bool specularSetup = false;
+#endif
+#if defined(URP_LIGHT_ACCUM3)
+    BRDFData brdfData = InitializeBRDFData(surfaceData, specularSetup, false);
+    MESHLET_LIGHT3 gi = GlobalIllumination(brdfData, (BRDFData)0, 0, inputData.bakedGI, surfaceData.occlusion, inputData.positionWS,
+                                           inputData.normalWS, inputData.viewDirectionWS, inputData.normalizedScreenSpaceUV, false, !envOff);
+#else
+    BRDFData brdfData;
+    InitializeBRDFData(surfaceData, brdfData);
+    half3 gi = MeshletLitGlobalIllumination(brdfData, (BRDFData)0, 0, inputData.bakedGI, surfaceData.occlusion, inputData.positionWS,
+                                            inputData.normalWS, inputData.viewDirectionWS, inputData.normalizedScreenSpaceUV, false, envOff);
+#endif
+
+    uint flags = receiveShadows ? 0u : MESHLET_GBUFFER_RECEIVE_SHADOWS_OFF;
+    half3 specular = specularSetup ? brdfData.specular : half3(brdfData.reflectivity, 0.0, 0.0);
+    if (specularSetup)
+        flags |= MESHLET_GBUFFER_SPECULAR_SETUP;
+    if ((mf & MAT_SPECULAR_HIGHLIGHTS_OFF) != 0)
+    {
+        flags |= MESHLET_GBUFFER_SPECULAR_HIGHLIGHTS_OFF;
+        specular = half3(0.0, 0.0, 0.0);
+    }
+    half3 normal = inputData.normalWS;
+    if (octNormals)
+        normal = half3(PackFloat2To888(saturate(PackNormalOctQuadEncode(inputData.normalWS) * 0.5 + 0.5)));
+
+    MeshletLitGBuffer g;
+    g.albedoFlags = half4(brdfData.albedo, flags * (half(1.0) / half(255.0)));
+    g.specularOcclusion = half4(specular, surfaceData.occlusion);
+    g.normalSmoothness = half4(normal, surfaceData.smoothness);
+    g.lighting = half3(MeshletApplyExposure(surfaceData.emission + gi));
+    return g;
+}
+
 // URP OutputAlpha (ShaderVariablesFunctions.hlsl): 투명 = 알파, 불투명 = 알파 투 커버리지면 (선명화한) 알파, 아니면 1
 half MeshletLitOutputAlpha(uint mf, half alpha, bool materialClip)
 {

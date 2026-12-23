@@ -54,6 +54,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
 using UnityEngine.Rendering.Universal;
@@ -333,6 +334,13 @@ namespace HuskyLibs.Rendering.MeshShader
         MeshletMotionPass m_MotionPass;
         MeshletShadowPass m_ShadowPass;
         MeshletDepthNormalsPass m_DepthNormalsPass;
+        MeshletGBufferPass m_GBufferPass;
+        /// <summary>
+        /// 테스트용 (Source~/Tests/gbufferLitTest.cs, 기본 꺼짐, 저장되지 않음): 색 패스 대신 URP Deferred 의 G 버퍼에 그린다. 카메라가 Deferred / Deferred+ 가
+        /// 아니면 아무것도 그리지 않는다. HiZ 2 단계 / 모션 벡터 / 깊이 텍스처 갱신은 넣지 않고, G 버퍼에 넣을 수 없는 서브메시 (Unlit, 클리어코트) 는 빠진다.
+        /// </summary>
+        [NonSerialized] internal bool drawInGBuffer;
+        internal string gbufferStatus = string.Empty;
         // 이번 카메라의 깊이 프리패스 최대 선형 깊이 (무한대 = 제한 없음). SSAO Falloff 와 보이는 데칼 상자 (2026-12-02) 중 먼 쪽
         float m_PrepassMaxDepth = float.PositiveInfinity;
         bool m_PrepassForDecals;        // 이번 카메라: 프리패스가 데칼 때문에도 들어갔다 (데칼 레이어면 렌더링 레이어 텍스처에 쓴다)
@@ -367,6 +375,7 @@ namespace HuskyLibs.Rendering.MeshShader
             m_MotionPass = new MeshletMotionPass(this);
             m_ShadowPass = new MeshletShadowPass(this);
             m_DepthNormalsPass = new MeshletDepthNormalsPass(this);
+            m_GBufferPass = new MeshletGBufferPass(this);
             m_TransformFrame = -1;
             MeshletBatcher.Register(this); // 배처가 카메라마다 BeginCamera 를 부른다 (혼자 또는 배칭 그룹으로)
             status = $"활성: {MeshShaderNative.dllName}, Mesh Shader Tier {MeshShaderNative.meshShaderTier}";
@@ -383,6 +392,7 @@ namespace HuskyLibs.Rendering.MeshShader
             m_MotionPass = null;
             m_ShadowPass = null;
             m_DepthNormalsPass = null;
+            m_GBufferPass = null;
             m_Frozen = false;
             m_TransformFrame = -1;
             ReleaseBuffers();
@@ -574,7 +584,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>배칭 대상인가 (설정 기준 — 실제로 묶이려면 같은 키의 렌더러가 2개 이상).</summary>
         internal bool batchEligible =>
             batching && m_Pass != null && isActiveAndEnabled && instancing == MeshletInstancingMode.Off &&
-            !highlightSelected && !freezeCulling && asset != null && asset.isValid && !HasTransparentMaterial();
+            !highlightSelected && !freezeCulling && !drawInGBuffer && asset != null && asset.isValid && !HasTransparentMaterial();
 
         /// <summary>
         /// Lit 뷰에서 투명 머티리얼 (Surface Type Transparent) 을 쓰는 보이는 서브메시가 있는가 (2026-12-02). 있으면 투명 패스에서 렌더러 단위로
@@ -626,7 +636,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// </summary>
         internal bool WantsUrpLighting(Camera camera, out RenderPassEvent colorEvent)
         {
-            colorEvent = passEvent;
+            colorEvent = drawInGBuffer ? MeshletGBufferPass.k_Event : passEvent;
             if (m_Pass == null || !isActiveAndEnabled || debugMode != MeshletDebugMode.Lit || shadowCasting == ShadowCastingMode.ShadowsOnly)
                 return false;
             if ((camera.cullingMask & (1 << gameObject.layer)) == 0)
@@ -1129,6 +1139,13 @@ namespace HuskyLibs.Rendering.MeshShader
                 MeshletSsao.RequestDepthCopy(camera);
             }
 
+            if (drawInGBuffer)
+            {
+                m_GBufferPass.renderPassEvent = MeshletGBufferPass.k_Event;
+                data.scriptableRenderer.EnqueuePass(m_GBufferPass);
+                return;
+            }
+
             m_Pass.renderPassEvent = passEvent;
             data.scriptableRenderer.EnqueuePass(m_Pass);
             // HiZ 2 단계 참여 (Indirect + HiZ 이벤트의 색 패스). 2차 패스는 MeshletHiZ.EndCamera 가 HiZ 빌드 뒤에 넣는다
@@ -1405,6 +1422,8 @@ namespace HuskyLibs.Rendering.MeshShader
             bool motion = pass == MeshletPassKind.Motion;
             bool shadow = pass == MeshletPassKind.Shadow;
             bool depthNormals = pass == MeshletPassKind.DepthNormals; // SSAO 프리패스: 색 패스와 같은 컷 / 컬링 / 래스터 컬링 / 알파 클립
+            bool gbuffer = pass == MeshletPassKind.GBuffer;
+            bool shaded = pass == MeshletPassKind.Color || gbuffer;   // 머티리얼을 다 읽는 패스 (색 = Forward, G 버퍼 = 색 패스 대신)
             bool instanced = mode != MeshletInstancingMode.Off;
             bool indirect = mode == MeshletInstancingMode.Indirect;
             // LOD 켬: 서브메시의 모든 레벨 meshlet 을 디스패치 (AS 가 컷을 고른다), 끔: 레벨 0 만
@@ -1420,7 +1439,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 BuildBatches(maxGroups, src.positiveCount, src.instanceCount, batches);
             else
                 batches.Add(new InstanceBatch { offset = 0, count = 1 });
-            if (pass == MeshletPassKind.Color || (shadow && shadowCasting == ShadowCastingMode.ShadowsOnly))
+            if (shaded || (shadow && shadowCasting == ShadowCastingMode.ShadowsOnly))
             {
                 effectiveInstancing = mode;
                 batchCount = batches.Count;
@@ -1432,8 +1451,8 @@ namespace HuskyLibs.Rendering.MeshShader
             constants.assetSphere = m_AssetSphere;
             if (instanced)
                 constants.flags |= (uint)MeshletDrawFlags.Instanced | (indirect ? (uint)MeshletDrawFlags.Indirect : 0u);
-            if (pass != MeshletPassKind.Color)
-                constants.flags &= ~(uint)MeshletDrawFlags.Stats; // 통계는 색 패스만
+            if (!shaded)
+                constants.flags &= ~(uint)MeshletDrawFlags.Stats; // 통계는 색 / G 버퍼 패스만
             if (shadow) // 콘 컬링은 카메라 위치 기준이라 빛에는 맞지 않는다. 와이어/하이라이트는 PS 전용
                 constants.flags &= ~(uint)(MeshletDrawFlags.ConeCull | MeshletDrawFlags.Wireframe | MeshletDrawFlags.Highlight);
             MeshletDrawData drawData = BuildDrawData(cameraData, lightData, src);
@@ -1447,7 +1466,7 @@ namespace HuskyLibs.Rendering.MeshShader
             // MainLightShadow 뷰는 Lit 과 같은 래스터 컬링 / 알파 클립 / 그림자 받기 (URP 수신자와 같은 픽셀을 비교하도록)
             bool lit = debugMode == MeshletDebugMode.Lit || debugMode == MeshletDebugMode.MainLightShadow;
             bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
-            bool urpLighting = pass == MeshletPassKind.Color && debugMode == MeshletDebugMode.Lit && MeshletUrpLighting.available;
+            bool urpLighting = shaded && debugMode == MeshletDebugMode.Lit && MeshletUrpLighting.available;
             bool baseFlip = FlipFacing(src);
             // 투명 머티리얼 (2026-12-02): Lit 뷰에서만 따로 (디버그 뷰는 예전처럼 불투명). 색 패스는 불투명 / 투명 패스가 나눠 그리고,
             // 깊이 프리패스 / 모션 벡터 / 그림자는 URP 처럼 투명을 그리지 않는다 (URP 는 렌더 큐 2500 넘는 물체를 섀도 캐스터에서 뺀다 — 확인 2026-12-02)
@@ -1463,6 +1482,9 @@ namespace HuskyLibs.Rendering.MeshShader
                 bool transparentSub = routeTransparent && material.transparent;
                 anyOpaque |= !transparentSub;
                 if (pass == MeshletPassKind.Color ? transparentSub != transparentPass : transparentSub)
+                    continue;
+                // G 버퍼로 나타낼 수 없는 머티리얼 (URP 도 Unlit 은 조명 없이, 클리어코트는 Forward 로 그린다)
+                if (gbuffer && (material.flags & (MeshletMaterialFlags.Unlit | MeshletMaterialFlags.ClearCoat | MeshletMaterialFlags.ClearCoatMap)) != 0)
                     continue;
                 MeshletConstants c = constants;
                 uint dispatchCount = lod ? sub.totalMeshletCount : sub.meshletCount;
@@ -1522,10 +1544,13 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (pass == MeshletPassKind.Color && lit && receiveShadows && material.receiveShadows &&
                     (material.flags & MeshletMaterialFlags.Unlit) == 0)
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagReceiveShadows;
+                // G 버퍼 패스: 그림자는 Deferred 조명이 읽으므로 받지 않는 것만 머티리얼 플래그로 알린다
+                if (gbuffer && !(receiveShadows && material.receiveShadows))
+                    p.drawData.urpFlags |= MeshletDrawData.k_UrpFlagGBufferShadowsOff;
                 // URP Lit PS (2026-11-26): Lit 뷰의 색 패스 (MainLightShadow 디버그 뷰는 예전 PS). 카메라 블록과
                 // UnityPerDraw 는 색 패스 렌더 함수가 붙이고, 캐스케이드 수(그림자 받기)는 색 패스가 urpFlags 에 쓴다.
                 // Unlit 머티리얼도 (2026-12-02): 같은 PS 의 URP Unlit 분기 (포그 / SSAO / 데칼 / 알파 투 커버리지 — 예전 PS 는 베이스 색 + 이미션만)
-                if (pass == MeshletPassKind.Color && debugMode == MeshletDebugMode.Lit && urpLighting)
+                if (urpLighting)
                 {
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagUrpLit;
                     if ((material.flags & MeshletMaterialFlags.SpecularSetup) != 0)
@@ -1538,12 +1563,12 @@ namespace HuskyLibs.Rendering.MeshShader
                 // SSAO 프리패스는 노멀 (노멀맵 + 디테일 마스크 / 노멀), 알파 클립용 베이스 맵, 패럴랙스 높이 맵 (URP DepthNormals 도 UV 를 옮긴다).
                 // 커스텀 셰이더는 슬롯의 의미가 셰이더마다 다르므로 (알파 / 노멀이 어느 슬롯을 읽을지 모른다) 모든 패스에 전부 바인딩한다.
                 bool customShader = material.shaderId != 0;
-                if (lit && (pass == MeshletPassKind.Color || depthNormals || material.alphaClip))
+                if (lit && (shaded || depthNormals || material.alphaClip))
                 {
                     for (int t = 0; t < MeshletTextureSlots.k_Count; t++)
                     {
                         var slot = (MeshletTextureSlot)t;
-                        bool wanted = customShader || pass == MeshletPassKind.Color ||
+                        bool wanted = customShader || shaded ||
                                       (depthNormals
                                           ? slot == MeshletTextureSlot.Base || slot == MeshletTextureSlot.Normal ||
                                             slot == MeshletTextureSlot.DetailMask || slot == MeshletTextureSlot.DetailNormal ||
@@ -1563,16 +1588,16 @@ namespace HuskyLibs.Rendering.MeshShader
                 }
                 // 정점 색: 정점 색을 읽는 커스텀 셰이더 + 에셋에 정점 색이 있을 때만 (PS 가 삼각형의 정점 색을 읽어 보간 — 색 / SSAO 프리패스).
                 // 없으면 플래그가 꺼져 셰이더가 흰색을 쓴다 (정점 색 없는 메시에 Unity 가 주는 값)
-                if (lit && material.usesVertexColor && m_Gpu.vertexColorsPtr != IntPtr.Zero && (pass == MeshletPassKind.Color || depthNormals))
+                if (lit && material.usesVertexColor && m_Gpu.vertexColorsPtr != IntPtr.Zero && (shaded || depthNormals))
                 {
                     p.vertexColors = m_Gpu.vertexColorsPtr;
                     p.drawData.materialFlags |= (uint)MeshletMaterialFlags.VertexColor;
                 }
                 // 번호 없는 MS 출력 (2026-12-03): PS 가 meshlet / 인스턴스 번호를 쓰지 않는 드로우 — 표준 셰이더 (커스텀 셰이더는 MeshletPixel 로 번호를 받는다),
-                // 정점 색 없음 (MeshletVertexColor 가 meshlet 번호로 읽는다), Lit 뷰 색 패스의 하이라이트 없음 또는 SSAO 프리패스.
+                // 정점 색 없음 (MeshletVertexColor 가 meshlet 번호로 읽는다), Lit 뷰 색 / G 버퍼 패스의 하이라이트 없음 또는 SSAO 프리패스.
                 // 인스턴스 틴트는 플러그인이 따진다 (틴트를 쓴 적 있는 버퍼면 번호 있는 PSO)
                 if (!customShader && (p.drawData.materialFlags & (uint)MeshletMaterialFlags.VertexColor) == 0 &&
-                    (depthNormals || (pass == MeshletPassKind.Color && debugMode == MeshletDebugMode.Lit &&
+                    (depthNormals || (shaded && debugMode == MeshletDebugMode.Lit &&
                                       (p.constants.flags & (uint)MeshletDrawFlags.Highlight) == 0)))
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagNoIds;
                 // 하드웨어 뒷면 컬링: 색/모션 = Lit 모드의 단면 머티리얼 (디버그 뷰는 컬링 없음, CPU 디버그 메시 비교 유지).
@@ -1739,12 +1764,13 @@ namespace HuskyLibs.Rendering.MeshShader
 
         /// <summary>
         /// 드로우 목록의 플러그인 이벤트 (렌더 함수 안에서). 그림자 받기 블록 / URP Lit 카메라 블록 + UnityPerDraw 를 이벤트 링에 쓰고
-        /// 드로우마다 붙인다. 색 패스 · 모션 벡터 패스 · HiZ 2차 패스 (MeshletHiZ, 렌더러들의 1차 패스가 준비한 값) 공용.
+        /// 드로우마다 붙인다. 색 패스 · 모션 벡터 패스 · HiZ 2차 패스 (MeshletHiZ, 렌더러들의 1차 패스가 준비한 값) · G 버퍼 패스
+        /// (gbuffer = MeshletGBufferParams 블록, colorBuffer 는 쓰지 않음) 공용.
         /// </summary>
         internal static void IssueDraws(CommandBuffer cmd, IntPtr colorBuffer, IntPtr depthBuffer, uint srgb, MeshletDrawParams[] draws,
             bool receive, in MeshletShadowReceiver receiverData, int shadowWidth, int shadowHeight, TextureHandle shadowMapHandle,
             bool urp, byte[] urpPerDrawBytes, RenderTexture probeAtlas, TextureHandle ssaoHandle, TextureHandle additionalShadowHandle,
-            TextureHandle rtShadowHandle, TextureHandle[] dbufferHandles, TextureHandle exposureHandle)
+            TextureHandle rtShadowHandle, TextureHandle[] dbufferHandles, TextureHandle exposureHandle, IntPtr gbuffer = default)
         {
             // 그림자 받기 블록: 카메라(패스)마다 1개를 이벤트 링에 쓰고 받는 드로우들이 같이 가리킨다
             IntPtr receiver = IntPtr.Zero;
@@ -1765,7 +1791,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (urp && urpPerDrawBytes != null)
             {
                 var textures = new MeshletUrpLighting.FrameTextures { probeAtlas = probeAtlas };
-                if (receive && shadowMapHandle.IsValid())
+                if ((receive || gbuffer != IntPtr.Zero) && shadowMapHandle.IsValid())
                 {
                     RTHandle sm = shadowMapHandle;
                     if (sm != null && sm.rt != null)
@@ -1823,6 +1849,7 @@ namespace HuskyLibs.Rendering.MeshShader
             {
                 var p = draws[i];
                 p.colorBuffer = colorBuffer;
+                p.colorBuffer1 = gbuffer;
                 p.depthBuffer = depthBuffer;
                 p.colorSRGB = srgb;
                 p.shadowReceiver = (p.drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0 ? receiver : IntPtr.Zero;
@@ -2082,6 +2109,169 @@ namespace HuskyLibs.Rendering.MeshShader
                     builder.AllowGlobalStateModification(true);
                     builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
                 }
+            }
+        }
+
+        class GBufferPassData : PassData
+        {
+            public readonly TextureHandle[] targets = new TextureHandle[MeshletGBufferParams.k_TargetCount]; // 번호 = MeshletGBufferTarget
+        }
+
+        /// <summary>
+        /// G 버퍼 패스 (2026-12-23, 지금은 drawInGBuffer 테스트 전용): URP Deferred 의 G 버퍼 + 카메라 깊이 / 스텐실에 URP LitGBufferPass 와 같은 값을 쓴다.
+        /// URP G 버퍼 패스 바로 앞이다 — URP 는 G 버퍼 패스 바로 뒤에 깊이를 _CameraDepthTexture 로 복사하고 Deferred 조명이 그 복사본에서 위치를 되살리므로
+        /// (GBufferInput.hlsl), 뒤에 그리면 meshlet 픽셀의 깊이가 빠진다. 타깃을 처음 쓰는 패스가 되면 RenderGraph 가 그 앞에서 지운다.
+        /// </summary>
+        sealed class MeshletGBufferPass : ScriptableRenderPass
+        {
+            public const RenderPassEvent k_Event = RenderPassEvent.BeforeRenderingGbuffer;
+
+            readonly MeshletRenderer m_Owner;
+            readonly string m_Name;
+
+            public MeshletGBufferPass(MeshletRenderer owner)
+            {
+                m_Owner = owner;
+                m_Name = owner.m_SamplerName + " GBuffer";
+                profilingSampler = new ProfilingSampler(m_Name);
+            }
+
+            public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
+            {
+                var o = m_Owner;
+                if (o == null || o.asset == null || !o.hasGpuAsset)
+                    return;
+                var resourceData = frameData.Get<UniversalResourceData>();
+                var cameraData = frameData.Get<UniversalCameraData>();
+                if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
+                    return;
+                TextureHandle[] gBuffer = resourceData.gBuffer;
+                if (gBuffer == null || gBuffer.Length <= (int)MeshletGBufferTarget.Depth || !gBuffer[0].IsValid())
+                {
+                    o.gbufferStatus = "그리지 않음: Deferred 카메라가 아님";
+                    return;
+                }
+                if (!MeshShaderNative.supportsUrpGBuffer || !MeshletUrpLighting.available || o.debugMode != MeshletDebugMode.Lit)
+                {
+                    o.gbufferStatus = "그리지 않음: 플러그인 DLL 이 예전 버전이거나 Lit 뷰가 아님";
+                    return;
+                }
+                var lightData = frameData.Get<UniversalLightData>();
+                MeshletDrawParams[] draws = o.BuildDraws(cameraData, lightData, MeshletPassKind.GBuffer, out InstanceUpload upload);
+                if (draws == null)
+                {
+                    o.gbufferStatus = "그릴 서브메시 없음";
+                    return;
+                }
+
+                using (var builder = renderGraph.AddUnsafePass<GBufferPassData>(m_Name, out var passData, profilingSampler))
+                {
+                    // URP 는 5 번부터 켜진 기능 순서로 채운다 (렌더링 레이어, 섀도 마스크) → 포맷으로 구분해 정해진 번호로 옮긴다
+                    for (int i = 0; i < passData.targets.Length; i++)
+                        passData.targets[i] = TextureHandle.nullHandle;
+                    int count = 0;
+                    for (int i = 0; i < gBuffer.Length; i++)
+                    {
+                        if (!gBuffer[i].IsValid())
+                            continue;
+                        int target = i <= (int)MeshletGBufferTarget.Depth ? i
+                            : ViewOf(renderGraph.GetTextureDesc(gBuffer[i]).format) == MeshletTargetView.UInt ? (int)MeshletGBufferTarget.RenderingLayers
+                            : (int)MeshletGBufferTarget.ShadowMask;
+                        passData.targets[target] = gBuffer[i];
+                        builder.UseTexture(gBuffer[i], AccessFlags.ReadWrite);
+                        count++;
+                    }
+                    // Accurate G-buffer Normals 면 URP 가 노멀 타깃을 UNorm 으로 만든다 (아니면 SNorm / float)
+                    bool octNormals = GraphicsFormatUtility.IsUNormFormat(renderGraph.GetTextureDesc(gBuffer[(int)MeshletGBufferTarget.Normal]).format);
+
+                    int dbufferCount = MeshletDecals.GetDBuffer(resourceData, o.m_DBuffer);
+                    TextureHandle exposure = MeshletUrpLighting.GetExposureTexture(resourceData);
+                    uint urpFlags = (uint)dbufferCount << MeshletDrawData.k_UrpFlagDBufferShift;
+                    if (lightData.additionalLightsCount > 0)
+                        urpFlags |= MeshletDrawData.k_UrpFlagAdditionalLights;
+                    if (exposure.IsValid())
+                        urpFlags |= MeshletDrawData.k_UrpFlagExposure;
+                    if (octNormals)
+                        urpFlags |= MeshletDrawData.k_UrpFlagGBufferNormalsOct;
+                    uint layers = o.effectiveRenderingLayers & MeshletDecals.renderingLayerMaxInt;
+                    for (int i = 0; i < draws.Length; i++)
+                    {
+                        draws[i].drawData.urpFlags |= urpFlags;
+                        draws[i].drawData.renderingLayers = layers;
+                    }
+                    o.m_UrpPerDraw ??= new byte[MeshletUrpLayout.UnityPerDrawSize];
+                    Vector3 probePosition = o.TryGetWorldBounds(out Bounds wb) ? wb.center : o.transform.position;
+                    MeshletUrpLighting.FillPerDraw(o.m_UrpPerDraw, probePosition, o.CurrentSource().localToWorld, o.effectiveRenderingLayers);
+
+                    passData.depth = resourceData.activeDepthTexture;
+                    passData.draws = draws;
+                    passData.upload = upload;
+                    passData.urpPerDraw = o.m_UrpPerDraw;
+                    passData.probeAtlas = MeshletUrpLighting.GetProbeAtlas(cameraData);
+                    for (int i = 0; i < passData.dbuffer.Length; i++)
+                    {
+                        passData.dbuffer[i] = i < dbufferCount ? o.m_DBuffer[i] : TextureHandle.nullHandle;
+                        if (passData.dbuffer[i].IsValid())
+                            builder.UseTexture(passData.dbuffer[i], AccessFlags.Read);
+                    }
+                    // 섀도맵: G 버퍼 셰이더는 읽지 않지만, 이미션에 라이트를 직접 더하는 커스텀 셰이더 (VegetationSSS 등) 는 색 패스처럼 읽는다
+                    passData.shadowMap = resourceData.mainShadowsTexture;
+                    if (passData.shadowMap.IsValid())
+                        builder.UseTexture(passData.shadowMap, AccessFlags.Read);
+                    passData.additionalShadowMap = resourceData.additionalShadowsTexture;
+                    if (passData.additionalShadowMap.IsValid())
+                        builder.UseTexture(passData.additionalShadowMap, AccessFlags.Read);
+                    passData.exposure = exposure;
+                    if (exposure.IsValid())
+                        builder.UseTexture(exposure, AccessFlags.Read);
+                    builder.UseTexture(passData.depth, AccessFlags.ReadWrite);
+                    builder.AllowPassCulling(false);
+                    builder.AllowGlobalStateModification(true);
+                    builder.SetRenderFunc(static (GBufferPassData data, UnsafeGraphContext ctx) => ExecuteGBufferDraws(data, ctx));
+                    o.gbufferStatus = $"타깃 {count}장, 드로우 {draws.Length}개{(octNormals ? ", 옥타헤드럴 노멀" : "")} — {cameraData.camera.name}";
+                }
+            }
+
+            static MeshletTargetView ViewOf(GraphicsFormat format)
+            {
+                switch (format)
+                {
+                    case GraphicsFormat.R8_UInt:
+                    case GraphicsFormat.R16_UInt:
+                    case GraphicsFormat.R32_UInt:
+                        return MeshletTargetView.UInt;
+                    default:
+                        return GraphicsFormatUtility.IsSRGBFormat(format) ? MeshletTargetView.SRgb
+                            : GraphicsFormatUtility.IsSNormFormat(format) ? MeshletTargetView.SNorm : MeshletTargetView.Default;
+                }
+            }
+
+            static void ExecuteGBufferDraws(GBufferPassData data, UnsafeGraphContext ctx)
+            {
+                RTHandle depth = data.depth;
+                IntPtr depthBuffer = depth != null && depth.rt != null ? NativeRenderBuffer(depth.rt, true) : IntPtr.Zero;
+                if (depthBuffer == IntPtr.Zero)
+                    return;
+                var gbuffer = new MeshletGBufferParams
+                {
+                    stencilRef = MeshletGBufferParams.k_StencilMaterialLit,
+                    stencilWriteMask = MeshletGBufferParams.k_StencilMaterialMask,
+                };
+                for (int i = 0; i < data.targets.Length; i++)
+                {
+                    if (!data.targets[i].IsValid())
+                        continue;
+                    RTHandle target = data.targets[i];
+                    IntPtr buffer = target != null && target.rt != null ? NativeRenderBuffer(target.rt, false) : IntPtr.Zero;
+                    if (buffer == IntPtr.Zero)
+                        return; // 일부 타깃만 쓰면 그 픽셀의 조명이 다른 물체의 값과 섞인다 → 그리지 않는다
+                    gbuffer.SetTarget((MeshletGBufferTarget)i, buffer, ViewOf(target.rt.graphicsFormat));
+                }
+                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
+                MeshShaderNative.IssueInstanceUpload(cmd, data.upload.handle, data.upload.seq);
+                IssueDraws(cmd, IntPtr.Zero, depthBuffer, 0u, data.draws, false, default, 0, 0, data.shadowMap,
+                    true, data.urpPerDraw, data.probeAtlas, TextureHandle.nullHandle, data.additionalShadowMap, TextureHandle.nullHandle,
+                    data.dbuffer, data.exposure, NativeEventRing.Write(gbuffer));
             }
         }
 

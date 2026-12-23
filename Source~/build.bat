@@ -7,7 +7,8 @@ rem      (color MS x4: 128 / 64 declared output vertices x with / without meshle
 rem       step 2: lean opaque variants without the primitive attribute (HMS_LEAN) for color / motion / shadow, motion / shadow MS also 64 declared)
 rem      + URP Lit PS (Shaders\MeshletUrpLit.hlsl compiles the URP ShaderLibrary of the project: -HV 2018, URP resources auto-bound to space1,
 rem        include paths via directory junctions Build\inc\Packages\... made by Tools\urp_includes.py)
-rem      + Tools\urp_bindings.py: DXC binding dump -> Build\UrpBindingsGenerated.h, Runtime\MeshletUrpLayout.cs, Resources\MeshletUrpSnapshot.compute
+rem      + URP G-buffer PS (2026-12-23, same file): values of URP LitGBufferPass, 10 variants like URP Lit
+rem      + Tools\urp_bindings.py: DXC binding dumps -> Build\UrpBindingsGenerated.h, Runtime\MeshletUrpLayout.cs, Resources\MeshletUrpSnapshot.compute
 rem      + custom shaders (2026-11-27): Shaders\MeshletShaders.hlsl lists Shaders\Custom\*.hlsl (surface functions selected by shader id);
 rem        Tools\shader_ids.py turns that list into Runtime\MeshletShaderIds.cs. Custom shaders may include project HLSL
 rem        (Shader Graph custom function files) by project path: #include "Assets/..." (-I project root, URP Lit PS only)
@@ -145,12 +146,27 @@ rem   + the same 4 without meshlet / instance ids (HMS_NO_IDS, 2026-12-03 - same
 rem   + opaque lean (HMS_LEAN, 2026-12-03 step 2): no primitive attribute input
 %DXC% %URPFLAGS% -D HMS_LEAN=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_lean.cso" "%URPLIT%" || goto :fail
 %DXC% %URPFLAGS% -D HMS_LEAN=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_spec_lean.cso" "%URPLIT%" || goto :fail
+rem URP G-buffer PS (2026-12-23): the same 10 variants. They read fewer URP resources than the color PS, so DXC numbers space1 differently -
+rem   urp_bindings.py maps their registers to the color PS list (and stops the build when a variant does not fit)
+%DXC% %URPFLAGS% -T ps_6_5 -E PSMeshletUrpGBuffer -Fc "%BUILD%\urp_gbuffer.txt" -Fo "%BUILD%\ps_urp_gbuffer.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -T ps_6_5 -E PSMeshletUrpGBufferAlphaTest -Fc "%BUILD%\urp_gbuffer_alphatest.txt" -Fo "%BUILD%\ps_urp_gbuffer_alphatest.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpGBuffer -Fc "%BUILD%\urp_gbuffer_spec.txt" -Fo "%BUILD%\ps_urp_gbuffer_spec.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpGBufferAlphaTest -Fc "%BUILD%\urp_gbuffer_spec_alphatest.txt" -Fo "%BUILD%\ps_urp_gbuffer_spec_alphatest.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -T ps_6_5 -E PSMeshletUrpGBuffer -Fc "%BUILD%\urp_gbuffer_noids.txt" -Fo "%BUILD%\ps_urp_gbuffer_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -T ps_6_5 -E PSMeshletUrpGBufferAlphaTest -Fc "%BUILD%\urp_gbuffer_alphatest_noids.txt" -Fo "%BUILD%\ps_urp_gbuffer_alphatest_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpGBuffer -Fc "%BUILD%\urp_gbuffer_spec_noids.txt" -Fo "%BUILD%\ps_urp_gbuffer_spec_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_NO_IDS=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpGBufferAlphaTest -Fc "%BUILD%\urp_gbuffer_spec_alphatest_noids.txt" -Fo "%BUILD%\ps_urp_gbuffer_spec_alphatest_noids.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_LEAN=1 -T ps_6_5 -E PSMeshletUrpGBuffer -Fc "%BUILD%\urp_gbuffer_lean.txt" -Fo "%BUILD%\ps_urp_gbuffer_lean.cso" "%URPLIT%" || goto :fail
+%DXC% %URPFLAGS% -D HMS_LEAN=1 -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpGBuffer -Fc "%BUILD%\urp_gbuffer_spec_lean.txt" -Fo "%BUILD%\ps_urp_gbuffer_spec_lean.cso" "%URPLIT%" || goto :fail
 set URP_LAYOUT_CS=%BUILD%\MeshletUrpLayout%GEN%.cs
 set URP_SNAPSHOT=%BUILD%\MeshletUrpSnapshot%GEN%.compute
 if /I not "%2"=="nodeploy" set URP_LAYOUT_CS=%RUNTIME_DIR%\MeshletUrpLayout%GEN%.cs
 if /I not "%2"=="nodeploy" set URP_SNAPSHOT=%ROOT%..\Resources\MeshletUrpSnapshot%GEN%.compute
 if /I not "%2"=="nodeploy" if not exist "%ROOT%..\Resources" mkdir "%ROOT%..\Resources"
-python -I "%ROOT%Tools\urp_bindings.py" "%BUILD%\urp_lit_bindings.txt" "%BUILD%\UrpBindingsGenerated.h" "%URP_LAYOUT_CS%" "%URP_SNAPSHOT%" "%ROOT%Shaders\MeshletUrpKeywords.hlsl" %UNITY_VER% || goto :fail
+python -I "%ROOT%Tools\urp_bindings.py" "%BUILD%\urp_lit_bindings.txt" "%BUILD%\UrpBindingsGenerated.h" "%URP_LAYOUT_CS%" "%URP_SNAPSHOT%" "%ROOT%Shaders\MeshletUrpKeywords.hlsl" %UNITY_VER% ^
+  "%BUILD%\urp_gbuffer.txt" "%BUILD%\urp_gbuffer_alphatest.txt" "%BUILD%\urp_gbuffer_spec.txt" "%BUILD%\urp_gbuffer_spec_alphatest.txt" ^
+  "%BUILD%\urp_gbuffer_noids.txt" "%BUILD%\urp_gbuffer_alphatest_noids.txt" "%BUILD%\urp_gbuffer_spec_noids.txt" "%BUILD%\urp_gbuffer_spec_alphatest_noids.txt" ^
+  "%BUILD%\urp_gbuffer_lean.txt" "%BUILD%\urp_gbuffer_spec_lean.txt" || goto :fail
 echo DXC OK
 
 rem .cso names relative to the build folder: with absolute paths this command passes the cmd 8191 character line limit (2026-12-03)
@@ -184,7 +200,12 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersGenerated.h" ^
   g_MSDiagEmpty="ms_diag_empty.cso" g_MSDiagTriStats="ms_diag_tristats.cso" ^
   g_PSDiagConst="ps_diag_const.cso" g_PSDiagCheap="ps_diag_cheap.cso" ^
   g_MSDiagLegacy="ms_diag_legacy.cso" g_PSDiagCheapLegacy="ps_diag_cheap_legacy.cso" ^
-  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" g_PSMeshletGBufferTest="ps_meshlet_gbuffer_test.cso" || goto :fail
+  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" g_PSMeshletGBufferTest="ps_meshlet_gbuffer_test.cso" ^
+  g_PSMeshletUrpGBuffer="ps_urp_gbuffer.cso" g_PSMeshletUrpGBufferAlphaTest="ps_urp_gbuffer_alphatest.cso" ^
+  g_PSMeshletUrpGBufferSpec="ps_urp_gbuffer_spec.cso" g_PSMeshletUrpGBufferSpecAlphaTest="ps_urp_gbuffer_spec_alphatest.cso" ^
+  g_PSMeshletUrpGBufferNoIds="ps_urp_gbuffer_noids.cso" g_PSMeshletUrpGBufferAlphaTestNoIds="ps_urp_gbuffer_alphatest_noids.cso" ^
+  g_PSMeshletUrpGBufferSpecNoIds="ps_urp_gbuffer_spec_noids.cso" g_PSMeshletUrpGBufferSpecAlphaTestNoIds="ps_urp_gbuffer_spec_alphatest_noids.cso" ^
+  g_PSMeshletUrpGBufferLean="ps_urp_gbuffer_lean.cso" g_PSMeshletUrpGBufferSpecLean="ps_urp_gbuffer_spec_lean.cso" || goto :fail
 popd
 
 call %VCVARS% >nul 2>nul

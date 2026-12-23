@@ -408,7 +408,8 @@ namespace HuskyLibs.Rendering.MeshShader
         DepthNormals = 3,
         /// <summary>
         /// G 버퍼 (2026-12-23): 색 타깃 여러 개 + 깊이 + 스텐실 쓰기. 타깃은 MeshletGBufferParams 로 넘긴다 (MeshletDrawParams.colorBuffer1).
-        /// 플러그인에 아직 진단 셰이더 (MeshletGBufferParams.k_FlagTestPattern) 만 있어 MeshletRenderer 는 이 패스를 쓰지 않는다.
+        /// 셰이더 = URP LitGBufferPass 와 같은 값을 쓰는 PS (URP Lit 머티리얼 / 커스텀 셰이더, urpFrame / urpPerDraw 필요) 또는 진단용 정해진 값
+        /// (MeshletGBufferParams.k_FlagTestPattern). MeshletRenderer 는 아직 테스트에서만 쓴다 (MeshletRenderer.drawInGBuffer).
         /// </summary>
         GBuffer = 4,
     }
@@ -464,6 +465,9 @@ namespace HuskyLibs.Rendering.MeshShader
 
         /// <summary>flags: 타깃마다 정해진 값을 쓰는 진단 셰이더 (Source~/Tests/gbufferTargetsTest.cs).</summary>
         public const ushort k_FlagTestPattern = 1;
+
+        /// <summary>URP Lit 의 머티리얼 종류 스텐실 (URP StencilUsage.MaterialLit / MaterialMask) — Deferred 조명이 이 값으로 Lit 픽셀을 고른다.</summary>
+        public const byte k_StencilMaterialLit = 0x20, k_StencilMaterialMask = 0x60;
 
         public void SetTarget(MeshletGBufferTarget target, IntPtr renderBuffer, MeshletTargetView view)
         {
@@ -630,7 +634,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public float detailNormalMapScale;
         public uint fogMode;                  // 0 없음, 1 Linear, 2 Exp, 3 Exp2
         public uint urpFlags;                 // bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 = 이 카메라에 추가 라이트가 있다,
-                                              // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출
+                                              // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출,
+                                              // bit8-9 G 버퍼 패스 (그림자 받지 않음, 옥타헤드럴 노멀)
 
         /// <summary>urpFlags: 이 카메라에 추가 라이트가 있다 (MeshletRender.hlsl MeshletHasAdditionalLights).</summary>
         public const uint k_UrpFlagAdditionalLights = 8;
@@ -640,6 +645,10 @@ namespace HuskyLibs.Rendering.MeshShader
         public const int k_UrpFlagDBufferShift = 5;
         /// <summary>urpFlags: 노출을 곱한다 — Use Exposure 가 켜져 있고 이 카메라의 노출 텍스처를 묶었다 (MeshletUrpLit.hlsl URP_FLAG_EXPOSURE, 2026-12-23).</summary>
         public const uint k_UrpFlagExposure = 128;
+        /// <summary>urpFlags: G 버퍼 패스 — 그림자를 받지 않는 드로우 (URP _RECEIVE_SHADOWS_OFF 의 머티리얼 플래그, MeshletUrpLit.hlsl URP_FLAG_GBUFFER_SHADOWS_OFF).</summary>
+        public const uint k_UrpFlagGBufferShadowsOff = 256;
+        /// <summary>urpFlags: G 버퍼 패스 — 노멀을 옥타헤드럴로 쓴다 (렌더러의 Accurate G-buffer Normals, MeshletUrpLit.hlsl URP_FLAG_GBUFFER_NORMALS_OCT).</summary>
+        public const uint k_UrpFlagGBufferNormalsOct = 512;
         // ---- Meshlet LOD (2026-11-26 M8-2). lodScale == 0 이고 강제 레벨이 없으면 LOD 선택 없음 ----
         public Vector3 lodCameraPos;          // LOD 기준 카메라 위치 (월드)
         public float lodScale;                // 화면 높이 × P[1][1] / 2 / τ(픽셀)
@@ -666,7 +675,7 @@ namespace HuskyLibs.Rendering.MeshShader
         // ---- 머티리얼 확장 (2026-12-02) ----
         public uint textureClampMask;         // bit i: 텍스처 슬롯 i (MeshletTextureSlot, 0..11) 를 Clamp 샘플러로 (렌더러가 텍스처 wrapMode 로 채움)
         public float parallax;                // URP Lit _Parallax (MeshletMaterialFlags.Parallax)
-        public uint renderingLayers;          // SSAO / 데칼 프리패스 (2026-12-02): URP 렌더링 레이어 텍스처에 쓸 값 (렌더러 레이어 & _RenderingLayerMaxInt)
+        public uint renderingLayers;          // SSAO / 데칼 프리패스 (2026-12-02), G 버퍼 패스: URP 렌더링 레이어 텍스처에 쓸 값 (렌더러 레이어 & _RenderingLayerMaxInt)
         public float mipBias;                 // 이 카메라의 URP _GlobalMipBias.x (2026-12-02, MeshletUrpLighting.GlobalMipBias) — 네이티브 SampleMaterialTexture 가 더한다
 
         /// <summary>LOD 크로스페이드 디더 단계 수 (MeshletRender.hlsl LOD_FADE_LEVELS).</summary>

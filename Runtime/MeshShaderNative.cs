@@ -224,7 +224,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         /// <summary>
         /// G 버퍼 패스 (MeshletPassKind.GBuffer: 색 타깃 최대 7 개 + 스텐실 쓰기) 를 그릴 수 있는가. 예전 DLL 이면 false.
-        /// 머티리얼 G 버퍼 셰이더가 있다는 뜻은 아니다 (지금은 진단 셰이더만).
+        /// 머티리얼 G 버퍼 셰이더가 있는지는 supportsUrpGBuffer.
         /// </summary>
         public static bool supportsGBufferTargets
         {
@@ -244,6 +244,31 @@ namespace HuskyLibs.Rendering.MeshShader
                     }
                 }
                 return s_GBufferSupport > 0;
+            }
+        }
+
+        [DllImport(k_Dll)] static extern int HMS_HasUrpGBuffer();
+        static int s_UrpGBufferSupport; // 0 = 모름, 1 = 지원, -1 = 미지원
+
+        /// <summary>G 버퍼 패스를 URP Lit 머티리얼 셰이더 (URP LitGBufferPass 와 같은 값) 로 그릴 수 있는가. 예전 DLL 이면 false.</summary>
+        public static bool supportsUrpGBuffer
+        {
+            get
+            {
+                if (!supportsGBufferTargets)
+                    return false;
+                if (s_UrpGBufferSupport == 0)
+                {
+                    try
+                    {
+                        s_UrpGBufferSupport = HMS_HasUrpGBuffer() != 0 ? 1 : -1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_UrpGBufferSupport = -1;
+                    }
+                }
+                return s_UrpGBufferSupport > 0;
             }
         }
 

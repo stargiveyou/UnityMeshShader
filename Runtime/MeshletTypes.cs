@@ -406,6 +406,81 @@ namespace HuskyLibs.Rendering.MeshShader
         Shadow = 2,
         /// <summary>SSAO 프리패스 (2026-11-27): URP 노멀 텍스처 + 깊이 (색 패스와 같은 컷 / 컬링 / 알파 클립).</summary>
         DepthNormals = 3,
+        /// <summary>
+        /// G 버퍼 (2026-12-23): 색 타깃 여러 개 + 깊이 + 스텐실 쓰기. 타깃은 MeshletGBufferParams 로 넘긴다 (MeshletDrawParams.colorBuffer1).
+        /// 플러그인에 아직 진단 셰이더 (MeshletGBufferParams.k_FlagTestPattern) 만 있어 MeshletRenderer 는 이 패스를 쓰지 않는다.
+        /// </summary>
+        GBuffer = 4,
+    }
+
+    /// <summary>G 버퍼 색 타깃 번호 (= 네이티브 PS 의 SV_Target 번호). URP 구성에 따라 번호가 바뀌지 않게 뜻을 고정하고, 없는 타깃은 비워 둔다.</summary>
+    public enum MeshletGBufferTarget
+    {
+        /// <summary>알베도 + 머티리얼 플래그 (URP _GBuffer0).</summary>
+        Albedo = 0,
+        /// <summary>스페큘러 / 반사율 + AO (URP _GBuffer1).</summary>
+        Specular = 1,
+        /// <summary>월드 노멀 + 스무스니스 (URP _GBuffer2).</summary>
+        Normal = 2,
+        /// <summary>이미션 + GI (URP _GBuffer3, 카메라 색 타깃).</summary>
+        Lighting = 3,
+        /// <summary>깊이 (URP _GBuffer4, R32_SFloat).</summary>
+        Depth = 4,
+        /// <summary>렌더링 레이어 (R8 / R16 / R32 UInt). URP 가 Light Layers 등을 쓸 때만.</summary>
+        RenderingLayers = 5,
+        /// <summary>섀도 마스크. URP 는 렌더링 레이어가 없으면 5 번, 있으면 6 번에 두지만 여기서는 항상 6 번.</summary>
+        ShadowMask = 6,
+    }
+
+    /// <summary>G 버퍼 타깃을 색 타깃으로 묶을 때의 뷰 (네이티브 kTargetView*). Unity 텍스처는 typeless 리소스일 수 있어 포맷만으로는 알 수 없다.</summary>
+    public enum MeshletTargetView : uint
+    {
+        Default = 0,
+        SRgb = 1,
+        SNorm = 2,
+        UInt = 3,
+    }
+
+    /// <summary>
+    /// G 버퍼 패스의 타깃과 스텐실 (네이티브 GBufferParams, 64 bytes, 2026-12-23). NativeEventRing 에 쓰고 MeshletDrawParams.colorBuffer1 에 넣는다.
+    /// 모든 타깃은 깊이 버퍼와 크기 / 샘플 수가 같아야 한다 (하나라도 다르면 플러그인이 그리지 않고 LastError 에 남긴다).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MeshletGBufferParams
+    {
+        public const int k_TargetCount = 7;
+
+        public IntPtr target0;          // 네이티브 렌더 버퍼 (RenderBuffer.GetNativeRenderBufferPtr), Zero = 없음. 번호 = MeshletGBufferTarget
+        public IntPtr target1;
+        public IntPtr target2;
+        public IntPtr target3;
+        public IntPtr target4;
+        public IntPtr target5;
+        public IntPtr target6;
+        public uint viewKinds;          // 타깃마다 4 비트 MeshletTargetView
+        public byte stencilRef;
+        public byte stencilWriteMask;   // 0 = 스텐실을 쓰지 않음. 아니면 깊이 테스트를 통과한 픽셀에 stencilRef 를 이 비트만 쓴다
+        public ushort flags;            // k_Flag*
+
+        /// <summary>flags: 타깃마다 정해진 값을 쓰는 진단 셰이더 (Source~/Tests/gbufferTargetsTest.cs).</summary>
+        public const ushort k_FlagTestPattern = 1;
+
+        public void SetTarget(MeshletGBufferTarget target, IntPtr renderBuffer, MeshletTargetView view)
+        {
+            switch (target)
+            {
+                case MeshletGBufferTarget.Albedo: target0 = renderBuffer; break;
+                case MeshletGBufferTarget.Specular: target1 = renderBuffer; break;
+                case MeshletGBufferTarget.Normal: target2 = renderBuffer; break;
+                case MeshletGBufferTarget.Lighting: target3 = renderBuffer; break;
+                case MeshletGBufferTarget.Depth: target4 = renderBuffer; break;
+                case MeshletGBufferTarget.RenderingLayers: target5 = renderBuffer; break;
+                case MeshletGBufferTarget.ShadowMask: target6 = renderBuffer; break;
+                default: throw new ArgumentOutOfRangeException(nameof(target));
+            }
+            int shift = 4 * (int)target;
+            viewKinds = (viewKinds & ~(0xFu << shift)) | ((uint)view << shift);
+        }
     }
 
     [Flags]
@@ -640,7 +715,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint instanceCount;      // 배치의 인스턴스 수 (Direct: DispatchMesh Y, Indirect: 컬링 CS 스레드 수)
         public uint cullHandle;         // Indirect: 플러그인 컬링 버퍼 핸들
         public uint cullFlags;          // bit0 = 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행
-        public uint passKind;           // MeshletPassKind: 0 = 색, 1 = 모션 벡터 (URP 모션 벡터 텍스처에 깊이 테스트로), 2 = 그림자 (깊이만)
+        public uint passKind;           // MeshletPassKind: 0 = 색, 1 = 모션 벡터 (URP 모션 벡터 텍스처에 깊이 테스트로), 2 = 그림자 (깊이만), 3 = SSAO 프리패스, 4 = G 버퍼
         public uint drawFlags;          // k_DrawFlagReceiveShadows
         public MeshletConstants constants;
         public MeshletDrawData drawData;
@@ -663,6 +738,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public IntPtr customMap10;
         public IntPtr customMap11;
         // ---- 두 번째 색 타깃 (2026-12-02): SSAO / 데칼 프리패스의 URP 렌더링 레이어 텍스처 (네이티브 렌더 버퍼, Zero = 없음) ----
+        // G 버퍼 패스 (MeshletPassKind.GBuffer) 는 MeshletGBufferParams 블록의 포인터 (NativeEventRing) — 구조체 크기를 늘리지 않으려고 같은 칸을 쓴다
         public IntPtr colorBuffer1;
 
         /// <summary>hizMode: HiZ 없음.</summary>

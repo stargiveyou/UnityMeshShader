@@ -1645,6 +1645,35 @@ DepthNormalsLayersOut PSMeshletDepthNormalsLayersAlphaTest(MeshletVaryings a, Pr
 }
 
 // ---------------------------------------------------------------------------
+// G 버퍼 타깃 진단 (2026-12-23, passKind = GBuffer + kGBufferTestPattern): 플러그인의 색 타깃 7 개 + 스텐실 바인딩만 확인한다 (평소 렌더링에는 쓰지 않음).
+// 타깃마다 다른 상수를 써서 번호가 밀리거나 뷰 포맷 (sRGB / SNorm / UInt) 이 틀리면 값이 달라진다. 기대값은 Tests/gbufferTargetsTest.cs 와 같아야 한다.
+// 번호의 뜻 = C# MeshletGBufferTarget (0 알베도, 1 스페큘러 + AO, 2 노멀 + 스무스니스, 3 라이팅, 4 깊이, 5 렌더링 레이어, 6 섀도 마스크).
+// ---------------------------------------------------------------------------
+struct GBufferTestOut
+{
+    float4 albedo          : SV_Target0;
+    float4 specular        : SV_Target1;
+    float4 normal          : SV_Target2;
+    float4 lighting        : SV_Target3;
+    float  depth           : SV_Target4;
+    uint   renderingLayers : SV_Target5;
+    float4 shadowMask      : SV_Target6;
+};
+
+GBufferTestOut PSMeshletGBufferTest(MeshletVaryings a, PrimitiveOut prim)
+{
+    GBufferTestOut o;
+    o.albedo = float4(0.25, 0.5, 0.75, 0.2);
+    o.specular = float4(0.2, 0.4, 0.6, 0.8);
+    o.normal = float4(-0.6, 0.2, -1.0, 0.8);
+    o.lighting = float4(2.5, 0.125, 4.0, 1.0);
+    o.depth = a.pos.z;
+    o.renderingLayers = D.renderingLayers;
+    o.shadowMask = float4(0.8, 0.6, 0.4, 0.2);
+    return o;
+}
+
+// ---------------------------------------------------------------------------
 // 모션 벡터 패스 (AS 는 ASMeshlet 재사용): URP 모션 벡터 텍스처(R16G16_SFloat)의 meshlet 픽셀을 덮어쓴다.
 // 깊이: 카메라 깊이에 LESS_EQUAL(역Z 는 GREATER_EQUAL) 테스트, 쓰기 없음 → 색 패스에서 보였던 픽셀만 기록.
 // 래스터 컬링 / 알파 클립은 C# 이 색 패스와 같게 맞춘다 (뒷면·구멍에 모션 벡터가 새지 않도록).

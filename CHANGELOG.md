@@ -25,6 +25,10 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 
 ### 추가
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
+- **G 버퍼 패스의 플러그인 기반** (`MeshletPassKind.GBuffer`, 디퍼드 지원 1 단계): 한 번에 색 타깃 7 개까지 묶고 스텐실을 쓴다. 타깃 번호의 뜻은 고정
+  (`MeshletGBufferTarget`)이고 URP 구성에 없는 타깃은 비워 둔다. URP 17.6 과 17.7 의 G 버퍼 포맷 / 스텐실 비트가 같아 두 버전이 같은 코드를 쓴다.
+  아직 진단 셰이더 (`PSMeshletGBufferTest`) 만 있고 `MeshletRenderer` 는 이 패스를 쓰지 않아 화면은 달라지지 않는다.
+  `MeshletDrawParams` 크기는 그대로라 예전 DLL 과도 맞고, `MeshShaderNative.supportsGBufferTargets` 로 지원 여부를 확인한다.
 
 ### 변경
 - **한 저장소로 Unity 6 과 7 을 함께 지원**: 빌드 결과를 세대별로 나눈다. Unity 7 프로젝트에서 빌드하면 `UnityMeshShaderU7.dll`, `MeshShaderNativeNameU7.cs`,
@@ -34,10 +38,12 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 ### 검증
 - DXC 로 URP Lit PS 와 스냅샷 컴퓨트를 Graphics 저장소의 6000.6 / 6000.7 / master 헤더로 컴파일: 에러 0. 6000.6 의 알파 테스트 PS 는 수정 전과 같은 DXIL.
 - 리플렉션 멤버는 7000.0.0b2 에 내장된 URP 소스와 하나씩 대조.
+- G 버퍼 패스: 이 변경 전후로 URP 헤더가 필요 없는 셰이더 50 개의 컴파일 결과가 바이트 단위로 같음. DLL 빌드와 `Source~/Tests/gbufferTargetsTest.cs` 실행은 아직 하지 않음.
 
 ### 알려진 문제
 - 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.
 - Unity 7 의 새 옵션 중 PCSS 그림자, 노출 (`_EXPOSURE`), 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+- 함께 들어 있는 DLL 에는 G 버퍼 패스가 없다 (`supportsGBufferTargets` = false). `build.bat` 으로 다시 빌드해야 한다.
 - Unity 7 의 Slope-Scale 깊이 바이어스 (새 프로젝트의 기본값) 는 meshlet 그림자 캐스터에 반영되지 않고 예전 고정값 2.5 를 쓴다.
 
 ## [1.1.0] - 2026-12-03

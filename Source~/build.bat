@@ -108,6 +108,8 @@ rem   + rendering layers (2026-12-02, decal layers): second target = URP renderi
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayersAlphaTest -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_alphatest_noids.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormals -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_lean.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayers -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_lean.cso" "%MESHLET%" || goto :fail
+rem G-buffer targets + stencil diagnostic (2026-12-23): 7 render targets with known values (Tests\gbufferTargetsTest.cs)
+%DXC% -nologo -T ps_6_5 -E PSMeshletGBufferTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_gbuffer_test.cso" "%MESHLET%" || goto :fail
 rem color pass throughput diagnostics (2026-12-02, HMS_SetPerfDiag): Shaders\MeshletPerfDiag.hlsl + AS without mesh groups
 set PERFDIAG=%ROOT%Shaders\MeshletPerfDiag.hlsl
 %DXC% -nologo -T as_6_5 -E ASMeshlet -D HMS_DIAG_AS_NO_MESH=1 -O3 -Qstrip_debug -Fo "%BUILD%\as_meshlet_diag_nomesh.cso" "%MESHLET%" || goto :fail
@@ -182,7 +184,7 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersGenerated.h" ^
   g_MSDiagEmpty="ms_diag_empty.cso" g_MSDiagTriStats="ms_diag_tristats.cso" ^
   g_PSDiagConst="ps_diag_const.cso" g_PSDiagCheap="ps_diag_cheap.cso" ^
   g_MSDiagLegacy="ms_diag_legacy.cso" g_PSDiagCheapLegacy="ps_diag_cheap_legacy.cso" ^
-  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" || goto :fail
+  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" g_PSMeshletGBufferTest="ps_meshlet_gbuffer_test.cso" || goto :fail
 popd
 
 call %VCVARS% >nul 2>nul

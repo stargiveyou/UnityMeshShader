@@ -630,7 +630,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public float detailNormalMapScale;
         public uint fogMode;                  // 0 없음, 1 Linear, 2 Exp, 3 Exp2
         public uint urpFlags;                 // bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 = 이 카메라에 추가 라이트가 있다,
-                                              // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음)
+                                              // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출
 
         /// <summary>urpFlags: 이 카메라에 추가 라이트가 있다 (MeshletRender.hlsl MeshletHasAdditionalLights).</summary>
         public const uint k_UrpFlagAdditionalLights = 8;
@@ -638,6 +638,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_UrpFlagRtShadow = 16;
         /// <summary>urpFlags: bit 5-6 = 이 카메라 URP DBuffer 의 텍스처 수 (0 = 데칼 없음, 1..3 = _DBUFFER_MRT1..3 — MeshletUrpLit.hlsl MeshletDecalMrt, 2026-12-02).</summary>
         public const int k_UrpFlagDBufferShift = 5;
+        /// <summary>urpFlags: 노출을 곱한다 — Use Exposure 가 켜져 있고 이 카메라의 노출 텍스처를 묶었다 (MeshletUrpLit.hlsl URP_FLAG_EXPOSURE, 2026-12-23).</summary>
+        public const uint k_UrpFlagExposure = 128;
         // ---- Meshlet LOD (2026-11-26 M8-2). lodScale == 0 이고 강제 레벨이 없으면 LOD 선택 없음 ----
         public Vector3 lodCameraPos;          // LOD 기준 카메라 위치 (월드)
         public float lodScale;                // 화면 높이 × P[1][1] / 2 / τ(픽셀)
@@ -730,6 +732,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>
         /// 색 패스의 블렌드 / 깊이 쓰기 (2026-12-02 투명 머티리얼, 예전 hizPad 자리). 0 = 불투명 (One Zero, 깊이 씀).
         /// k_BlendState* 비트 + Unity BlendMode / BlendOp 값 (MeshletMaterialInfo.blendState — UnityMeshShader.cpp 가 PSO 블렌드로).
+        /// 그림자 패스에서는 하드웨어 경사 바이어스 × k_ShadowSlopeUnit (0 = 기본 2.5, 2026-12-23 — 이 값을 모르는 예전 DLL 은 무시한다).
         /// </summary>
         public uint blendState;
         // ---- 텍스처 슬롯 8..11 (2026-12-02, t19..t22 — 앞쪽 필드 오프셋을 바꾸지 않으려고 끝에 붙임) ----
@@ -778,6 +781,9 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_BlendStateEnable = 1;
         /// <summary>blendState bit1: 깊이 쓰기 끔 (URP 투명 = ZWrite Off).</summary>
         public const uint k_BlendStateNoDepthWrite = 2;
+
+        /// <summary>그림자 패스 blendState 의 단위 (UnityMeshShader.cpp kShadowSlopeUnit).</summary>
+        public const float k_ShadowSlopeUnit = 64f;
 
         public void SetTexture(MeshletTextureSlot slot, IntPtr resource)
         {

@@ -57,6 +57,17 @@
 // C# 이 색 패스를 기록할 때 URP resourceData.dBuffer 에서 정하고, 텍스처는 space1 SRV _DBufferTexture0..2 (URP DBuffer.hlsl 선언).
 #define URP_FLAG_DBUFFER_SHIFT 5u
 uint MeshletDecalMrt() { return (D.urpFlags >> URP_FLAG_DBUFFER_SHIFT) & 3u; }
+// 노출 (URP 17.7+, 2026-12-23): D.urpFlags bit7 = Use Exposure 가 켜져 있고 이 카메라의 _ExposureMultiplierTexture 가 묶였다.
+// 꺼져 있으면 URP 의 _EXPOSURE 없는 변형과 같은 값 (1) 을 쓰고 텍스처를 읽지 않는다.
+#define URP_FLAG_EXPOSURE 128u
+#if defined(UNITY_EXPOSURE_FUNCTIONS_INCLUDED)
+bool MeshletExposureOn() { return (D.urpFlags & URP_FLAG_EXPOSURE) != 0u; }
+float MeshletPreExposure() { return MeshletExposureOn() ? GetPreExposureMultiplier() : 1.0; }
+#define MESHLET_PRE_EXPOSURE() MeshletPreExposure()
+// 반사 프로브의 캡처 노출 (GlobalIllumination.hlsl 이 부른다): 꺼져 있으면 저장된 값이 남아 있어도 쓰지 않는다
+float MeshletProbeExposure(float probeExposureMultiplier) { return MeshletExposureOn() ? SelectProbeExposureMultiplier(probeExposureMultiplier) : 1.0; }
+#define SelectProbeExposureMultiplier MeshletProbeExposure
+#endif
 static float2 s_MeshletPixel;   // 이 픽셀의 SV_Position.xy (PS 진입점이 채운다)
 
 #if !defined(URP_LIGHT_ACCUM3)   // URP 17.6 이하. 17.7+ 는 아래 MeshletGetMainLight / MeshletGetAdditionalLight
@@ -325,7 +336,7 @@ float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFr
     InputData inputData = MeshletLitInputData(px, surfaceData.normalTS, tangentFrame, flipBackface, MeshletShadowCoord(v.worldPos, v.normal));
     // DBuffer 데칼 (2026-12-02): URP LitPassFragment / Shader Graph PBRForwardPass 처럼 표준 Lit · 커스텀 셰이더 모두 (bakedGI 앞)
     // 머티리얼 옵션 (하이라이트 / 반사 끄기, 클리어코트, 투명 — 2026-12-02) 은 mf 로 런타임 분기 (MeshletLitFragmentPBR)
-    half4 litColor = MeshletLitLighting(inputData, surfaceData, mf, MeshletDecalMrt());
+    MESHLET_LIGHT4 litColor = MeshletLitLighting(inputData, surfaceData, mf, MeshletDecalMrt());
     float3 c = MeshletDebugOverlay(litColor.rgb, v.meshlet, bary);
     // URP OutputAlpha: 투명 = 알파, 불투명 = 알파 투 커버리지가 가능하면 선명화한 알파 (커버리지 마스크가 된다), 아니면 1
     return float4(c, MeshletLitOutputAlpha(mf, litColor.a, materialClip));

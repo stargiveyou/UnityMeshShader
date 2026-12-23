@@ -19,6 +19,8 @@
 //     saved = 저장된 LOD 에셋 (구는 기본 설정 메모리 빌드), off = 같은 에셋 LOD 끔 (화질 기준), 그 밖 = 메모리 빌드 토큰
 //     v<N> upperLevelMaxVertices, t<N> upperLevelMaxTriangles (0 = 레벨 0 과 같음), g<N> groupSize. 화면 8×8 PSNR 은 off 대비
 //   contents 2 = 숲 14,400 (CherryTree LOD 에셋, 10 m 간격) — BRG 는 lod=0 일 때만 의미 있음
+//   variants 14, 15 (2026-12-24 삼각형 컬링 시제품, 색 패스, 그림 그대로): 14 SV_CullPrimitive / 15 남는 삼각형과 정점만 출력 — 0 과 비교.
+//     첫 반복 화면을 0 과 픽셀 비교하고, 15 는 통계 단계에서 줄인 출력 수도 적는다. 0 이 variants 에서 14, 15 보다 앞에 있어야 한다
 // 출력 %TEMP%/hms-msdiag/diag_<tag>.txt (+ .json), 첫 반복 평소 / BRG 화면 img_<tag>_c<내용>_v<시점>_<res>_<변형>.png
 using UnityEngine;
 using UnityEditor;
@@ -108,7 +110,8 @@ var rts = new RenderTexture[resList.Length];
 Vector3 O = new Vector3(10000f, 0f, 10000f);
 string[] variantNames = { "0 평소", "1 PS 싸게", "2 출력 위치만", "3 위치만 읽기", "4 빈 MS", "5 AS 만", "6 삼각형 분류",
                           "7 예전 출력 (PS 싸게)", "8 새 출력 128 (PS 싸게)", "9 번호 없음 128 (PS 싸게)", "10 번호 강제", // 7..10: 2026-12-03 정점 출력 줄이기
-                          "11 LEAN 끔", "12 그림자·모션 128", "13 그림자·모션 1단계" }; // 11..13: 2026-12-03 2 단계
+                          "11 LEAN 끔", "12 그림자·모션 128", "13 그림자·모션 1단계",
+                          "14 삼각형 컬링", "15 삼각형 압축" }; // 11..13: 2026-12-03 2 단계
 const int kBrg = 100;
 
 var urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
@@ -125,6 +128,13 @@ string origUpscaler = urp.upscalerName;
 string upscaler = opt.TryGetValue("upscaler", out var upo) ? upo : origUpscaler;
 var motionRequest = new HmsDiagMotionRequest();
 Action<ScriptableRenderContext, Camera> motionHook = null;
+// URP 17.7 부터 upscalerName 은 읽기 전용 — 설정자가 없으면 upscaler 옵션을 쓸 수 없다
+var upscalerSetter = urp.GetType().GetProperty("upscalerName").GetSetMethod();
+void SetUpscaler(string name)
+{
+    if (upscalerSetter == null) throw new Exception("upscaler option needs a writable UniversalRenderPipelineAsset.upscalerName");
+    upscalerSetter.Invoke(urp, new object[] { name });
+}
 var statsField = typeof(MeshletRenderer).GetField("m_StatsValues", bf);
 void RestoreConfig()
 {
@@ -133,7 +143,7 @@ void RestoreConfig()
     foreach (var (f, a) in origFeatures) if (f.isActive != a) f.SetActive(a);
     MeshletHiZ.enabled = origHiZ;
     if (urp.shadowDistance != origShadowDistance) urp.shadowDistance = origShadowDistance;
-    if (urp.upscalerName != origUpscaler) urp.upscalerName = origUpscaler;
+    if (urp.upscalerName != origUpscaler) SetUpscaler(origUpscaler);
     if (motionHook != null) RenderPipelineManager.beginCameraRendering -= motionHook;
 }
 
@@ -148,7 +158,7 @@ try
     foreach (var (f, a) in origFeatures) if (a) f.SetActive(false);
     MeshletHiZ.enabled = false;
     if (shadowDistance != origShadowDistance) urp.shadowDistance = shadowDistance;
-    if (upscaler != origUpscaler) urp.upscalerName = upscaler;
+    if (upscaler != origUpscaler) SetUpscaler(upscaler);
     log.AppendLine($"dll={MeshShaderNative.dllName} urpLit={MeshletUrpLighting.available} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} " +
                    $"priming {origPriming}→off, features off, HiZ off, reps={reps} warmup={warmup} frames={measureFrames} variants=[{string.Join(",", variants)}] brg={withBrg} lod={useLod} " +
                    $"pass={passKind} upscaler '{urp.upscalerName}' (project '{origUpscaler}')");
@@ -330,10 +340,16 @@ for (int c = 0; c < contents.Count; c++)
             for (int r = 0; r < reps; r++)
                 foreach (var (m, a) in (r % 2 == 0 ? order : Enumerable.Reverse(order).ToList())) steps.Add((c, v, ri, r, m, a));
             if (withStats)
-                for (int a = 0; a < upperSpecs.Length; a++) steps.Add((c, v, ri, -1, 6, a));
+                for (int a = 0; a < upperSpecs.Length; a++) {
+                    steps.Add((c, v, ri, -1, 6, a));
+                    if (variants.Contains(15)) steps.Add((c, v, ri, -1, 15, a));
+                }
         }
 var results = new List<(int c, int v, int res, int r, int m, int a, double pass, double passMed, double camGpu, int n, double passP10)>();
 var triStats = new Dictionary<(int c, int v, int res, int a), uint[]>();
+var compactStats = new Dictionary<(int c, int v, int res, int a), uint[]>(); // 변형 15 의 통계 (줄인 출력 수)
+var baseImages = new Dictionary<(int c, int v, int res, int a), Color32[]>(); // 변형 0 화면 (14, 15 와 비교)
+var imageDiffs = new List<string>();
 var images = new Dictionary<(int c, int v, int res, int a), Color32[]>();
 var passRecs = new Dictionary<string, UnityEngine.Profiling.Recorder>();
 UnityEngine.Profiling.Recorder camRec = null;
@@ -445,6 +461,9 @@ void Report()
                         first = false;
                     }
                 }
+                for (int a = 0; a < upperSpecs.Length; a++)
+                    if (compactStats.TryGetValue((c, v, ri, a), out var cs) && triStats.TryGetValue((c, v, ri, a), out var ts))
+                        log.AppendLine($"   변형 15 출력: 삼각형 {cs[4]:N0} ({Pct(cs[4], ts[4])}), 정점 {cs[5]:N0} ({Pct(cs[5], ts[5])})");
                 // 에셋 변형 비교 (변형 0, robust 면 p10): saved 대비 비율 + off 대비 화면 PSNR
                 if (upperSpecs.Length > 1 && variants.Contains(0))
                 {
@@ -461,6 +480,8 @@ void Report()
                     log.AppendLine(line.ToString());
                 }
             }
+    if (imageDiffs.Count > 0)
+        log.AppendLine("\n== 화면 비교 (변형 0 대비, 첫 반복)\n" + string.Join("\n", imageDiffs));
     json.Append("\n  ]\n}\n");
     File.WriteAllText(outDir + $"diag_{tag}.json", json.ToString());
 }
@@ -480,7 +501,7 @@ tick = () =>
         {
             if (frames < 8) return;
             var vals = (uint[])statsField.GetValue(contents[c].ms[a]);
-            triStats[(c, v, ri, a)] = (uint[])vals.Clone();
+            (m == 15 ? compactStats : triStats)[(c, v, ri, a)] = (uint[])vals.Clone();
             contents[c].ms[a].collectStats = false;
         }
         else
@@ -492,15 +513,28 @@ tick = () =>
             var sorted = passList.OrderBy(x => x).ToList();
             results.Add((c, v, ri, r, m, a, Mean(passList), sorted.Count > 0 ? sorted[sorted.Count / 2] : double.NaN, Mean(camList), passList.Count,
                          sorted.Count > 0 ? sorted[sorted.Count / 10] : double.NaN));
-            if (r == 0 && (m == 0 || m == kBrg))
+            if (r == 0 && (m == 0 || m == 14 || m == 15 || m == kBrg))
             {
                 var prev = RenderTexture.active; RenderTexture.active = rts[ri];
                 var tex = new Texture2D(resList[ri].w, resList[ri].h, TextureFormat.RGB24, false);
                 tex.ReadPixels(new Rect(0, 0, resList[ri].w, resList[ri].h), 0, 0); tex.Apply();
                 RenderTexture.active = prev;
-                string which = m == kBrg ? "brg" : upperSpecs.Length > 1 ? "ms_" + upperSpecs[a] : "ms";
+                string which = m == kBrg ? "brg" : (upperSpecs.Length > 1 ? "ms_" + upperSpecs[a] : "ms") + (m == 0 ? "" : "_m" + m);
+                if (m == 0) baseImages[(c, v, ri, a)] = tex.GetPixels32();
+                else if (m != kBrg && baseImages.TryGetValue((c, v, ri, a), out var baseImg))
+                {
+                    var px = tex.GetPixels32();
+                    int differing = 0, maxDiff = 0;
+                    for (int i = 0; i < px.Length; i++)
+                    {
+                        int d = Math.Max(Math.Abs(px[i].r - baseImg[i].r), Math.Max(Math.Abs(px[i].g - baseImg[i].g), Math.Abs(px[i].b - baseImg[i].b)));
+                        if (d > 0) differing++;
+                        maxDiff = Math.Max(maxDiff, d);
+                    }
+                    imageDiffs.Add($"   {contents[c].name} {viewNames[v]} {resList[ri].w}x{resList[ri].h} a{a} {variantNames[m]}: 다른 픽셀 {differing:N0} / {px.Length:N0}, 최대 차이 {maxDiff}/255");
+                }
                 File.WriteAllBytes(outDir + $"img_{tag}_c{contentSel[c]}_v{v}_{resList[ri].w}x{resList[ri].h}_{which}.png", tex.EncodeToPNG());
-                if (m != kBrg && upperSpecs.Length > 1) images[(c, v, ri, a)] = tex.GetPixels32();
+                if (m == 0 && upperSpecs.Length > 1) images[(c, v, ri, a)] = tex.GetPixels32();
                 Object.DestroyImmediate(tex);
             }
             File.WriteAllText(outDir + "progress.txt", $"{step + 1}/{steps.Count} {contents[c].name} {viewNames[v]} {resList[ri].w}x{resList[ri].h} r{r} m{m} a{a} pass {F(results[results.Count - 1].pass)} ({passList.Count} f) {(DateTime.Now - t0).TotalSeconds:0} s");

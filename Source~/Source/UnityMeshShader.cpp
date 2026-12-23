@@ -229,7 +229,11 @@ constexpr int kPerfDiagForceIds = 10;        // 평소 셰이더 그대로, kDra
 constexpr int kPerfDiagNoLean = 11;          // HMS_LEAN 끔 (모든 패스): 색 / 깊이-노멀 = 1 단계 그대로 (삼각형 속성 있음), 그림자 / 모션 = 전체 출력 (64 선언은 그대로)
 constexpr int kPerfDiagShadowMotion128 = 12; // 그림자 / 모션 MS 를 128 선언으로 (HMS_LEAN 은 그대로)
 constexpr int kPerfDiagShadowMotionOld = 13; // 그림자 / 모션 MS 를 1 단계 그대로 (128 선언 + 전체 출력). 색 / 깊이-노멀은 평소
-constexpr int kPerfDiagCount = 14;
+// 삼각형 단위 컬링 시제품 (2026-12-24, Shaders/MeshletTriCull.hlsl) — PS / 출력 구성은 평소 PSO 그대로, 색 패스 MS 만 바꾼다 (그림 그대로, 0 과 비교)
+constexpr int kPerfDiagTriCull = 14;         // 버릴 삼각형에 SV_CullPrimitive
+constexpr int kPerfDiagTriCompact = 15;      // 남는 삼각형과 그 정점만 모아 출력
+constexpr int kPerfDiagCount = 16;
+constexpr bool IsTriCullDiag(int perfDiag) { return perfDiag == kPerfDiagTriCull || perfDiag == kPerfDiagTriCompact; }
 constexpr UINT kConstSelectedMeshlet = 31;   // Constants.selectedMeshlet — kPerfDiagTriStats 는 뷰포트 크기 / 래스터 컬 모드를 여기에
 // MeshletDrawParams.passKind
 constexpr uint32_t kPassColor = 0;           // 색 + 깊이 (AS → MSMeshlet → PSMeshlet)
@@ -817,7 +821,7 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         perfDiag = kPerfDiagNone;
     if (kind == PipelineKind::Cubes)
         smallMeshlets = false;
-    if (perfDiag != kPerfDiagNone || !(IsDepthNormalsKind(kind) || kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitAlphaTest ||
+    if ((perfDiag != kPerfDiagNone && !IsTriCullDiag(perfDiag)) || !(IsDepthNormalsKind(kind) || kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitAlphaTest ||
                                        kind == PipelineKind::MeshletUrpLitSpec || kind == PipelineKind::MeshletUrpLitSpecAlphaTest))
         noIds = false;
     // HMS_LEAN: 불투명 종류만 (알파 테스트 PS 는 크로스페이드 = 삼각형 속성, 알파 클립 = uv 를 읽는다). 색 / 깊이-노멀은 번호 없는 PSO 일 때만
@@ -985,6 +989,25 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             {
                 s.ms.value = pair.ms64;
                 smallMeshlets = true;
+                break;
+            }
+    }
+    // 삼각형 컬링 시제품: 위에서 고른 MS 를 같은 출력 구성의 컬링 MS 로 (PS 는 그대로)
+    if (IsTriCullDiag(perfDiag))
+    {
+        struct MsSet { const void* ms; D3D12_SHADER_BYTECODE cull, compact; };
+        const MsSet sets[] = {
+            {g_MSMeshlet, {g_MSTriCull, sizeof(g_MSTriCull)}, {g_MSTriCompact, sizeof(g_MSTriCompact)}},
+            {g_MSMeshlet64, {g_MSTriCull64, sizeof(g_MSTriCull64)}, {g_MSTriCompact64, sizeof(g_MSTriCompact64)}},
+            {g_MSMeshletNoIds, {g_MSTriCullNoIds, sizeof(g_MSTriCullNoIds)}, {g_MSTriCompactNoIds, sizeof(g_MSTriCompactNoIds)}},
+            {g_MSMeshlet64NoIds, {g_MSTriCull64NoIds, sizeof(g_MSTriCull64NoIds)}, {g_MSTriCompact64NoIds, sizeof(g_MSTriCompact64NoIds)}},
+            {g_MSMeshletLean, {g_MSTriCullLean, sizeof(g_MSTriCullLean)}, {g_MSTriCompactLean, sizeof(g_MSTriCompactLean)}},
+            {g_MSMeshlet64Lean, {g_MSTriCull64Lean, sizeof(g_MSTriCull64Lean)}, {g_MSTriCompact64Lean, sizeof(g_MSTriCompact64Lean)}},
+        };
+        for (const MsSet& set : sets)
+            if (s.ms.value.pShaderBytecode == set.ms)
+            {
+                s.ms.value = perfDiag == kPerfDiagTriCull ? set.cull : set.compact;
                 break;
             }
     }
@@ -2651,7 +2674,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     const bool alphaToCoverage = urpLit && p->alphaTest && (p->drawFlags & kDrawFlagAlphaToCoverage) != 0 && t.samples > 1;
     const int diag = std::clamp(g.perfDiag.load(std::memory_order_relaxed), 0, kPerfDiagCount - 1);
     // 출력 구성 비교 (11..13) 는 셰이더를 바꾸지 않고 아래 noIds / lean / 64 선언만 바꾼다 (모든 패스)
-    const int perfDiag = colorPass && diag < kPerfDiagNoLean ? diag : kPerfDiagNone;
+    const int perfDiag = colorPass && (diag < kPerfDiagNoLean || IsTriCullDiag(diag)) ? diag : kPerfDiagNone;
     // 번호 없는 PSO (2026-12-03): C# 이 PS 가 번호를 안 쓴다고 했고, 인스턴스 틴트가 없다 (인스턴싱 끔 또는 틴트를 쓴 적 없는 플러그인 버퍼)
     const bool noIds = (p->drawFlags & kDrawFlagNoIds) != 0 && (mode == kInstancingOff || !instancesEverTinted) && diag != kPerfDiagForceIds;
     // 불투명 PSO 의 남는 출력 빼기 (HMS_LEAN, 2 단계) — 해당 종류는 GetPipeline 이 가린다. 그림자 / 모션 64 선언도 2 단계
@@ -2663,9 +2686,9 @@ void DrawMeshlets(const MeshletDrawParams* p)
                                            colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean);
     if (!pso)
         return;
-    if (perfDiag == kPerfDiagTriStats) // 삼각형 분류: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)
+    if (perfDiag == kPerfDiagTriStats || IsTriCullDiag(perfDiag)) // 삼각형 분류 / 컬링: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)
         consts[kConstSelectedMeshlet] = uint32_t(std::min<UINT64>(t.width, 0x3FFF)) | (uint32_t(std::min<UINT>(t.height, 0x3FFF)) << 14) |
-                                        (std::min<uint32_t>(p->rasterCull, 2u) << 28);
+                                        (std::min<uint32_t>(p->rasterCull, 2u) << 28) | (t.samples > 1 ? 1u << 30 : 0u);
     UINT slot;
     if (!AllocateSlot(slot))
         return;

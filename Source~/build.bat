@@ -121,6 +121,20 @@ rem   vertex output reduction comparison (2026-12-03): 1.0.1 output layout, new 
 %DXC% -nologo -T ms_6_5 -E MSDiagLegacy -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_legacy.cso" "%PERFDIAG%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSDiagCheapLegacy -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap_legacy.cso" "%PERFDIAG%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSDiagCheapNoIds -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap_noids.cso" "%PERFDIAG%" || goto :fail
+rem per-triangle culling prototype (2026-12-24, HMS_SetPerfDiag 14 / 15): same output layouts as the color MS above
+set TRICULL=%ROOT%Shaders\MeshletTriCull.hlsl
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_cull.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=1 -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_cull_noids.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=1 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_cull_lean.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=1 -D MAX_VERTS=64 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_cull64.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=1 -D MAX_VERTS=64 -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_cull64_noids.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=1 -D MAX_VERTS=64 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_cull64_lean.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=2 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_compact.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=2 -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_compact_noids.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=2 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_compact_lean.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=2 -D MAX_VERTS=64 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_compact64.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=2 -D MAX_VERTS=64 -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_compact64_noids.cso" "%TRICULL%" || goto :fail
+%DXC% -nologo -T ms_6_5 -E MSTriCull -D HMS_TRI_CULL=2 -D MAX_VERTS=64 -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_tri_compact64_lean.cso" "%TRICULL%" || goto :fail
 rem HiZ occlusion culling (2026-11-27): depth -> R32F mip pyramid (single-sample / MSAA depth, then 2x2 reduce)
 set HIZ=%ROOT%Shaders\MeshletHiZ.hlsl
 %DXC% -nologo -T cs_6_5 -E CSHiZDepth -O3 -Qstrip_debug -Fo "%BUILD%\cs_hiz_depth.cso" "%HIZ%" || goto :fail
@@ -182,7 +196,11 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersGenerated.h" ^
   g_MSDiagEmpty="ms_diag_empty.cso" g_MSDiagTriStats="ms_diag_tristats.cso" ^
   g_PSDiagConst="ps_diag_const.cso" g_PSDiagCheap="ps_diag_cheap.cso" ^
   g_MSDiagLegacy="ms_diag_legacy.cso" g_PSDiagCheapLegacy="ps_diag_cheap_legacy.cso" ^
-  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" || goto :fail
+  g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" ^
+  g_MSTriCull="ms_tri_cull.cso" g_MSTriCullNoIds="ms_tri_cull_noids.cso" g_MSTriCullLean="ms_tri_cull_lean.cso" ^
+  g_MSTriCull64="ms_tri_cull64.cso" g_MSTriCull64NoIds="ms_tri_cull64_noids.cso" g_MSTriCull64Lean="ms_tri_cull64_lean.cso" ^
+  g_MSTriCompact="ms_tri_compact.cso" g_MSTriCompactNoIds="ms_tri_compact_noids.cso" g_MSTriCompactLean="ms_tri_compact_lean.cso" ^
+  g_MSTriCompact64="ms_tri_compact64.cso" g_MSTriCompact64NoIds="ms_tri_compact64_noids.cso" g_MSTriCompact64Lean="ms_tri_compact64_lean.cso" || goto :fail
 popd
 
 call %VCVARS% >nul 2>nul

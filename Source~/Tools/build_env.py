@@ -75,13 +75,15 @@ def find_vcvars():
         return override
     vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio", "Installer", "vswhere.exe")
     if os.path.isfile(vswhere):
-        out = subprocess.run([vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                              "-property", "installationPath", "-utf8"], capture_output=True, encoding="utf-8").stdout
-        for install in out.splitlines():
-            install = install.strip()
-            path = os.path.join(install, "VC", "Auxiliary", "Build", vcvars_name(install))
-            if os.path.isfile(path):
-                return path
+        # 컴파일러가 있는데 VC.Tools 구성 요소는 등록되지 않은 설치가 있어 (2026-12-23), 못 찾으면 그 조건 없이 다시 찾는다
+        for requires in (["-latest", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"], ["-sort"]):
+            out = subprocess.run([vswhere, "-products", "*", *requires, "-property", "installationPath", "-utf8"],
+                                 capture_output=True, encoding="utf-8").stdout
+            for install in out.splitlines():
+                install = install.strip()
+                path = os.path.join(install, "VC", "Auxiliary", "Build", vcvars_name(install))
+                if os.path.isfile(path):
+                    return path
     fail("vcvars batch file not found (install Visual Studio with the C++ x64 tools or set HMS_VCVARS)")
 
 

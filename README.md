@@ -89,7 +89,7 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 DLL 안에 셰이더가 컴파일돼 있으므로, 커스텀 셰이더를 추가하거나 URP 라이트 수가 다른 프로젝트에서는 DLL 을 다시 빌드합니다.
 
 - 필요: Visual Studio (C++ x64 도구), Windows SDK (`dxc.exe`), 프로젝트와 같은 버전의 Unity 에디터 (PluginAPI), Python 3. 경로는 `Source~/Tools/build_env.py` 가 찾고, `HMS_UNITY_DATA` / `HMS_DXC` / `HMS_VCVARS` 환경 변수로 바꿀 수 있습니다.
-  도구 경로는 `Source~/build.bat` 맨 위에 고정돼 있으니 다르면 고칩니다. 프로젝트 / 모듈 경로는 bat 파일 위치에서 찾습니다.
+  프로젝트 / 모듈 경로는 bat 파일 위치에서 찾습니다.
 - `Source~/build.bat [DLL 이름]`: 셰이더 (DXC) → DLL (MSVC) → `Plugins/x86_64/` 와 `Runtime/` 의 생성 C# 에 씁니다.
   에디터가 DLL 을 잠그므로 에디터를 켠 채로는 새 이름으로 빌드하고 (`build.bat UnityMeshShader_2`), 에디터를 다시 시작한 뒤 기본 이름으로 다시 빌드합니다.
 - `Source~/build_release.bat`: URP 기본 설정으로 `Source~/Build/release` 에만 빌드 (이 저장소의 DLL 이 이것).

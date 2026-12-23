@@ -2,9 +2,10 @@
 //                  + GPU 인스턴싱 (Direct: DispatchMesh Y = 인스턴스 / Indirect: CSCullInstances → ExecuteIndirect)
 //
 // 데이터 (C# MeshletAsset → GraphicsBuffer → t0..t4 root SRV, t5..t12 드로우 슬롯 SRV 테이블 — UnityMeshShader.cpp kLayoutMasks):
-//   t0 Vertices         : {float3 position, float3 normal, float4 tangent, float2 uv}   (object space, 48 bytes)
-//   t1 Meshlets         : {vertexOffset, vertexCount, triangleOffset, triangleCount} (16 bytes)
-//   t2 MeshletVertices  : uint, meshlet 로컬 정점 → 전역 정점 인덱스
+//   t0 Vertices         : 압축 정점 20 bytes (PackedVertex, 2026-12-23 — 비트 배치는 C# MeshletVertexPacking.cs). HMS_FULL_VERTEX 로 컴파일한 MS 는
+//                         예전 배치 {float3 position, float3 normal, float4 tangent, float2 uv} 48 bytes (object space). 읽기는 LoadVertex 로만
+//   t1 Meshlets         : {vertexOffset, triangleOffset, 개수 | 플래그, vertexBase} (16 bytes, C# MeshletDescGpu). 읽기는 LoadMeshlet 으로만
+//   t2 MeshletVertices  : meshlet 로컬 정점 → 전역 정점 인덱스. meshlet 마다 16 비트 (vertexBase 를 더한다) 또는 32 비트 (MeshletVertexIndex)
 //   t3 MeshletTriangles : uint, 로컬 인덱스 3개를 8bit 씩 패킹 (i0 | i1<<8 | i2<<16)
 //   t4 Bounds           : {center, radius, coneApex, coneCutoff, coneAxis, submesh} (object space, 48 bytes)
 //   u0 Stats            : uint[8] 컬링/출력 통계 (root UAV, FLAG_STATS 일 때만 접근)
@@ -124,8 +125,8 @@ struct Constants
 };
 ConstantBuffer<Constants> C : register(b0);
 
-// 672 bytes. C# MeshletDrawData 와 같은 순서 (16 byte 경계에 맞춰 배치). 240 까지는 색 패스, 뒤는 모션 벡터 / URP Lit / LOD /
-// HiZ / 커스텀 셰이더 / 인스턴스 거리 컬링 / 머티리얼 확장 (UnityMeshShader.cpp kDrawDataSize).
+// 704 bytes. C# MeshletDrawData 와 같은 순서 (16 byte 경계에 맞춰 배치). 240 까지는 색 패스, 뒤는 모션 벡터 / URP Lit / LOD /
+// HiZ / 커스텀 셰이더 / 인스턴스 거리 컬링 / 머티리얼 확장 / 정점 압축 상수 (UnityMeshShader.cpp kDrawDataSize).
 struct DrawData
 {
     float4 cullPlanes[4];       // 월드 공간 측면 평면 (xyz·p + w >= 0 이면 안쪽)
@@ -181,15 +182,29 @@ struct DrawData
     float  parallax;              // URP Lit _Parallax (MAT_PARALLAX)
     uint   renderingLayers;       // SSAO / 데칼 프리패스 (2026-12-02): URP 렌더링 레이어 텍스처에 쓸 값 (= 렌더러 레이어 & _RenderingLayerMaxInt, PSMeshletDepthNormalsLayers)
     float  mipBias;               // 이 카메라의 URP _GlobalMipBias.x (2026-12-02, C# MeshletUrpLighting.GlobalMipBias): SampleMaterialTexture 가 URP SAMPLE_TEXTURE2D 처럼 더한다
+    // ---- 정점 압축 상수 (2026-12-23, 에셋마다): 값 = origin + 정수 × step (step 은 2 의 거듭제곱) ----
+    float3 positionOrigin;
+    float  positionStep;
+    float2 uvOrigin;
+    float  uvStep;
+    float  vertexDecodePad;
 };
 ConstantBuffer<DrawData> D : register(b1);
 
 struct Vertex        { float3 position; float3 normal; float4 tangent; float2 uv; };
-struct Meshlet       { uint vertexOffset; uint vertexCount; uint triangleOffset; uint triangleCount; };
+// 압축 정점 / 헤더는 uint4 로 묶어 둔다 — 칸마다 따로면 DXC 가 읽기를 하나씩 낸다 (정점 5 번 → 2 번, 헤더 4 번 → 1 번)
+struct PackedVertex  { uint4 w; uint w4; };                                     // C# MeshletPackedVertex {w0, w1, w2, w3, w4}
+struct MeshletHeader { uint4 data; };                                           // C# MeshletDescGpu {vertexOffset, triangleOffset, counts, vertexBase}
+// LoadMeshlet 이 푼 헤더 (버퍼 배치 아님). vertexOffset 은 16 비트 단위 — 정점 번호는 MeshletVertexIndex 로 읽는다
+struct Meshlet       { uint vertexOffset; uint vertexCount; uint triangleOffset; uint triangleCount; uint vertexBase; bool index16; };
 struct MeshletBounds { float3 center; float radius; float3 coneApex; float coneCutoff; float3 coneAxis; uint submesh; };
 
+#if defined(HMS_FULL_VERTEX)
 StructuredBuffer<Vertex>        Vertices         : register(t0);
-StructuredBuffer<Meshlet>       Meshlets         : register(t1);
+#else
+StructuredBuffer<PackedVertex>  Vertices         : register(t0);
+#endif
+StructuredBuffer<MeshletHeader> Meshlets         : register(t1);
 StructuredBuffer<uint>          MeshletVertices  : register(t2);
 StructuredBuffer<uint>          MeshletTriangles : register(t3);
 StructuredBuffer<MeshletBounds> Bounds           : register(t4);
@@ -220,6 +235,62 @@ SamplerState SamplerClamp     : register(s1);
 // (MAT_VERTEX_COLOR). MS 출력에 넣지 않고 PS 가 삼각형의 세 정점을 직접 읽어 무게중심으로 보간한다 (MeshletVertexColor) —
 // 정점 색을 쓰지 않는 드로우의 MS 출력 크기 / 비용이 그대로다.
 StructuredBuffer<uint> VertexColors : register(t18);
+
+// ---------------------------------------------------------------------------
+// 정점 데이터 읽기 (2026-12-23 압축). 식은 C# MeshletVertexPacking.Unpack 과 같다.
+// ---------------------------------------------------------------------------
+#define MESHLET_INDEX16 0x10000u // MeshletHeader.data.z (counts): 정점 번호가 16 비트 (C# MeshletDescGpu.k_Index16)
+
+Meshlet LoadMeshlet(uint m)
+{
+    uint4 h = Meshlets[m].data;
+    Meshlet ml;
+    ml.vertexOffset = h.x;
+    ml.vertexCount = h.z & 0xFFu;
+    ml.triangleOffset = h.y;
+    ml.triangleCount = (h.z >> 8) & 0xFFu;
+    ml.vertexBase = h.w;
+    ml.index16 = (h.z & MESHLET_INDEX16) != 0;
+    return ml;
+}
+
+// meshlet 로컬 정점 i → 전역 정점 번호
+uint MeshletVertexIndex(Meshlet ml, uint i)
+{
+    uint at = ml.vertexOffset + i;
+    uint word = MeshletVertices[ml.index16 ? at >> 1 : (ml.vertexOffset >> 1) + i];
+    return ml.index16 ? ml.vertexBase + ((word >> ((at & 1u) * 16u)) & 0xFFFFu) : word;
+}
+
+// 팔면체 → 방향 (정규화하지 않음 — 쓰는 곳이 모두 변환 뒤 정규화한다). 격자 0..maxValue, maxValue + 1 = 0 벡터
+float3 DecodeOctahedral(uint2 q, uint maxValue)
+{
+    float2 e = float2(q) * (2.0 / float(maxValue)) - 1.0;
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    float t = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return q.x > maxValue ? float3(0.0, 0.0, 0.0) : n;
+}
+
+// meshlet 로컬 정점 i 를 읽어 푼다. 쓰지 않는 성분의 읽기 / 계산은 컴파일러가 지운다 (그림자 HMS_LEAN = 위치 + 노멀)
+Vertex LoadVertex(Meshlet ml, uint i)
+{
+#if defined(HMS_FULL_VERTEX)
+    return Vertices[MeshletVertexIndex(ml, i)];
+#else
+    PackedVertex p = Vertices[MeshletVertexIndex(ml, i)];
+    Vertex v;
+    uint3 q = uint3(p.w.x & 0x1FFFFFu, (p.w.x >> 21) | ((p.w.y & 0x3FFu) << 11), (p.w.y >> 10) & 0x1FFFFFu);
+    // step 이 2 의 거듭제곱, origin 이 step 의 배수 → 반올림이 없다 (모든 패스의 위치가 비트 단위로 같다)
+    precise float3 position = D.positionOrigin + float3(q) * D.positionStep;
+    v.position = position;
+    v.normal = DecodeOctahedral(uint2(p.w.z & 0x3FFFu, (p.w.z >> 14) & 0x3FFFu), 16382u);
+    v.tangent = float4(DecodeOctahedral(uint2(p.w.w & 0xFFFu, (p.w.w >> 12) & 0xFFFu), 4094u), (p.w.y & 0x80000000u) != 0 ? -1.0 : 1.0);
+    v.uv = D.uvOrigin + float2(uint2((p.w.z >> 28) | ((p.w.w >> 24) << 4) | ((p.w4 & 0x3FFu) << 12), p.w4 >> 10)) * D.uvStep;
+    return v;
+#endif
+}
 
 // 인스턴스: 렌더러 로컬 공간 안의 3x4 변환 (C# MeshletInstance, 112 bytes). maxScale = 3x3 열 길이의 최댓값.
 // prevRow* = 이전 프레임 변환 (움직이지 않으면 row* 와 같음) — 모션 벡터용
@@ -991,12 +1062,12 @@ void MSMeshlet(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                )
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     uint2 counts = MeshletOutputCounts(ml);
     SetMeshOutputCounts(counts.x, counts.y);
 
     if (gtid < counts.x)
-        verts[gtid] = MeshletVertexVaryings(LoadXform(p.instance), Vertices[MeshletVertices[ml.vertexOffset + gtid]]);
+        verts[gtid] = MeshletVertexVaryings(LoadXform(p.instance), LoadVertex(ml, gtid));
     if (gtid < counts.y)
     {
         tris[gtid] = MeshletTriangle(ml, gtid);
@@ -1319,11 +1390,11 @@ float4 MeshletVertexColor(MeshletPixel i)
 {
     if ((D.materialFlags & MAT_VERTEX_COLOR) == 0)
         return float4(1.0, 1.0, 1.0, 1.0);
-    Meshlet ml = Meshlets[i.meshlet];
+    Meshlet ml = LoadMeshlet(i.meshlet);
     uint packed = MeshletTriangles[ml.triangleOffset + i.triIndex];
-    float4 c0 = MeshletUnpackColor(VertexColors[MeshletVertices[ml.vertexOffset + (packed & 0xFF)]]);
-    float4 c1 = MeshletUnpackColor(VertexColors[MeshletVertices[ml.vertexOffset + ((packed >> 8) & 0xFF)]]);
-    float4 c2 = MeshletUnpackColor(VertexColors[MeshletVertices[ml.vertexOffset + ((packed >> 16) & 0xFF)]]);
+    float4 c0 = MeshletUnpackColor(VertexColors[MeshletVertexIndex(ml, packed & 0xFF)]);
+    float4 c1 = MeshletUnpackColor(VertexColors[MeshletVertexIndex(ml, (packed >> 8) & 0xFF)]);
+    float4 c2 = MeshletUnpackColor(VertexColors[MeshletVertexIndex(ml, (packed >> 16) & 0xFF)]);
     return c0 * i.bary.x + c1 * i.bary.y + c2 * i.bary.z;
 }
 
@@ -1455,10 +1526,10 @@ float4 ShadeMeshlet(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFac
         c = n * 0.5 + 0.5;
         break;
     case MODE_VERTEX_FILL:
-        c = Heat(Meshlets[v.meshlet].vertexCount / float(maxV)) * lighting;
+        c = Heat(LoadMeshlet(v.meshlet).vertexCount / float(maxV)) * lighting;
         break;
     case MODE_TRIANGLE_FILL:
-        c = Heat(Meshlets[v.meshlet].triangleCount / float(maxT)) * lighting;
+        c = Heat(LoadMeshlet(v.meshlet).triangleCount / float(maxT)) * lighting;
         break;
     case MODE_CONE:
     {
@@ -1671,7 +1742,7 @@ void MSMeshletMotion(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                      )
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     uint2 counts = MeshletOutputCounts(ml);
     SetMeshOutputCounts(counts.x, counts.y);
 
@@ -1679,7 +1750,7 @@ void MSMeshletMotion(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
     {
         Xform x = LoadXform(p.instance);
         Xform px = LoadPrevXform(p.instance);
-        Vertex v = Vertices[MeshletVertices[ml.vertexOffset + gtid]];
+        Vertex v = LoadVertex(ml, gtid);
         MotionVertexOut o;
         o.pos = RasterPosition(x, v.position);
         o.curCS = mul(D.nonJitteredViewProj, float4(ToWorld(x, v.position), 1.0));
@@ -1757,14 +1828,14 @@ void MSMeshletShadow(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                      )
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     uint2 counts = MeshletOutputCounts(ml);
     SetMeshOutputCounts(counts.x, counts.y);
 
     if (gtid < counts.x)
     {
         Xform x = LoadXform(p.instance);
-        Vertex v = Vertices[MeshletVertices[ml.vertexOffset + gtid]];
+        Vertex v = LoadVertex(ml, gtid);
         float3 positionWS = ToWorld(x, v.position);
         float3 n = ToWorldNormal(x, v.normal);
         float len = length(n);

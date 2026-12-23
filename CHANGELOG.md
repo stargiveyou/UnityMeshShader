@@ -10,6 +10,32 @@
 - 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
 -->
 
+## [1.2.0] - 작업 중
+
+정점 데이터 압축: GPU 에 올리는 에셋 버퍼 크기 약 절반. **GPU 시간은 아직 재지 않았고, 새 DLL 도 아직 빌드하지 않았다.**
+
+### 변경
+- **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
+  - 정점 48 → 20 bytes: 위치 21 비트 × 3 + 탄젠트 부호, 노멀 팔면체 14 비트 × 2, 탄젠트 팔면체 12 비트 × 2, UV 22 비트 × 2.
+  - meshlet 정점 번호 4 → 2 bytes (meshlet 안의 번호 차이가 65,535 를 넘으면 그 meshlet 만 4 bytes). meshlet 헤더 (16 bytes) 와 삼각형 (4 bytes) 크기는 그대로.
+  - 정밀도 한계: 위치 오차 ≤ 간격 / 2 (간격 ≤ 가장 긴 축 / 2^20), 노멀 약 0.015°, 탄젠트 약 0.06°.
+    간격이 2 의 거듭제곱이라 푼 위치가 정확히 표현된다 → 같은 위치의 정점은 어느 meshlet / LOD / 패스에서도 같은 값.
+  - UV 범위가 256 을 넘거나 유한하지 않은 값이 있는 에셋은 압축하지 않고 48 bytes 로 올린다 (`HMS_FULL_VERTEX` MS 변형, `MeshletDrawParams.k_DrawFlagPackedVertices` 없음).
+  - 계산한 에셋 GPU 버퍼 크기 (정점 색 제외): 예제 LOD 에셋 Cherry 5,149 → 2,591 KB, Cliff 692 → 399 KB, Gate 1,360 → 717 KB, Hull 1,793 → 901 KB (−42 ~ −50 %).
+  - 레이트레이싱 그림자를 켜면 압축 에셋은 위치만 담은 버퍼 (정점당 12 bytes) 를 따로 올린다 (가속 구조가 압축 정점을 읽지 못한다).
+- C# ↔ DLL 배치 변경: `MeshletDrawData` 672 → 704 bytes, `MeshletDrawParams` 1128 → 1160 bytes. C# 과 DLL 을 함께 바꿔야 한다.
+
+### 추가
+- `MeshletVertexPacking.enabled` (기본 켬): 실행 중에 끄면 예전 48 bytes 정점으로 다시 올린다 (비교 / 진단용).
+- `Source~/Tests/msBottleneckDiag.cs`: 변형 번호 + 200 = 압축 끔. `variants=0,200` 이면 같은 세션에서 GPU 시간, 버퍼 크기, 화면 차이를 비교한다.
+
+### 검증
+- URP 를 쓰지 않는 셰이더 65 개 (압축 끔 변형 포함) DXC 컴파일. 예제 에셋 8 개를 압축했다 풀어 오차가 위 한계 안인 것과 HLSL 식과 C# 식의 결과가 같은 것 확인 (Unity 밖에서).
+- 하지 않은 것: DLL 빌드, URP Lit PS 컴파일, Unity 실행, 화면 비교, GPU 시간 측정.
+
+### 알려진 문제
+- MS 의 디코드 연산이 늘어 (DXIL 명령 `ms_meshlet64_lean` 346 → 429, 버퍼 읽기 10 → 8) GPU 시간이 줄지 늘지는 재 봐야 안다.
+
 ## [1.1.0] - 2026-12-03
 
 메시 셰이더 처리량: 정점 출력 줄이기 (1 ~ 3단계, 그림 그대로) — 색 / 그림자 / 모션 벡터 패스 시간 단축. 밉 스트리밍 텍스처 캐시 수정.

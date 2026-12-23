@@ -7,7 +7,8 @@ using UnityEngine;
 namespace HuskyLibs.Rendering.MeshShader
 {
     /// <summary>
-    /// GPU 정점 (StructuredBuffer&lt;Vertex&gt;, 48 bytes). tangent.w = 바이탄젠트 부호 (Unity Mesh.tangents 와 같음).
+    /// 에셋 정점 (48 bytes). GPU 에는 기본으로 압축해서 올린다 (MeshletPackedVertex 20 bytes, MeshletVertexPacking) — 압축을 끄거나 압축할 수 없는
+    /// 에셋은 이 배치 그대로 (HLSL HMS_FULL_VERTEX). tangent.w = 바이탄젠트 부호 (Unity Mesh.tangents 와 같음).
     /// 포맷 1 에셋(24 bytes, position/normal 만)은 uv/tangent 가 0 → MeshletAsset.hasMaterialAttributes 로 판별, Rebuild 필요.
     /// </summary>
     [Serializable, StructLayout(LayoutKind.Sequential)]
@@ -19,7 +20,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public Vector2 uv;
     }
 
-    /// <summary>meshlet 범위 (16 bytes). 오프셋은 meshletVertices / meshletTriangles 배열 기준.</summary>
+    /// <summary>meshlet 범위 (16 bytes, 에셋용 — GPU 헤더는 MeshletDescGpu). 오프셋은 meshletVertices / meshletTriangles 배열 기준.</summary>
     [Serializable, StructLayout(LayoutKind.Sequential)]
     public struct MeshletDesc
     {
@@ -519,8 +520,8 @@ namespace HuskyLibs.Rendering.MeshShader
     }
 
     /// <summary>
-    /// b1 root CBV (672 bytes): 컬링 / 조명 / 머티리얼 / 그림자 바이어스 (240) + 모션 벡터 (176) + URP Lit (48) + LOD (48) + 커스텀 셰이더 파라미터 (128)
-    /// + 인스턴스 거리 컬링 (16, 2026-12-01) + 머티리얼 확장 (16, 2026-12-02: 텍스처 Clamp 12 칸, 패럴랙스).
+    /// b1 root CBV (704 bytes): 컬링 / 조명 / 머티리얼 / 그림자 바이어스 (240) + 모션 벡터 (176) + URP Lit (48) + LOD (48) + 커스텀 셰이더 파라미터 (128)
+    /// + 인스턴스 거리 컬링 (16, 2026-12-01) + 머티리얼 확장 (16, 2026-12-02: 텍스처 Clamp 12 칸, 패럴랙스) + 정점 압축 상수 (32, 2026-12-23).
     /// MeshletRender.hlsl DrawData 와 동일 순서. 드로우마다 네이티브 업로드 링에 복사된다 (root constants 64 dword 한도를 피하기 위해 분리).
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -591,6 +592,12 @@ namespace HuskyLibs.Rendering.MeshShader
         public float parallax;                // URP Lit _Parallax (MeshletMaterialFlags.Parallax)
         public uint renderingLayers;          // SSAO / 데칼 프리패스 (2026-12-02): URP 렌더링 레이어 텍스처에 쓸 값 (렌더러 레이어 & _RenderingLayerMaxInt)
         public float mipBias;                 // 이 카메라의 URP _GlobalMipBias.x (2026-12-02, MeshletUrpLighting.GlobalMipBias) — 네이티브 SampleMaterialTexture 가 더한다
+        // ---- 정점 압축 상수 (2026-12-23, k_DrawFlagPackedVertices 일 때 — MeshletVertexPacking, 에셋마다) ----
+        public Vector3 positionOrigin;
+        public float positionStep;
+        public Vector2 uvOrigin;
+        public float uvStep;
+        public float vertexDecodePad;
 
         /// <summary>LOD 크로스페이드 디더 단계 수 (MeshletRender.hlsl LOD_FADE_LEVELS).</summary>
         public const int k_LodFadeLevels = 2048;
@@ -604,8 +611,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_LodFlagChunks = 0x20000000u;     // M8-4: Indirect 에서 LOD 청크 컬링 CS → 청크 작업 목록 디스패치
     }
 
-    /// <summary>네이티브 MeshletDrawParams 와 바이트 단위로 동일 (1128 bytes, 2026-12-02 텍스처 12 칸 — DrawData 672 + 텍스처 슬롯 8..11 포인터 32,
-    /// 같은 날 데칼 레이어 — 두 번째 색 타깃 포인터 8).</summary>
+    /// <summary>네이티브 MeshletDrawParams 와 바이트 단위로 동일 (1160 bytes, 2026-12-02 텍스처 12 칸 — 텍스처 슬롯 8..11 포인터 32,
+    /// 같은 날 데칼 레이어 — 두 번째 색 타깃 포인터 8, 2026-12-23 정점 압축 — DrawData 672 → 704).</summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct MeshletDrawParams
     {
@@ -697,6 +704,11 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 플러그인이 URP Lit / 깊이-노멀 PSO 를 번호 없는 MS 출력으로 고른다 (인스턴스 틴트를 쓴 적 없는 버퍼만, 2026-12-03 정점 출력 줄이기).
         /// </summary>
         public const uint k_DrawFlagNoIds = 128;
+        /// <summary>
+        /// drawFlags: vertices 가 압축 정점 (MeshletPackedVertex 20 B, MeshletGpuAsset.isPacked) — 플러그인이 압축을 푸는 MS 를 고른다.
+        /// 없으면 48 B 정점을 읽는 MS (HMS_FULL_VERTEX, 2026-12-23).
+        /// </summary>
+        public const uint k_DrawFlagPackedVertices = 256;
 
         /// <summary>blendState bit0: 블렌드 켬 (투명). 나머지 비트는 MeshletMaterialInfo.PackBlendState.</summary>
         public const uint k_BlendStateEnable = 1;
@@ -859,7 +871,7 @@ namespace HuskyLibs.Rendering.MeshShader
     /// </summary>
     public static class NativeEventRing
     {
-        const int k_SlotSize = 1280; // MeshletDrawParams 1128 bytes (2026-11-27 커스텀 셰이더: 1024 → 1280, 2026-12-01 거리 컬링 +16, 2026-12-02 텍스처 12 칸 +48, 데칼 레이어 +8)
+        const int k_SlotSize = 1280; // MeshletDrawParams 1160 bytes (2026-11-27 커스텀 셰이더: 1024 → 1280, 2026-12-01 거리 컬링 +16, 2026-12-02 텍스처 12 칸 +48, 데칼 레이어 +8, 2026-12-23 정점 압축 +32)
         const int k_SlotCount = 2048; // 그림자 패스(캐스케이드 4 × 드로우)까지 여러 프레임 지연을 견디도록 (2.5 MB)
         static IntPtr s_Memory;
         static int s_Index;

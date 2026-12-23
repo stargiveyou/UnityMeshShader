@@ -25,7 +25,8 @@
 //     URP 의 불투명 MeshRenderer (Lit / SimpleLit / Shader Graph, 포워드) 도 같은 화면 공간 그림자를 읽는다 (URP Screen Space Shadows 기능과
 //     같은 경로). 불투명 패스 뒤 (AfterRenderingOpaques 의 첫 패스) 에 섀도맵 키워드로 되돌린다 → 투명 / 이후 패스는 섀도맵 그대로.
 //     그동안 _MainLightShadowParams 의 거리 페이드를 0 으로 둔다 (URP 수신 식이 섀도 거리 밖에서 그림자를 지우지 않게).
-//   - BLAS 정점 버퍼 = MeshletGpuAsset 의 정점 버퍼 (래스터와 공유, 48 B 정점의 위치만 읽는다) — 따로 올리던 위치 버퍼가 없다.
+//   - BLAS 정점 버퍼 = 압축 정점 (기본, 2026-12-23) 이면 위치만 푼 버퍼 (12 B, Geometry 소유 — 래스터와 같은 위치), 압축하지 않은 에셋이면
+//     MeshletGpuAsset 의 정점 버퍼 (래스터와 공유, 48 B 정점의 위치만 읽는다).
 // 한계: 원근 카메라만, URP Lit PS (MeshletUrpLighting) 로 그리는 Lit 뷰만 (meshlet 수신), 씬 렌더러는 Shadow Casting 이 Off 여도
 //   가속 구조에 들어가고 알파 테스트 머티리얼은 꽉 찬 것으로 본다, 알파 기록은 255 개까지 (넘으면 불투명으로), 알파 텍스처는 1024² 로 줄여 쓴다.
 //   - 추가 라이트 (additionalLights, 2026-11-30 저녁): 그림자를 드리우는 점 / 스폿 라이트 가운데 카메라에 가까운 4 개까지 슬롯을 주고
@@ -1046,7 +1047,7 @@ namespace HuskyLibs.Rendering.MeshShader
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// BLAS 입력: 에셋의 레벨 0 삼각형. 정점 = MeshletGpuAsset 의 정점 버퍼 (래스터와 공유 — 48 B 정점의 위치만 읽는다, 2026-11-30),
+        /// BLAS 입력: 에셋의 레벨 0 삼각형. 정점 = 압축 에셋이면 위치만 푼 버퍼 (이 객체 소유), 아니면 MeshletGpuAsset 의 정점 버퍼 (공유, 48 B 정점의 위치만),
         /// 인덱스 = meshlet 인덱스를 펼친 것 (서브메시마다 연속 구간).
         /// </summary>
         sealed class Geometry
@@ -1054,15 +1055,20 @@ namespace HuskyLibs.Rendering.MeshShader
             public MeshletAsset asset;
             public int version;
             public MeshletGpuAsset gpu;                            // 정점 버퍼의 주인 (참조 +1)
-            public GraphicsBuffer vertices, indices;               // vertices = gpu.vertexBuffer (이 객체가 지우지 않는다)
+            public int uploadSerial;                               // gpu 가 버퍼를 다시 올렸으면 (압축 스위치) 이 지오메트리도 다시 만든다
+            public GraphicsBuffer vertices, indices;               // vertices = gpu.vertexBuffer (이 객체가 지우지 않는다), ownsVertices 면 위치 버퍼
+            public bool ownsVertices;
             public int vertexCount;
             public uint[] cpuIndices;                              // 알파 기록의 삼각형별 UV 를 만들 때 쓴다
             public int[] rangeSubmesh, rangeStart, rangeCount;
             public int users;
+            public bool current => version == asset.version && gpu != null && uploadSerial == gpu.uploadSerial;
 
             public void Dispose()
             {
                 indices?.Dispose();
+                if (ownsVertices)
+                    vertices?.Dispose();
                 gpu?.Release();
                 gpu = null;
                 vertices = indices = null;
@@ -1107,6 +1113,12 @@ namespace HuskyLibs.Rendering.MeshShader
             new VertexAttributeDescriptor(VertexAttribute.Normal, VertexAttributeFormat.Float32, 3, 0),
             new VertexAttributeDescriptor(VertexAttribute.Tangent, VertexAttributeFormat.Float32, 4, 0),
             new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 2, 0),
+        };
+
+        // 압축 에셋의 위치 버퍼 (12 B)
+        static readonly VertexAttributeDescriptor[] k_PositionAttributes =
+        {
+            new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3, 0),
         };
 
         static RayTracingAccelerationStructure s_Rtas;
@@ -1197,7 +1209,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 int count = instanced ? r.instanceCount : 1;
                 ulong seq = instanced ? r.instanceUploadSeq : 0ul;
                 Matrix4x4 localToWorld = r.transform.localToWorldMatrix;
-                bool rebuild = c.geometry == null || c.geometry.asset != r.asset || c.geometry.version != r.asset.version ||
+                bool rebuild = c.geometry == null || c.geometry.asset != r.asset || !c.geometry.current ||
                                c.instances != count || c.instanced != instanced || !SameSubmeshes(c, r);
                 if (rebuild)
                 {
@@ -1305,7 +1317,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 ids[k] = record >= 0 ? (uint)record << 16 : 0u;
                 configs[k] = new RayTracingGeometryInstanceConfig
                 {
-                    vertexBuffer = g.vertices, vertexAttributes = k_Attributes, vertexStart = 0, vertexCount = g.vertexCount,
+                    vertexBuffer = g.vertices, vertexAttributes = g.ownsVertices ? k_PositionAttributes : k_Attributes, vertexStart = 0, vertexCount = g.vertexCount,
                     indexBuffer = g.indices, indexStart = (uint)g.rangeStart[k], indexCount = g.rangeCount[k],
                     material = s_Material,
                     enableTriangleCulling = false, // 그림자 레이는 어느 면이든 막힌다
@@ -1536,7 +1548,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         static Geometry AcquireGeometry(MeshletAsset asset)
         {
-            if (s_Geometries.TryGetValue(asset, out Geometry g) && g.version == asset.version)
+            if (s_Geometries.TryGetValue(asset, out Geometry g) && g.current)
             {
                 g.users++;
                 return g;
@@ -1599,18 +1611,30 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             if (indices.Count == 0 || a.vertices.Length == 0)
                 return null;
-            // 정점: 래스터가 쓰는 에셋 공유 버퍼 (Vertex | Structured). 이 지오메트리가 살아 있는 동안 참조를 하나 잡는다
+            // 정점: 압축하지 않은 에셋이면 래스터가 쓰는 공유 버퍼 (Vertex | Structured), 압축이면 푼 위치를 따로 올린다.
+            // 이 지오메트리가 살아 있는 동안 참조를 하나 잡는다
             MeshletGpuAsset gpu = MeshletGpuAsset.Acquire(a);
             if (gpu == null || !gpu.isUploaded || gpu.version != a.version || gpu.vertexBuffer == null)
             {
                 gpu?.Release();
                 return null;
             }
+            GraphicsBuffer vertices = gpu.vertexBuffer;
+            if (gpu.isPacked)
+            {
+                // 래스터와 같은 (양자화한) 위치 — 자기 그림자 어긋남이 없게
+                MeshletVertexDecode decode = gpu.vertexDecode;
+                var positions = new Vector3[a.vertices.Length];
+                for (int i = 0; i < positions.Length; i++)
+                    positions[i] = MeshletVertexPacking.UnpackPosition(MeshletVertexPacking.Pack(a.vertices[i], decode), decode);
+                vertices = new GraphicsBuffer(GraphicsBuffer.Target.Vertex | GraphicsBuffer.Target.Structured, positions.Length, 12) { name = a.name + " RT Positions" };
+                vertices.SetData(positions);
+            }
             var g = new Geometry
             {
-                asset = a, version = a.version, vertexCount = a.vertices.Length, cpuIndices = indices.ToArray(),
+                asset = a, version = a.version, uploadSerial = gpu.uploadSerial, ownsVertices = gpu.isPacked, vertexCount = a.vertices.Length, cpuIndices = indices.ToArray(),
                 rangeSubmesh = submeshes.ToArray(), rangeStart = starts.ToArray(), rangeCount = counts.ToArray(),
-                gpu = gpu, vertices = gpu.vertexBuffer,
+                gpu = gpu, vertices = vertices,
                 indices = new GraphicsBuffer(GraphicsBuffer.Target.Index, indices.Count, 4) { name = a.name + " RT Indices" },
             };
             g.indices.SetData(g.cpuIndices);

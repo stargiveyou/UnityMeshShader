@@ -36,10 +36,19 @@ namespace HuskyLibs.Rendering.MeshShader
         public Vector4 sphere { get; private set; }
         public bool isUploaded => m_Vertices != null;
         /// <summary>
-        /// 정점 버퍼 (MeshletVertex 48 B). Vertex | Structured 로 만들어 레이트레이싱 가속 구조 (BLAS) 의 정점 입력으로도 쓴다
-        /// (MeshletRayTracing, 2026-11-30 — 위치만 따로 올리던 버퍼를 없앰).
+        /// 정점 버퍼. 압축 (MeshletPackedVertex 20 B, isPacked) 또는 예전 배치 (MeshletVertex 48 B). 48 B 일 때는 Vertex | Structured 라 레이트레이싱
+        /// 가속 구조 (BLAS) 의 정점 입력으로도 쓴다. 압축이면 BLAS 가 읽을 수 없어 MeshletRayTracing 이 위치만 (12 B) 따로 올린다 (2026-12-23).
         /// </summary>
         public GraphicsBuffer vertexBuffer => m_Vertices;
+        /// <summary>정점이 압축돼 있는가 (드로우에 k_DrawFlagPackedVertices). MeshletVertexPacking.enabled 이고 압축할 수 있는 에셋일 때.</summary>
+        public bool isPacked { get; private set; }
+        /// <summary>정점을 푸는 상수 (isPacked 일 때).</summary>
+        public MeshletVertexDecode vertexDecode { get; private set; }
+        /// <summary>버퍼를 올릴 때마다 1 씩 는다 (에셋 버전이 같아도 압축 스위치가 바뀌면 다시 올린다).</summary>
+        public int uploadSerial { get; private set; }
+        /// <summary>올라가 있는 버퍼 크기 합 (bytes, 진단용).</summary>
+        public long gpuBytes { get; private set; }
+        bool m_PackingRequested;
 
         /// <summary>지금 GPU 에 올라가 있는 에셋 수 (진단용).</summary>
         public static int cachedCount => s_Cache.Count;
@@ -78,12 +87,19 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             if (asset == null || !asset.isValid)
                 return false;
-            if (isUploaded && version == asset.version)
+            if (isUploaded && version == asset.version && m_PackingRequested == MeshletVertexPacking.enabled)
                 return true;
             ReleaseBuffers();
-            m_Vertices = Create(asset.vertices, $"{asset.name} Vertices", GraphicsBuffer.Target.Vertex | GraphicsBuffer.Target.Structured);
-            m_Meshlets = Create(asset.meshlets, $"{asset.name} Meshlets");
-            m_MeshletVertices = Create(asset.meshletVertices, $"{asset.name} MeshletVertices");
+            // 정점 / 정점 번호 압축 (2026-12-23, MeshletVertexPacking). 에셋 데이터는 그대로 두고 올릴 때만 줄인다
+            m_PackingRequested = MeshletVertexPacking.enabled;
+            MeshletVertexDecode decode = default;
+            isPacked = m_PackingRequested && MeshletVertexPacking.TryGetDecode(asset.vertices, out decode);
+            vertexDecode = decode;
+            m_Vertices = isPacked
+                ? Create(MeshletVertexPacking.PackVertices(asset.vertices, decode), $"{asset.name} Packed Vertices")
+                : Create(asset.vertices, $"{asset.name} Vertices", GraphicsBuffer.Target.Vertex | GraphicsBuffer.Target.Structured);
+            m_Meshlets = Create(MeshletVertexPacking.PackMeshlets(asset.meshlets, asset.meshletVertices, isPacked, out uint[] vertexIndices), $"{asset.name} Meshlets");
+            m_MeshletVertices = Create(vertexIndices, $"{asset.name} MeshletVertices");
             m_MeshletTriangles = Create(asset.meshletTriangles, $"{asset.name} MeshletTriangles");
             m_Bounds = Create(asset.bounds, $"{asset.name} MeshletBounds");
             // GetNativeBufferPtr 는 렌더 스레드와 동기화하므로 생성 시 한 번만 호출해 캐시한다.
@@ -105,6 +121,10 @@ namespace HuskyLibs.Rendering.MeshShader
                 m_VertexColors = Create(asset.colors, $"{asset.name} VertexColors");
                 vertexColorsPtr = m_VertexColors.GetNativeBufferPtr();
             }
+            gpuBytes = 0;
+            foreach (GraphicsBuffer b in new[] { m_Vertices, m_Meshlets, m_MeshletVertices, m_MeshletTriangles, m_Bounds, m_Lods, m_VertexColors })
+                gpuBytes += b != null ? (long)b.count * b.stride : 0;
+            uploadSerial++;
             version = asset.version;
             sphere = ComputeSphere(asset);
             ComputeMaxVertices(asset, out m_MaxVerticesLevel0, out m_MaxVerticesAll);
@@ -159,6 +179,9 @@ namespace HuskyLibs.Rendering.MeshShader
             verticesPtr = meshletsPtr = meshletVerticesPtr = meshletTrianglesPtr = boundsPtr = lodsPtr = vertexColorsPtr = IntPtr.Zero;
             lodChunkOffset = lodChunkCount = Array.Empty<uint>();
             maxLodChunksPerSubmesh = 0;
+            isPacked = false;
+            vertexDecode = default;
+            gpuBytes = 0;
             m_MaxVerticesLevel0 = m_MaxVerticesAll = Array.Empty<int>();
             version = -1;
         }

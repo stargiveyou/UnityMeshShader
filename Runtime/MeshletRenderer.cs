@@ -1483,6 +1483,14 @@ namespace HuskyLibs.Rendering.MeshShader
                     d.lodChunkOffset = m_Gpu.lodChunkOffset[s];
                     d.lodChunkCount = m_Gpu.lodChunkCount[s];
                 }
+                if (m_Gpu.isPacked)
+                {
+                    MeshletVertexDecode decode = m_Gpu.vertexDecode;
+                    d.positionOrigin = decode.positionOrigin;
+                    d.positionStep = decode.positionStep;
+                    d.uvOrigin = decode.uvOrigin;
+                    d.uvStep = decode.uvStep;
+                }
 
                 var p = new MeshletDrawParams
                 {
@@ -1507,6 +1515,8 @@ namespace HuskyLibs.Rendering.MeshShader
                 // 출력 정점 64 선언 PSO (2026-12-03): 이 드로우가 디스패치하는 meshlet (LOD 켬 = 모든 레벨) 이 모두 정점 64 이하일 때
                 if (m_Gpu.MaxMeshletVertices(s, lod) <= 64)
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagSmallMeshlets;
+                if (m_Gpu.isPacked)
+                    p.drawFlags |= MeshletDrawParams.k_DrawFlagPackedVertices;
                 // PS 의 머티리얼 클립 여부 = MAT_ALPHA_CLIP (크로스페이드만으로 알파 테스트 PSO 를 쓰는 드로우 / 디버그 뷰는 클립하지 않는다)
                 if (!materialClip)
                     p.drawData.materialFlags &= ~(uint)MeshletMaterialFlags.AlphaClip;

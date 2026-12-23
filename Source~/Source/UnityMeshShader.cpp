@@ -82,6 +82,7 @@
 #include "ShadersGenerated.h" // g_ASMain/g_MSMain/g_PSMain, g_ASMeshlet/g_MSMeshlet/g_PSMeshlet/g_PSMeshletAlphaTest, g_CSCullInstances,
                               // g_MSMeshletMotion/g_PSMeshletMotion/g_PSMeshletMotionAlphaTest,
                               // g_MSMeshletShadow/g_PSMeshletShadowAlphaTest, g_PSMeshletUrpLit(Spec)(AlphaTest) (signed DXIL)
+#include "ShadersFullVertexGenerated.h" // 위 MS 중 정점을 읽는 것의 48 B 정점 변형 g_...Full (HMS_FULL_VERTEX, 2026-12-23)
 #include "UrpBindingsGenerated.h" // URP Lit PS 의 URP cbuffer / 텍스처 / 샘플러 레지스터 (Tools/urp_bindings.py, 2026-11-26)
 
 using Microsoft::WRL::ComPtr;
@@ -130,19 +131,20 @@ static_assert(kSlotUrpSrvBase + kUrpSrvCount <= kSlotDescriptors, "SRV/CBV table
 static_assert(kUrpGlobalsRegister == 2 && kUrpGlobalsSpace == 0, "URP $Globals must land on b2 (root CBV kRootShadowReceiver) - check urp_lit_bindings.txt");
 // 구조화 버퍼 SRV 의 요소 크기 (MeshletRender.hlsl 구조체 = C# Marshal.SizeOf). 테이블 SRV 는 stride 가 셰이더와 같아야 한다.
 constexpr UINT kBufferStrides[kMeshletSrvCount] = {
-    48, // t0 Vertex {position, normal, tangent, uv}
-    16, // t1 Meshlet {vertexOffset, vertexCount, triangleOffset, triangleCount}
-    4,  // t2 MeshletVertices uint
+    20, // t0 PackedVertex (C# MeshletPackedVertex, 2026-12-23). kDrawFlagPackedVertices 가 없으면 kFullVertexStride
+    16, // t1 MeshletHeader {vertexOffset, triangleOffset, counts, vertexBase} (C# MeshletDescGpu)
+    4,  // t2 MeshletVertices uint (16 비트 번호 2 개 또는 32 비트 번호 1 개)
     4,  // t3 MeshletTriangles uint (8bit × 3 패킹)
     48, // t4 MeshletBounds {center, radius, coneApex, coneCutoff, coneAxis, submesh}
 };
+constexpr UINT kFullVertexStride = 48;       // t0 압축하지 않은 Vertex {position, normal, tangent, uv} (HMS_FULL_VERTEX MS)
 constexpr UINT kLodStride = 48;              // t16 MeshletLodData {self, parent, selfError, parentError, level, pad} (C# MeshletLodGpu)
 constexpr UINT kVertexColorStride = 4;       // t18 uint (Unity Color32)
 constexpr UINT kInstanceStride = 112;        // t10 Instance (C# MeshletInstance)
 constexpr UINT kCullStride = 4;              // t11 uint
-constexpr UINT kDrawDataSize = 672;          // MeshletRender.hlsl DrawData (b1): 색 패스 240 + 모션 벡터 176 + URP Lit 48 + LOD 48 (2026-11-27 M8-4: +16)
+constexpr UINT kDrawDataSize = 704;          // MeshletRender.hlsl DrawData (b1): 색 패스 240 + 모션 벡터 176 + URP Lit 48 + LOD 48 (2026-11-27 M8-4: +16)
                                              // + 커스텀 셰이더 파라미터 128 (float4 × 8, 2026-11-27) + 인스턴스 거리 컬링 16 (2026-12-01)
-                                             // + 머티리얼 확장 16 (textureClampMask / parallax, 2026-12-02)
+                                             // + 머티리얼 확장 16 (textureClampMask / parallax, 2026-12-02) + 정점 압축 상수 32 (2026-12-23)
 // DrawData 안의 LOD 필드 (플러그인이 슬롯 복사본을 고친다, 2026-11-27 M8-4 계층 컬링)
 constexpr UINT kDrawDataLodFlagsOffset = 484;
 constexpr UINT kDrawDataLodChunkCountOffset = 492;
@@ -166,7 +168,7 @@ constexpr uint32_t kHiZModePost = 2; // 색 패스 2차: 보류 목록 → 이�
 constexpr uint32_t kHiZModeTest = 3; // 판정만 (모션 벡터 패스): 이번 HiZ (hizSeq 일치) 에 가려지면 버림
 constexpr UINT kHiZGroupSize = 8;    // MeshletHiZ.hlsl numthreads(8, 8, 1)
 constexpr UINT kHiZConstantCount = 8;
-// 슬롯 = [0, 672) DrawData (b1) | [768, 1248) 그림자 받기 상수 (b2) | [1248, 1260) Indirect 인자 초기값 | [1280, 2016) URP UnityPerDraw (space1).
+// 슬롯 = [0, 704) DrawData (b1) | [768, 1248) 그림자 받기 상수 (b2) | [1248, 1260) Indirect 인자 초기값 | [1280, 2016) URP UnityPerDraw (space1).
 // CBV 주소는 256 정렬. (2026-11-27 커스텀 셰이더: DrawData 512 → 640 이라 b2 / UnityPerDraw 를 256 씩 뒤로)
 constexpr UINT kShadowReceiverOffset = 768;
 constexpr UINT kShadowReceiverCbvSize = 480; // MeshletRender.hlsl ShadowReceiver (b2) = C# MeshletShadowReceiver 의 CBV 부분
@@ -191,6 +193,7 @@ constexpr uint32_t kDrawFlagAlphaToCoverage = 32; // URP Lit 색 패스 + 알파
 constexpr uint32_t kDrawFlagSmallMeshlets = 64; // 드로우가 디스패치하는 meshlet 이 모두 정점 64 이하 → MS 를 출력 정점 64 선언 (g_MSMeshlet64 등, 2026-12-03 — 그림자 / 모션은 2 단계)
 constexpr uint32_t kDrawFlagNoIds = 128;        // PS 가 meshlet / 인스턴스 번호를 쓰지 않는다 (C# 판단: 표준 셰이더, 정점 색 / 하이라이트 없음) → URP Lit / 깊이-노멀 PSO 를
                                                 // 번호 없는 MS 출력 (HMS_NO_IDS) 으로. 플러그인이 더 따진다: 인스턴스 틴트를 쓴 적 없는 버퍼만 (2026-12-03)
+constexpr uint32_t kDrawFlagPackedVertices = 256; // vertices = 압축 정점 20 B. 없으면 48 B 정점 → MS 를 HMS_FULL_VERTEX 변형 (g_...Full) 으로 (2026-12-23)
 
 // 동적 인스턴스 버퍼 (2026-11-26 7번). Instance.flags 비트 (MeshletRender.hlsl INST_*)
 constexpr uint32_t kInstanceHidden = 1;      // AS / 컬링 CS 가 건너뛴다 (화면·통계·모션 벡터·그림자 모두에서 빠짐)
@@ -358,7 +361,7 @@ struct DrawParams
 static_assert(sizeof(DrawParams) == 128, "DrawParams layout must match C#");
 static_assert(offsetof(DrawParams, viewProj) + kCubeConstantCount * 4 == sizeof(DrawParams), "cube root constants span");
 
-// C# MeshletDrawParams 와 바이트 단위로 일치 (1072 bytes)
+// C# MeshletDrawParams 와 바이트 단위로 일치 (1160 bytes)
 struct MeshletDrawParams
 {
     void*    colorBuffer;      // UnityRenderBuffer
@@ -402,10 +405,11 @@ struct MeshletDrawParams
     void*    colorBuffer1;     // 두 번째 색 타깃 (UnityRenderBuffer, null = 없음). SSAO / 데칼 프리패스 (kPassDepthNormals) 의 URP 렌더링 레이어
                                // 텍스처 (R8/16/32 UInt, 2026-12-02 데칼 레이어) → PSMeshletDepthNormalsLayers(AlphaTest). 다른 패스는 무시
 };
-static_assert(sizeof(MeshletDrawParams) == 1128, "MeshletDrawParams layout must match C#"); // 2026-11-27 커스텀 셰이더: 920 → 1056 (DrawData +128, 정점 색 +8)
+static_assert(sizeof(MeshletDrawParams) == 1160, "MeshletDrawParams layout must match C#"); // 2026-11-27 커스텀 셰이더: 920 → 1056 (DrawData +128, 정점 색 +8)
                                                                                              // 2026-12-01 인스턴스 거리 컬링: 1056 → 1072 (DrawData +16)
                                                                                              // 2026-12-02 텍스처 12 칸 + 패럴랙스: 1072 → 1120 (DrawData +16, texturesExtra +32)
                                                                                              // 2026-12-02 데칼 레이어: 1120 → 1128 (colorBuffer1)
+                                                                                             // 2026-12-23 정점 압축: 1128 → 1160 (DrawData +32)
 
 // kEventHiZ 데이터 (C# MeshletHiZEvent, 80 bytes, 카메라당 프레임마다 1개)
 struct HiZEventParams
@@ -798,9 +802,10 @@ DXGI_FORMAT ToDsvFormat(DXGI_FORMAT f)
 // noIds = meshlet / 인스턴스 번호 없는 MS 출력 + PS (HMS_NO_IDS, 2026-12-03). URP Lit / 깊이-노멀 종류만, 진단 변형 (perfDiag) 과는 함께 쓰지 않는다
 // lean = 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (HMS_LEAN, 2026-12-03 2 단계): 불투명 URP Lit / 깊이-노멀 + noIds = 삼각형 속성 없음,
 //        불투명 그림자 (PS 없음) = 위치만, 불투명 모션 벡터 = uv / 삼각형 속성 없음. 나머지 종류는 무시
+// fullVertex = 정점 버퍼가 압축되지 않은 48 B 배치 (kDrawFlagPackedVertices 없음, 2026-12-23): 정점을 읽는 MS 를 HMS_FULL_VERTEX 변형으로
 ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT dsv, UINT samples, UINT reversedZ, UINT rasterCull = 0, int layout = 0,
     bool alphaToCoverage = false, DXGI_FORMAT rtv1 = DXGI_FORMAT_UNKNOWN, uint32_t blendState = 0, int perfDiag = kPerfDiagNone, bool smallMeshlets = false,
-    bool noIds = false, bool lean = false)
+    bool noIds = false, bool lean = false, bool fullVertex = false)
 {
     if (rasterCull > 2)
         rasterCull = 0;
@@ -816,7 +821,7 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     if (!IsColorKind(kind) || perfDiag < 0 || perfDiag >= kPerfDiagCount)
         perfDiag = kPerfDiagNone;
     if (kind == PipelineKind::Cubes)
-        smallMeshlets = false;
+        smallMeshlets = fullVertex = false;
     if (perfDiag != kPerfDiagNone || !(IsDepthNormalsKind(kind) || kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitAlphaTest ||
                                        kind == PipelineKind::MeshletUrpLitSpec || kind == PipelineKind::MeshletUrpLitSpecAlphaTest))
         noIds = false;
@@ -828,7 +833,8 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     // 그림자 PSO 는 깊이 바이어스 세대도 키에 (HMS_SetShadowDepthBias 로 바꾸면 새 PSO). 알파 투 커버리지는 rasterCull 칸의 bit 8
     const int generation = shadow ? (g.shadowBiasGeneration & 0x7FFF) : 0;
     auto key = std::make_tuple(int(kind) | (layout << 8) | (generation << 16), rtv, dsv, samples, reversedZ,
-                               rasterCull | (alphaToCoverage ? 0x100u : 0u) | (smallMeshlets ? 0x200u : 0u) | (noIds ? 0x400u : 0u) | (lean ? 0x800u : 0u), rtv1,
+                               rasterCull | (alphaToCoverage ? 0x100u : 0u) | (smallMeshlets ? 0x200u : 0u) | (noIds ? 0x400u : 0u) | (lean ? 0x800u : 0u) |
+                                   (fullVertex ? 0x1000u : 0u), rtv1,
                                UINT(blendState) | (UINT(perfDiag) << 24)); // blendState 는 bit 0..23
     auto it = g.psoCache.find(key);
     if (it != g.psoCache.end())
@@ -1027,6 +1033,37 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     default:
         break;
     }
+    // 압축하지 않은 정점 (2026-12-23): 위에서 고른 MS 의 48 B 정점 변형. 정점을 읽지 않는 MS (g_MSDiagEmpty) 만 그대로 쓴다
+    if (fullVertex)
+    {
+        struct MsPair { const void* packed; D3D12_SHADER_BYTECODE full; };
+        const MsPair pairs[] = {
+            {g_MSMeshlet, {g_MSMeshletFull, sizeof(g_MSMeshletFull)}},
+            {g_MSMeshlet64, {g_MSMeshlet64Full, sizeof(g_MSMeshlet64Full)}},
+            {g_MSMeshletNoIds, {g_MSMeshletNoIdsFull, sizeof(g_MSMeshletNoIdsFull)}},
+            {g_MSMeshlet64NoIds, {g_MSMeshlet64NoIdsFull, sizeof(g_MSMeshlet64NoIdsFull)}},
+            {g_MSMeshletLean, {g_MSMeshletLeanFull, sizeof(g_MSMeshletLeanFull)}},
+            {g_MSMeshlet64Lean, {g_MSMeshlet64LeanFull, sizeof(g_MSMeshlet64LeanFull)}},
+            {g_MSMeshletMotion, {g_MSMeshletMotionFull, sizeof(g_MSMeshletMotionFull)}},
+            {g_MSMeshletMotion64, {g_MSMeshletMotion64Full, sizeof(g_MSMeshletMotion64Full)}},
+            {g_MSMeshletMotionLean, {g_MSMeshletMotionLeanFull, sizeof(g_MSMeshletMotionLeanFull)}},
+            {g_MSMeshletMotion64Lean, {g_MSMeshletMotion64LeanFull, sizeof(g_MSMeshletMotion64LeanFull)}},
+            {g_MSMeshletShadow, {g_MSMeshletShadowFull, sizeof(g_MSMeshletShadowFull)}},
+            {g_MSMeshletShadow64, {g_MSMeshletShadow64Full, sizeof(g_MSMeshletShadow64Full)}},
+            {g_MSMeshletShadowLean, {g_MSMeshletShadowLeanFull, sizeof(g_MSMeshletShadowLeanFull)}},
+            {g_MSMeshletShadow64Lean, {g_MSMeshletShadow64LeanFull, sizeof(g_MSMeshletShadow64LeanFull)}},
+            {g_MSDiagPosFull, {g_MSDiagPosFullFull, sizeof(g_MSDiagPosFullFull)}},
+            {g_MSDiagPosMin, {g_MSDiagPosMinFull, sizeof(g_MSDiagPosMinFull)}},
+            {g_MSDiagTriStats, {g_MSDiagTriStatsFull, sizeof(g_MSDiagTriStatsFull)}},
+            {g_MSDiagLegacy, {g_MSDiagLegacyFull, sizeof(g_MSDiagLegacyFull)}},
+        };
+        for (const MsPair& pair : pairs)
+            if (s.ms.value.pShaderBytecode == pair.packed)
+            {
+                s.ms.value = pair.full;
+                break;
+            }
+    }
 
     D3D12_BLEND_DESC& b = s.blend.value;
     b.AlphaToCoverageEnable = alphaToCoverage ? TRUE : FALSE; // Unity 렌더 상태 AlphaToMask On (URP Lit 알파 클립 + MSAA)
@@ -1110,9 +1147,9 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     }
     pso->SetName(kDebugNames[int(kind)]);
     if (shadow)
-        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (DSV fmt %d, reversedZ %u, cull %u, layout %d, depth bias %d slope %.3f%s%s).",
+        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (DSV fmt %d, reversedZ %u, cull %u, layout %d, depth bias %d slope %.3f%s%s%s).",
             kNames[int(kind)], int(dsv), reversedZ, rasterCull, layout, r.DepthBias, r.SlopeScaledDepthBias,
-            smallMeshlets ? ", 64 output vertices" : "", lean ? ", lean" : "");
+            smallMeshlets ? ", 64 output vertices" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
     else
     {
         char layersText[32] = "";
@@ -1124,9 +1161,9 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         char diagText[24] = "";
         if (perfDiag != kPerfDiagNone)
             std::snprintf(diagText, sizeof(diagText), ", perf diag %d", perfDiag);
-        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmt %d%s, DSV fmt %d, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s%s).",
+        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmt %d%s, DSV fmt %d, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s%s%s).",
             kNames[int(kind)], int(rtv), layersText, int(dsv), samples, reversedZ, rasterCull, layout, blendText, diagText,
-            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "");
+            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
     }
     g.psoCache.emplace(key, pso);
     return pso.Get();
@@ -2659,8 +2696,9 @@ void DrawMeshlets(const MeshletDrawParams* p)
     const bool lean = diag != kPerfDiagNoLean && !(shadowOrMotion && diag == kPerfDiagShadowMotionOld);
     const bool smallMeshlets = (p->drawFlags & kDrawFlagSmallMeshlets) != 0 &&
                                !(shadowOrMotion && (diag == kPerfDiagShadowMotion128 || diag == kPerfDiagShadowMotionOld));
+    const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
     ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, layout, alphaToCoverage, t.rtv1Format,
-                                           colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean);
+                                           colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex);
     if (!pso)
         return;
     if (perfDiag == kPerfDiagTriStats) // 삼각형 분류: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)
@@ -2721,7 +2759,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     gpu.ptr += UINT64(firstDescriptor) * g.srvIncrement;
     auto tableEntry = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + SIZE_T(index) * g.srvIncrement}; };
     for (UINT i = 0; i < kMeshletSrvCount; ++i)
-        WriteBufferSrv(srvs[i], kBufferStrides[i], tableEntry(i));
+        WriteBufferSrv(srvs[i], i == 0 && fullVertex ? kFullVertexStride : kBufferStrides[i], tableEntry(i));
     ID3D12Resource* textures[kMaterialTextureCount]{};
     constexpr UINT kBaseTextureCount = kMeshletTextureCount + kDetailTextureCount;
     for (UINT i = 0; i < kMaterialTextureCount; ++i)

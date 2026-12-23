@@ -509,9 +509,8 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 - 필요: Visual Studio (C++ x64 도구), Windows SDK (`dxc.exe`), 프로젝트와 같은 버전의 Unity 에디터 (PluginAPI), Python 3. 경로는
   `Tools/build_env.py` 가 찾는다 (바꾸려면 환경 변수 `HMS_UNITY_DATA` / `HMS_DXC` / `HMS_VCVARS`).
 - 패키지 폴더에 쓰므로 쓰기 가능한 위치 (`Packages/` 에 임베드) 에서만 쓸 수 있다.
-- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 을 include 한다. 그 파일이 없는
-  프로젝트에서는 빌드가 실패하므로 같은 경로에 두거나, `Shaders/MeshletShaders.hlsl` 목록과 C# 정의 (`Runtime/CustomShaders/VegetationSSS.cs`,
-  `MeshletShaderRegistry`) 에서 VegetationSSS 를 뺀다.
+- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있으면 include 한다. 없는
+  프로젝트에서도 빌드되며, 이 셰이더의 추가 라이트 산란만 빠진다.
 - `Shaders/MeshletLit/MeshletLitShared.hlsl` 은 네이티브와 Meshlet Lit / Unlit 셰이더가 같이 쓴다 — 고치면 DLL 도 다시 빌드한다.
 
 ## URP 라이트 수

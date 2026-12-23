@@ -95,8 +95,8 @@ DLL 안에 셰이더가 컴파일돼 있으므로, 커스텀 셰이더를 추가
 - `Source~/build_release.bat`: URP 기본 설정으로 `Source~/Build/release` 에만 빌드 (이 저장소의 DLL 이 이것).
 - 구성: `Shaders/` (AS / MS / PS / CS HLSL, 커스텀 셰이더), `Source/UnityMeshShader.cpp`, `Tools/` (셰이더 임베드, URP 바인딩 생성, 패키징),
   `ThirdParty/meshoptimizer`, `Meshopt/` (`HuskyMeshopt.dll` 소스), `Tests/` (Unity CLI `script eval` 로 돌리는 검증 스크립트 — 개발 프로젝트의 씬 / 에셋 경로를 씁니다).
-- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 을 include 합니다.
-  그 파일이 없는 프로젝트에서는 빌드가 실패하므로, 같은 경로에 두거나 `Shaders/MeshletShaders.hlsl` 목록과 `Runtime/CustomShaders/VegetationSSS.cs` 에서 뺍니다.
+- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있으면 include 합니다.
+  없는 프로젝트에서도 빌드되며, 이 셰이더의 추가 라이트 산란만 빠집니다.
 
 ## URP 라이트 수
 

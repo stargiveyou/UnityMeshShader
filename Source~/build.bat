@@ -217,6 +217,8 @@ if /I "%2"=="nodeploy" (
   exit /b 0
 )
 
+rem .meta with the plugin settings (Editor + Win64) first: Unity 6000.7 / 7 import a new DLL without calling OnPreprocessAsset
+python -I "%ROOT%Tools\make_package.py" --dll-meta "%PLUGIN_DIR%\%DLL_NAME%.dll.meta" || goto :fail
 copy /y "%BUILD%\%DLL_NAME%.dll" "%PLUGIN_DIR%\%DLL_NAME%.dll" >nul || goto :fail
 
 > "%RUNTIME_DIR%\MeshShaderNativeName%GEN%.cs" (

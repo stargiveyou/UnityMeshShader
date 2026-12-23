@@ -20,8 +20,7 @@ usage: python -I make_package.py [--release-build DIR] [--out DIR] [--name ID] [
           Plugins 의 다른 DLL (build.bat 의 _N 개발 빌드)
 DLL     : Runtime/MeshShaderNativeName.cs 가 가리키는 DLL (C# 과 같이 빌드된 것) 을 UnityMeshShader.dll 로 넣고, 패키지 안의
           MeshShaderNativeName.Dll 을 "UnityMeshShader" 로 바꾼다. .meta 는 모듈의 UnityMeshShader.dll.meta GUID 에 PluginImporter
-          설정 (Editor + Windows x64) 을 채워 쓴다 (모듈의 .meta 는 GUID 만 있고 설정은 임포트 후처리기가 매번 넣는다 — 읽기 전용
-          패키지에서는 그 방식에 기대지 않는다).
+          설정 (Editor + Windows x64) 을 채워 쓴다. 모듈의 .meta 는 build.bat 이 같은 설정으로 만든다 (--dll-meta).
 GUID    : 모듈의 .meta 를 그대로 복사한다 → Assets/_HuskyWork/MeshShader 를 지우고 패키지를 설치하면 씬 / 프리팹 참조가 그대로 이어진다.
           새로 만드는 파일 (package.json 등) 의 .meta 는 패키지 이름 + 경로의 MD5 (매번 같은 값).
 """
@@ -165,7 +164,13 @@ def main():
     ap.add_argument("--release-build", metavar="DIR",
                     help="build_release.bat 결과 폴더 (Source~/Build/release): 그 DLL 과 생성 파일 (MeshletUrpLayout.cs / MeshletShaderIds.cs / "
                          "MeshletUrpSnapshot.compute) 로 넣는다. 없으면 모듈의 개발 DLL (이 프로젝트의 URP 설정)")
+    ap.add_argument("--dll-meta", metavar="PATH", help="이 .dll.meta 가 없으면 플러그인 설정을 넣어 만들고 끝냄 (build.bat)")
     a = ap.parse_args()
+    if a.dll_meta:
+        name = os.path.basename(a.dll_meta)[:-len(".dll.meta")]
+        if not os.path.isfile(a.dll_meta):
+            write(a.dll_meta, plugin_meta(BASE_DLL_GUID if name == BASE_DLL else guid_for(DEFAULT_NAME, name + ".dll")))
+        return 0
 
     # ---- 버전 = CHANGELOG.md 맨 위 항목 ----
     if not os.path.isfile(CHANGELOG):

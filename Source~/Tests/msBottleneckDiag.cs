@@ -122,6 +122,8 @@ bool origHiZ = MeshletHiZ.enabled;
 float origShadowDistance = urp.shadowDistance;
 float shadowDistance = opt.TryGetValue("shadowDistance", out var sdo) ? float.Parse(sdo, CultureInfo.InvariantCulture) : origShadowDistance;
 string origUpscaler = urp.upscalerName;
+// URP 17.7 부터 upscalerName 은 읽기 전용: 바꾸는 옵션은 17.6 이하에서만 된다
+var upscalerProp = typeof(UniversalRenderPipelineAsset).GetProperty("upscalerName");
 string upscaler = opt.TryGetValue("upscaler", out var upo) ? upo : origUpscaler;
 var motionRequest = new HmsDiagMotionRequest();
 Action<ScriptableRenderContext, Camera> motionHook = null;
@@ -133,7 +135,7 @@ void RestoreConfig()
     foreach (var (f, a) in origFeatures) if (f.isActive != a) f.SetActive(a);
     MeshletHiZ.enabled = origHiZ;
     if (urp.shadowDistance != origShadowDistance) urp.shadowDistance = origShadowDistance;
-    if (urp.upscalerName != origUpscaler) urp.upscalerName = origUpscaler;
+    if (urp.upscalerName != origUpscaler) upscalerProp.SetValue(urp, origUpscaler);
     if (motionHook != null) RenderPipelineManager.beginCameraRendering -= motionHook;
 }
 
@@ -148,7 +150,11 @@ try
     foreach (var (f, a) in origFeatures) if (a) f.SetActive(false);
     MeshletHiZ.enabled = false;
     if (shadowDistance != origShadowDistance) urp.shadowDistance = shadowDistance;
-    if (upscaler != origUpscaler) urp.upscalerName = upscaler;
+    if (upscaler != origUpscaler)
+    {
+        if (upscalerProp.CanWrite) upscalerProp.SetValue(urp, upscaler);
+        else log.AppendLine($"upscaler={upscaler} 무시: 이 URP 는 upscalerName 을 바꿀 수 없다");
+    }
     log.AppendLine($"dll={MeshShaderNative.dllName} urpLit={MeshletUrpLighting.available} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} " +
                    $"priming {origPriming}→off, features off, HiZ off, reps={reps} warmup={warmup} frames={measureFrames} variants=[{string.Join(",", variants)}] brg={withBrg} lod={useLod} " +
                    $"pass={passKind} upscaler '{urp.upscalerName}' (project '{origUpscaler}')");

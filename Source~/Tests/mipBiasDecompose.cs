@@ -17,6 +17,8 @@ Directory.CreateDirectory(root);
 var sb = new StringBuilder();
 var asset = UniversalRenderPipeline.asset;
 string upWas = asset.upscalerName;
+// URP 17.7 부터 upscalerName 은 읽기 전용이라 프로젝트의 업스케일러로만 잰다
+var upscalerProp = typeof(UniversalRenderPipelineAsset).GetProperty("upscalerName");
 var shader = Shader.Find("HuskyWork/Meshlet Lit");
 var temps = new List<Object>();
 ScriptableRendererFeature ssaoFeature = null;
@@ -114,9 +116,9 @@ try
     camGo.transform.position = center + new Vector3(0.6f, 0.35f, -1f).normalized * 11f;
     camGo.transform.LookAt(center);
     var configs = new (bool shadows, bool ssao)[] { (true, true), (false, true), (true, false), (false, false) };
-    foreach (string up in new[] { upWas, "Bilinear" })
+    foreach (string up in upscalerProp.CanWrite ? new[] { upWas, "Bilinear" } : new[] { upWas })
     {
-        asset.upscalerName = up;
+        if (upscalerProp.CanWrite) upscalerProp.SetValue(asset, up);
         foreach (var cfg in configs)
         {
             acd.renderShadows = cfg.shadows;
@@ -141,7 +143,7 @@ try
 catch (System.Exception e) { sb.AppendLine("EXCEPTION " + e); }
 finally
 {
-    asset.upscalerName = upWas;
+    if (upscalerProp.CanWrite) upscalerProp.SetValue(asset, upWas);
     if (ssaoFeature != null) ssaoFeature.SetActive(ssaoWas);
     ShaderUtil.allowAsyncCompilation = asyncWas;
     for (int i = temps.Count - 1; i >= 0; --i) if (temps[i]) Object.DestroyImmediate(temps[i]);

@@ -31,8 +31,10 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   `MeshletDrawParams` 크기는 그대로라 예전 DLL 과도 맞고, `MeshShaderNative.supportsGBufferTargets` 로 지원 여부를 확인한다.
 
 ### 변경
-- **한 저장소로 Unity 6 과 7 을 함께 지원**: 빌드 결과를 세대별로 나눈다. Unity 7 프로젝트에서 빌드하면 `UnityMeshShaderU7.dll`, `MeshShaderNativeNameU7.cs`,
-  `MeshletUrpLayoutU7.cs`, `MeshletUrpSnapshotU7.compute` 를 쓰고 Unity 6 용 파일은 그대로 둔다. C# 은 `UNITY_7000_0_OR_NEWER` 로 고른다.
+- **한 저장소로 Unity 6 과 7 을 함께 지원**: 빌드 결과를 세대별로 나눈다 — 6000.6 이하 (이름 그대로), 6000.7 (`U67`), Unity 7 (`U7`).
+  예를 들어 Unity 7 프로젝트에서 빌드하면 `UnityMeshShaderU7.dll`, `MeshShaderNativeNameU7.cs`, `MeshletUrpLayoutU7.cs`,
+  `MeshletUrpSnapshotU7.compute` 를 쓰고 다른 세대의 파일은 그대로 둔다. 6000.7 과 Unity 7 은 URP 버전이 둘 다 17.7.0 이지만
+  cbuffer 순서, 직접광 식 (1/PI), 그림자 함수가 달라 따로 빌드한다. 그 세대의 DLL 을 빌드하기 전에는 6000.6 용 DLL 을 쓴다.
 - `build.bat`: 에디터 버전을 `ProjectVersion.txt` 에서, `dxc` / Visual Studio 는 설치된 것에서 찾는다 (`Tools/build_env.py`). 6000.6.9f1 고정 경로 제거.
 
 ### 검증

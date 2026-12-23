@@ -51,7 +51,10 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 목록을 못 읽으면 (URP 버전 변경) false — 프리패스를 넣지 않는다. maxDepth = 프리패스가 그릴 최대 선형 깊이
         /// (Falloff × 1.02 + 반경 × 1.5 × 1.5 + 0.5 m, URP AAOPass 의 반경 배율 1.5 와 half 정밀도 여유). 설정을 못 읽으면 무한대.
         /// </summary>
-        public static bool IsActive(ScriptableRenderer renderer, out string reason, out float maxDepth)
+        public static bool IsActive(ScriptableRenderer renderer, out string reason, out float maxDepth) => IsActive(renderer, null, out reason, out maxDepth);
+
+        /// <summary>camera = 볼륨 (SSAO 볼륨 오버라이드) 을 평가할 카메라. null 이면 현재 볼륨 스택.</summary>
+        public static bool IsActive(ScriptableRenderer renderer, Camera camera, out string reason, out float maxDepth)
         {
             maxDepth = float.PositiveInfinity;
             if (renderer is not UniversalRenderer universal)
@@ -75,7 +78,25 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (f == null || !f.isActive || f.GetType().Name != "ScreenSpaceAmbientOcclusion")
                     continue;
                 // URP AAOPass.Setup 과 같은 조건 (강도 / 반경 / Falloff > 0 이어야 SSAO 패스가 들어간다)
-                if (TryReadSettings(f, out float intensity, out float radius, out float falloff))
+                // URP 17.7+ 는 볼륨 오버라이드만 본다 (기능의 m_Settings 는 남아 있어도 쓰이지 않는다). 볼륨이 있는 17.6 은 재정의가 있을 때만 볼륨.
+                VolumeSource source = ReadVolume(camera, out bool volumeActive, out bool limitedDepth, out float intensity, out float radius, out float falloff);
+                if (source == VolumeSource.Failed)
+                {
+                    reason = "SSAO 켜짐 (볼륨 값을 읽을 수 없음 → 깊이 제한 없이)";
+                    return true;
+                }
+                if (source == VolumeSource.Volume)
+                {
+                    if (!volumeActive)
+                    {
+                        reason = "SSAO 볼륨 강도 / 반경 / Falloff 가 0 (또는 모드 None)";
+                        return false;
+                    }
+                    // GTAO 는 최소 픽셀 반경 때문에 먼 곳일수록 월드 반경이 커진다 → 멀리 있는 가리개도 필요하므로 깊이 제한을 두지 않는다
+                    if (limitedDepth)
+                        maxDepth = falloff * 1.02f + radius * 2.25f + 0.5f;
+                }
+                else if (TryReadSettings(f, out intensity, out radius, out falloff))
                 {
                     if (intensity <= 0f || radius <= 0f || falloff <= 0f)
                     {
@@ -89,6 +110,89 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             reason = "렌더러에 SSAO 기능이 없거나 꺼짐";
             return false;
+        }
+
+        // ---- SSAO 볼륨 오버라이드 (2026-12-23, Unity 7) ----
+        // 형식이 없는 URP 버전에서도 컴파일되도록 리플렉션으로 읽는다 (멤버는 모두 public).
+        // URP 는 beginCameraRendering 뒤에 볼륨을 갱신하므로 이 시점의 VolumeManager 스택은 앞 카메라의 값이다 → 자체 스택에 같은 레이어 / 트리거로 평가한다.
+        enum VolumeSource { None, Volume, Failed }
+
+        static readonly System.Type s_VolumeType = typeof(UniversalRenderer).Assembly.GetType("UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusionVolumeOverride");
+        static readonly MethodInfo s_VolumeIsActive = s_VolumeType?.GetMethod("IsActive", System.Type.EmptyTypes);
+        static readonly MethodInfo s_VolumeIsSsaoMode = s_VolumeType?.GetMethod("IsSSAOMode", System.Type.EmptyTypes);         // URP 17.7+ (볼륨만 씀)
+        static readonly MethodInfo s_VolumeIsStandardMode = s_VolumeType?.GetMethod("IsStandardMode", System.Type.EmptyTypes); // 볼륨이 있는 17.6
+        static readonly PropertyInfo s_VolumeIntensity = s_VolumeType?.GetProperty("intensity");
+        static readonly PropertyInfo s_VolumeRadius = s_VolumeType?.GetProperty("radius");
+        static readonly PropertyInfo s_VolumeFalloff = s_VolumeType?.GetProperty("falloffDistance");
+        static VolumeStack s_Stack;
+        static Camera s_StackCamera; // 이번 beginCameraRendering 에서 s_Stack 을 평가한 카메라 (EndCamera 가 비운다)
+
+        /// <summary>SSAO 볼륨이 없는 URP 이거나, 있으면 필요한 멤버를 모두 읽을 수 있는가 (MeshletUrpReflection 점검).</summary>
+        internal static bool canReadVolume => s_VolumeType == null ||
+            (s_VolumeIsActive != null && (s_VolumeIsSsaoMode ?? s_VolumeIsStandardMode) != null && s_VolumeIntensity != null && s_VolumeRadius != null && s_VolumeFalloff != null);
+
+        static VolumeSource ReadVolume(Camera camera, out bool active, out bool ssaoMode, out float intensity, out float radius, out float falloff)
+        {
+            active = ssaoMode = false;
+            intensity = radius = falloff = 0f;
+            if (s_VolumeType == null)
+                return VolumeSource.None;
+            var manager = VolumeManager.instance;
+            if (!canReadVolume || manager == null || !manager.isInitialized)
+                return VolumeSource.Failed;
+            VolumeStack stack = camera != null ? EvaluateStack(manager, camera) : manager.stack;
+            VolumeComponent volume = stack != null && stack.isValid ? stack.GetComponent(s_VolumeType) : null;
+            if (volume == null)
+                return VolumeSource.Failed;
+            if (s_VolumeIsSsaoMode == null && !volume.AnyPropertiesIsOverridden())
+                return VolumeSource.None; // 17.6: 재정의가 없으면 기능의 설정을 쓴다
+            active = (bool)s_VolumeIsActive.Invoke(volume, null);
+            ssaoMode = (bool)(s_VolumeIsSsaoMode ?? s_VolumeIsStandardMode).Invoke(volume, null);
+            if (s_VolumeIntensity.GetValue(volume) is not VolumeParameter<float> i || s_VolumeRadius.GetValue(volume) is not VolumeParameter<float> r ||
+                s_VolumeFalloff.GetValue(volume) is not VolumeParameter<float> f)
+                return VolumeSource.Failed;
+            intensity = i.value;
+            radius = r.value;
+            falloff = f.value;
+            return VolumeSource.Volume;
+        }
+
+        // URP UniversalRenderPipeline.UpdateVolumeFramework / GetVolumeLayerMaskAndTrigger 와 같은 선택
+        static VolumeStack EvaluateStack(VolumeManager manager, Camera camera)
+        {
+            camera.TryGetComponent(out UniversalAdditionalCameraData data);
+            bool everyFrame = camera.cameraType == CameraType.SceneView || !Application.isPlaying || (data != null && data.requiresVolumeFrameworkUpdate);
+            if (!everyFrame && data != null && data.volumeStack != null && data.volumeStack.isValid)
+                return data.volumeStack; // ViaScripting: 카메라가 들고 있는 스택
+            if (s_StackCamera == camera && s_Stack != null && s_Stack.isValid)
+                return s_Stack; // 같은 카메라의 다른 렌더러가 이미 평가함
+            LayerMask layerMask = 1; // Default
+            Transform trigger = camera.transform;
+            UniversalAdditionalCameraData source = data;
+            if (camera.cameraType == CameraType.SceneView)
+                source = SceneViewVolumeSource(); // Scene 뷰는 게임 카메라의 설정을 따른다
+            if (source != null)
+            {
+                layerMask = source.volumeLayerMask;
+                if (source.volumeTrigger != null)
+                    trigger = source.volumeTrigger;
+            }
+            if (s_Stack == null || !s_Stack.isValid)
+                s_Stack = manager.CreateStack();
+            manager.Update(s_Stack, trigger, layerMask);
+            s_StackCamera = camera;
+            return s_Stack;
+        }
+
+        // MainCamera 태그가 있으면 그 카메라, 없으면 첫 번째 게임 카메라
+        static UniversalAdditionalCameraData SceneViewVolumeSource()
+        {
+            if (Camera.main != null && Camera.main.TryGetComponent(out UniversalAdditionalCameraData main))
+                return main;
+            foreach (Camera other in Camera.allCameras)
+                if ((other.cameraType == CameraType.Game || other.cameraType == CameraType.VR) && other.TryGetComponent(out UniversalAdditionalCameraData data))
+                    return data;
+            return null;
         }
 
         static bool TryReadSettings(ScriptableRendererFeature feature, out float intensity, out float radius, out float falloff)
@@ -190,6 +294,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>MeshletBatcher.OnBeginCamera 끝 (모든 렌더러의 프리패스를 넣은 뒤).</summary>
         internal static void EndCamera(Camera camera)
         {
+            s_StackCamera = null;
             if (s_RequestCamera != camera)
                 return;
             s_RequestCamera = null;

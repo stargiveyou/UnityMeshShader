@@ -149,8 +149,20 @@ namespace HuskyLibs.Rendering.MeshShader
         // 공개 API 로 같은 배치를 다시 계산할 수 없어 (요청 정렬 / 축소 / 빼기가 모두 internal) 패스의 private 필드를 리플렉션으로 읽는다.
         // 패스 Setup 은 그림자 패스들 기록 전에 끝나므로 AfterRenderingShadows 의 RecordRenderGraph 에서는 이번 카메라 값이다.
         const BindingFlags k_Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        // 패스 위치: URP 17.6 = UniversalRenderer.m_AdditionalLightsShadowCasterPass. URP 17.7+ (Unity 6.7 / 7, 2026-12-23) 는 카메라 스택 순번별
+        // ShadowPassGroup 으로 옮겼고, 이번 카메라의 묶음을 UniversalShadowData.shadowPassGroup 에 넣는다.
         static readonly FieldInfo s_AdditionalPass = typeof(UniversalRenderer).GetField("m_AdditionalLightsShadowCasterPass", k_Any);
-        static FieldInfo s_AddSlices, s_AddSliceToLight, s_AddLightToVisible, s_AddShadowParams, s_AddEmpty, s_AddWidth, s_AddHeight;
+        static readonly FieldInfo s_ShadowPassGroup = typeof(UniversalShadowData).GetField("shadowPassGroup", k_Any);
+        static readonly PropertyInfo s_GroupAdditionalPass = s_ShadowPassGroup?.FieldType.GetProperty("additionalLightShadowmapPass", k_Any);
+        static FieldInfo s_AddSlices, s_AddSliceToLight, s_AddLightToVisible, s_AddShadowParams, s_AddEmpty, s_AddMode, s_AddWidth, s_AddHeight;
+
+        static object GetAdditionalPass(UniversalRenderer renderer, UniversalShadowData shadowData)
+        {
+            if (s_AdditionalPass != null)
+                return s_AdditionalPass.GetValue(renderer);
+            object group = s_ShadowPassGroup?.GetValue(shadowData);
+            return group != null ? s_GroupAdditionalPass?.GetValue(group) : null;
+        }
         static bool s_AddFieldsResolved;
         static float s_ReferenceHandedness;
 
@@ -182,12 +194,18 @@ namespace HuskyLibs.Rendering.MeshShader
                 s_AddLightToVisible = passType.GetField("m_AdditionalLightIndexToVisibleLightIndex", k_Any);
                 s_AddShadowParams = passType.GetField("m_AdditionalLightIndexToShadowParams", k_Any);
                 s_AddEmpty = passType.GetField("m_CreateEmptyShadowmap", k_Any);
-                s_AddWidth = passType.GetField("renderTargetWidth", k_Any);
-                s_AddHeight = passType.GetField("renderTargetHeight", k_Any);
+                s_AddMode = passType.GetField("m_ShadowPassMode", k_Any); // URP 17.7+: m_CreateEmptyShadowmap 대신 (DrawGeometry / ReuseCachedAtlas / Empty)
+                s_AddWidth = passType.GetField("renderTargetWidth", k_Any) ?? passType.GetField("m_RenderTargetWidth", k_Any); // 뒤의 것 = Unity 7 이름
+                s_AddHeight = passType.GetField("renderTargetHeight", k_Any) ?? passType.GetField("m_RenderTargetHeight", k_Any);
             }
             return s_AddSlices != null && s_AddSliceToLight != null && s_AddLightToVisible != null && s_AddShadowParams != null &&
-                   s_AddEmpty != null && s_AddWidth != null && s_AddHeight != null;
+                   (s_AddEmpty != null || s_AddMode != null) && s_AddWidth != null && s_AddHeight != null;
         }
+
+        /// <summary>추가 라이트 섀도 슬라이스를 읽는 데 필요한 URP 멤버가 모두 있는가 (MeshletUrpReflection 점검).</summary>
+        internal static bool canReadAdditionalSlices =>
+            (s_AdditionalPass != null || s_GroupAdditionalPass != null) &&
+            ResolveAdditionalFields(typeof(UnityEngine.Rendering.Universal.Internal.AdditionalLightsShadowCasterPass));
 
         /// <summary>
         /// 이번 카메라에서 URP 가 그리는 추가 라이트 섀도 슬라이스 (스폿 1개 / 점 6개씩, 아틀라스 타일) 를 채운다. 없으면 false.
@@ -209,7 +227,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 reason = "URP 추가 라이트 그림자 꺼짐 (에셋/카메라 설정)";
                 return false;
             }
-            if (cameraData.renderer is not UniversalRenderer renderer || s_AdditionalPass?.GetValue(renderer) is not object pass)
+            if (cameraData.renderer is not UniversalRenderer renderer || GetAdditionalPass(renderer, shadowData) is not object pass)
             {
                 reason = "URP 추가 라이트 섀도 패스를 찾을 수 없음 (URP 버전)";
                 return false;
@@ -219,7 +237,13 @@ namespace HuskyLibs.Rendering.MeshShader
                 reason = "URP 추가 라이트 섀도 패스의 필드를 읽을 수 없음 (URP 버전)";
                 return false;
             }
-            if ((bool)s_AddEmpty.GetValue(pass))
+            string mode = s_AddMode?.GetValue(pass)?.ToString();
+            if (mode == "ReuseCachedAtlas")
+            {
+                reason = "URP 가 앞 카메라 패스의 추가 라이트 섀도 아틀라스를 다시 씀 (XR 쿼드 뷰 — 지원 안 함)";
+                return false;
+            }
+            if (mode == "Empty" || (s_AddEmpty != null && (bool)s_AddEmpty.GetValue(pass)))
             {
                 reason = "URP 가 빈 추가 라이트 섀도맵 사용 (그림자 라이트 / 캐스터 없음)";
                 return false;

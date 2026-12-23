@@ -472,8 +472,8 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
   `ThirdParty/meshoptimizer`, `Meshopt/` (에디터 LOD 빌더 `HuskyMeshopt.dll` 소스), `build.bat`, `build_release.bat`. 빌드 결과 / 테스트 / 씬 백업은 뺐다.
 - `Source~/build.bat [DLL 이름]`: 셰이더 (DXC) → DLL (MSVC) → `Plugins/x86_64/` 와 `Runtime/` (생성 C#) 에 쓴다. 에디터가 열려 있으면 로드된 DLL 이
   잠겨 있으므로 새 이름으로 (`build.bat UnityMeshShader_2`). `Source~/build_release.bat` 은 URP 기본 설정으로 `Source~/Build/release` 에만 빌드.
-- 필요: Visual Studio 2022 (MSVC), Windows SDK 10.0.26100 (`dxc.exe`), Unity 6000.6.9f1 (PluginAPI), Python 3. 경로는 `build.bat` 맨 위에
-  고정돼 있으니 다르면 고친다.
+- 필요: Visual Studio (C++ x64 도구), Windows SDK (`dxc.exe`), 프로젝트와 같은 버전의 Unity 에디터 (PluginAPI), Python 3. 경로는
+  `Tools/build_env.py` 가 찾는다 (바꾸려면 환경 변수 `HMS_UNITY_DATA` / `HMS_DXC` / `HMS_VCVARS`).
 - 패키지 폴더에 쓰므로 쓰기 가능한 위치 (`Packages/` 에 임베드) 에서만 쓸 수 있다.
 - `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 을 include 한다. 그 파일이 없는
   프로젝트에서는 빌드가 실패하므로 같은 경로에 두거나, `Shaders/MeshletShaders.hlsl` 목록과 C# 정의 (`Runtime/CustomShaders/VegetationSSS.cs`,

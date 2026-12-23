@@ -10,6 +10,34 @@
 - 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
 -->
 
+## [Unreleased]
+
+Unity 7 (7000.0.0b2, URP 17.7) 대응.
+
+### 수정
+- **추가 라이트 (점 / 스폿) 그림자 드리우기**: URP 17.7 이 섀도 패스를 `UniversalShadowData.shadowPassGroup` 으로 옮기고 필드 이름을 바꿔
+  (`m_ShadowPassMode`, `m_RenderTargetWidth/Height`) meshlet 그림자가 경고 없이 꺼지던 것.
+- **SSAO 프리패스**: URP 17.7 은 렌더러 기능의 설정 대신 볼륨 (`ScreenSpaceAmbientOcclusionVolumeOverride`) 만 본다. 켜짐 / 깊이 제한을 볼륨에서 읽는다
+  (GTAO 는 깊이 제한 없음).
+- **URP Lit PS**: URP 17.7 헤더로 컴파일되지 않던 것. 17.7 부터는 옮겨 적은 식 대신 URP `UniversalFragmentPBR` 를 직접 불러 1/PI 정규화처럼 URP 가 바꾼 식을 따른다.
+  수신 노멀 바이어스 (Unity 7 새 프로젝트의 기본값) 도 적용. 17.6 으로 컴파일한 결과는 그대로.
+- 스냅샷 컴퓨트가 Unity 6.7 에서 `VertexPositionInputs` 로 실패하던 것.
+
+### 추가
+- URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
+
+### 변경
+- `build.bat`: 에디터 버전을 `ProjectVersion.txt` 에서, `dxc` / Visual Studio 는 설치된 것에서 찾는다 (`Tools/build_env.py`). 6000.6.9f1 고정 경로 제거.
+
+### 검증
+- DXC 로 URP Lit PS 와 스냅샷 컴퓨트를 Graphics 저장소의 6000.6 / 6000.7 / master 헤더로 컴파일: 에러 0. 6000.6 의 알파 테스트 PS 는 수정 전과 같은 DXIL.
+- 리플렉션 멤버는 7000.0.0b2 에 내장된 URP 소스와 하나씩 대조.
+
+### 알려진 문제
+- 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.
+- Unity 7 의 새 옵션 중 PCSS 그림자, 노출 (`_EXPOSURE`), 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+- Unity 7 의 Slope-Scale 깊이 바이어스 (새 프로젝트의 기본값) 는 meshlet 그림자 캐스터에 반영되지 않고 예전 고정값 2.5 를 쓴다.
+
 ## [1.1.0] - 2026-12-03
 
 메시 셰이더 처리량: 정점 출력 줄이기 (1 ~ 3단계, 그림 그대로) — 색 / 그림자 / 모션 벡터 패스 시간 단축. 밉 스트리밍 텍스처 캐시 수정.

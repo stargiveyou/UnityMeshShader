@@ -48,7 +48,7 @@ float4 PSRoughProbe(VertexOut v, PrimitiveOut prim, float3 bary : SV_Barycentric
     inputData.positionCS = v.pos;
     inputData.normalWS = normalize(v.normal);
     inputData.viewDirectionWS = viewDirWS;
-    inputData.shadowCoord = MeshletShadowCoord(v.worldPos);
+    inputData.shadowCoord = MeshletShadowCoord(v.worldPos, v.normal);
     inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(v.pos);
     inputData.shadowMask = half4(1, 1, 1, 1);
     inputData.bakedGI = SampleSH(inputData.normalWS);

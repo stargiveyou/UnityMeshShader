@@ -1093,7 +1093,7 @@ namespace HuskyLibs.Rendering.MeshShader
             bool prepass = rayTraced;
             float prepassDepth = rayTraced ? float.PositiveInfinity : 0f; // 0 = 아직 이유 없음
             bool haveBounds = TryGetWorldBounds(out Bounds prepassBounds);
-            if (WantsSsaoPrepass(data.scriptableRenderer, out string ssaoReason, out float ssaoMaxDepth))
+            if (WantsSsaoPrepass(data.scriptableRenderer, camera, out string ssaoReason, out float ssaoMaxDepth))
             {
                 if (!rayTraced && haveBounds && MeshletSsao.BeyondDepth(camera, prepassBounds, ssaoMaxDepth))
                     SetSsaoStatus(camera, $"넣지 않음: 렌더러가 SSAO Falloff 너머 (깊이 > {ssaoMaxDepth:0.#} m)");
@@ -1830,14 +1830,14 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         /// <summary>이 카메라에 SSAO 프리패스를 넣을지 (Lit 뷰 + Auto + 전역 스위치 + 카메라 렌더러에 SSAO 기능 + 새 DLL).</summary>
-        bool WantsSsaoPrepass(ScriptableRenderer renderer, out string reason, out float maxDepth)
+        bool WantsSsaoPrepass(ScriptableRenderer renderer, Camera camera, out string reason, out float maxDepth)
         {
             maxDepth = float.PositiveInfinity;
             if (screenSpaceAmbientOcclusion == MeshletSsaoMode.Off) { reason = "Off"; return false; }
             if (!MeshletSsao.enabled) { reason = "Off (전역 스위치 MeshletSsao.enabled)"; return false; }
             if (debugMode != MeshletDebugMode.Lit) { reason = "Lit 뷰가 아님"; return false; }
             if (!MeshShaderNative.supportsDepthNormals) { reason = "플러그인 DLL 이 예전 버전 (SSAO 프리패스 없음)"; return false; }
-            return MeshletSsao.IsActive(renderer, out reason, out maxDepth);
+            return MeshletSsao.IsActive(renderer, camera, out reason, out maxDepth);
         }
 
         /// <summary>

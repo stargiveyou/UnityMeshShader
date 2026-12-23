@@ -6,6 +6,10 @@
 // 정점 단계는 URP Lit 과 같다 (네이티브 MS 와 같은 월드 위치 / 노멀 / 탄젠트, 바이탄젠트 부호 = tangent.w × 음수 스케일).
 // 네이티브 전용인 것 (LOD 크로스페이드 디더, 인스턴스 틴트, 레이트레이싱 그림자, 디버그 오버레이) 은 여기에 없다.
 
+// Unity 7 URP 의 수신 노멀 바이어스 (새 프로젝트의 기본값, 2026-12-23): 네이티브 PS 처럼 늘 켠다 (캐스터 방식이면 URP 가 값을 0 으로 둔다 → 변형을 늘리지 않음)
+#ifndef _SHADOW_RECEIVER_NORMAL_BIAS
+#define _SHADOW_RECEIVER_NORMAL_BIAS 1
+#endif
 #include "MeshletLitInput.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 #include "MeshletLitShared.hlsl"   // + DBuffer 데칼 텍스처 수 MESHLET_LIT_DBUFFER_MRT (URP 전역 키워드 → 컴파일 상수)
@@ -82,7 +86,9 @@ half4 MeshletLitForwardFragment(MeshletLitVaryings input) : SV_Target
     px.normalWS = input.normalWS;
     px.tangentWS = input.tangentWS;
     bool tangentFrame = (mat.flags & (MAT_NORMAL_MAP | MAT_DETAIL)) != 0;
-#if defined(MAIN_LIGHT_CALCULATE_SHADOWS)
+#if defined(MAIN_LIGHT_CALCULATE_SHADOWS) && defined(SOFT_SHADOW_QUALITY_PCSS)
+    float4 shadowCoord = TransformWorldToShadowCoord(input.positionWS, (mat.flags & MAT_TRANSPARENT) != 0, input.normalWS);   // Unity 7 URP
+#elif defined(MAIN_LIGHT_CALCULATE_SHADOWS)
     float4 shadowCoord = TransformWorldToShadowCoord(input.positionWS);   // _RECEIVE_SHADOWS_OFF / 그림자 없음이면 URP 가 감쇠 1
 #else
     float4 shadowCoord = float4(0, 0, 0, 0);

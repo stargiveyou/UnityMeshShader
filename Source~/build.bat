@@ -5,7 +5,7 @@ rem           location: module = parent folder, Unity project = first folder abo
 rem   1) DXC (Windows SDK, signed via dxil.dll): cube PoC + meshlet AS/MS/PS (+alpha test PS) + instance cull CS + motion vector MS/PS + shadow caster MS/PS -> SM 6.5 DXIL
 rem      (color MS x4: 128 / 64 declared output vertices x with / without meshlet+instance ids; URP Lit / DepthNormals PS also without ids, 2026-12-03;
 rem       step 2: lean opaque variants without the primitive attribute (HMS_LEAN) for color / motion / shadow, motion / shadow MS also 64 declared)
-rem      + URP Lit PS (Shaders\MeshletUrpLit.hlsl compiles the URP 17.6 ShaderLibrary: -HV 2018, URP resources auto-bound to space1,
+rem      + URP Lit PS (Shaders\MeshletUrpLit.hlsl compiles the URP ShaderLibrary of the project: -HV 2018, URP resources auto-bound to space1,
 rem        include paths via directory junctions Build\inc\Packages\... made by Tools\urp_includes.py)
 rem      + Tools\urp_bindings.py: DXC binding dump -> Build\UrpBindingsGenerated.h, Runtime\MeshletUrpLayout.cs, Resources\MeshletUrpSnapshot.compute
 rem      + custom shaders (2026-11-27): Shaders\MeshletShaders.hlsl lists Shaders\Custom\*.hlsl (surface functions selected by shader id);
@@ -30,11 +30,6 @@ set RUNTIME_DIR=%ROOT%..\Runtime
 set BUILD=%ROOT%Build
 rem HMS_BUILD_DIR overrides the intermediate/output folder (build_release.bat: Build\release, used with nodeploy)
 if defined HMS_BUILD_DIR set BUILD=%HMS_BUILD_DIR%
-set DXC="C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe"
-set UNITY_API="C:\Program Files\Unity\Hub\Editor\6000.6.9f1\Editor\Data\PluginAPI"
-set UNITY_DATA=C:\Program Files\Unity\Hub\Editor\6000.6.9f1\Editor\Data
-set VCVARS="C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
-
 rem Unity project root: walk up from this folder (the module may sit at any depth under Assets or Packages)
 set PROJECT_DIR=%ROOT:~0,-1%
 :find_project
@@ -47,6 +42,15 @@ goto :find_project
 echo Unity project root ^(ProjectSettings\ProjectVersion.txt^) not found above %ROOT%
 goto :fail
 :project_found
+
+rem tool paths from the project's editor version (Tools\build_env.py). Overrides: HMS_UNITY_DATA, HMS_DXC, HMS_VCVARS
+set UNITY_VER=
+for /f "usebackq tokens=1,* delims==" %%A in (`python -I "%ROOT%Tools\build_env.py" "%PROJECT_DIR%"`) do set "%%A=%%B"
+if not defined UNITY_VER goto :fail
+set DXC="%DXC%"
+set VCVARS="%VCVARS%"
+set UNITY_API="%UNITY_DATA%\PluginAPI"
+echo Unity %UNITY_VER%: %UNITY_DATA%
 
 if not exist "%BUILD%" mkdir "%BUILD%"
 if not exist "%PLUGIN_DIR%" mkdir "%PLUGIN_DIR%"
@@ -123,7 +127,7 @@ set HIZ=%ROOT%Shaders\MeshletHiZ.hlsl
 rem URP Lit PS: URP ShaderLibrary include junctions, 4 variants (metallic / specular setup x opaque / alpha test)
 python -I "%ROOT%Tools\urp_includes.py" "%BUILD%\inc" "%PROJECT_DIR%" "%UNITY_DATA%" || goto :fail
 set URPLIT=%ROOT%Shaders\MeshletUrpLit.hlsl
-set URPFLAGS=-nologo -HV 2018 -auto-binding-space 1 -O3 -Qstrip_debug -I "%BUILD%\inc" -I "%PROJECT_DIR%"
+set URPFLAGS=-nologo -HV 2018 -D UNITY_VERSION=%UNITY_VER% -auto-binding-space 1 -O3 -Qstrip_debug -I "%BUILD%\inc" -I "%PROJECT_DIR%"
 %DXC% %URPFLAGS% -T ps_6_5 -E PSMeshletUrpLit -Fc "%BUILD%\urp_lit_bindings.txt" -Fo "%BUILD%\ps_urp_lit.cso" "%URPLIT%" || goto :fail
 %DXC% %URPFLAGS% -T ps_6_5 -E PSMeshletUrpLitAlphaTest -Fo "%BUILD%\ps_urp_lit_alphatest.cso" "%URPLIT%" || goto :fail
 %DXC% %URPFLAGS% -D _SPECULAR_SETUP=1 -T ps_6_5 -E PSMeshletUrpLit -Fo "%BUILD%\ps_urp_lit_spec.cso" "%URPLIT%" || goto :fail
@@ -141,7 +145,7 @@ set URP_SNAPSHOT=%BUILD%\MeshletUrpSnapshot.compute
 if /I not "%2"=="nodeploy" set URP_LAYOUT_CS=%RUNTIME_DIR%\MeshletUrpLayout.cs
 if /I not "%2"=="nodeploy" set URP_SNAPSHOT=%ROOT%..\Resources\MeshletUrpSnapshot.compute
 if /I not "%2"=="nodeploy" if not exist "%ROOT%..\Resources" mkdir "%ROOT%..\Resources"
-python -I "%ROOT%Tools\urp_bindings.py" "%BUILD%\urp_lit_bindings.txt" "%BUILD%\UrpBindingsGenerated.h" "%URP_LAYOUT_CS%" "%URP_SNAPSHOT%" "%ROOT%Shaders\MeshletUrpKeywords.hlsl" || goto :fail
+python -I "%ROOT%Tools\urp_bindings.py" "%BUILD%\urp_lit_bindings.txt" "%BUILD%\UrpBindingsGenerated.h" "%URP_LAYOUT_CS%" "%URP_SNAPSHOT%" "%ROOT%Shaders\MeshletUrpKeywords.hlsl" %UNITY_VER% || goto :fail
 echo DXC OK
 
 rem .cso names relative to the build folder: with absolute paths this command passes the cmd 8191 character line limit (2026-12-03)

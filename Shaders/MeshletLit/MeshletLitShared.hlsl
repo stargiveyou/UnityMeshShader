@@ -14,7 +14,8 @@
 // DBuffer 데칼 (_DBUFFER_MRT1/2/3, 2026-12-02): MeshletLitApplyDecals — MeshletLitLighting 이 bakedGI 앞에서 부른다.
 // 머티리얼 옵션 (2026-12-02): 스페큘러 하이라이트 / 환경 반사 끄기, 클리어코트 (Complex Lit), 투명 (알파 출력, Preserve Specular, Multiply) —
 //   조명은 UniversalFragmentPBR 를 옮긴 MeshletLitFragmentPBR 이 키워드 대신 머티리얼 플래그 (MAT_*) 로 분기한다 (네이티브 PS 변형을 늘리지 않으려고).
-//   URP 버전이 바뀌면 Lighting.hlsl UniversalFragmentPBR / LightingPhysicallyBased, GlobalIllumination.hlsl GlobalIllumination /
+//   URP 17.7+ 에서는 옮긴 식 대신 URP UniversalFragmentPBR 를 바로 부른다 (런타임 인자가 생겼다). 아래 옮긴 식은 17.6 이하용이고,
+//   그 범위에서 URP 버전이 바뀌면 Lighting.hlsl UniversalFragmentPBR / LightingPhysicallyBased, GlobalIllumination.hlsl GlobalIllumination /
 //   GlossyEnvironmentReflection 과 다시 맞춘다 (17.6 기준).
 //
 // include 전에: URP Core.hlsl + Lighting.hlsl. 그리고 include 하는 쪽이 정의:
@@ -177,6 +178,9 @@ InputData MeshletLitInputData(MeshletLitPixel p, half3 normalTS, bool tangentFra
     inputData.fogCoord = InitializeInputDataFog(float4(inputData.positionWS, 1.0), 0.0);   // URP 17.6 은 _FOG_FRAGMENT (픽셀 포그)
     inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(p.positionCS);
     inputData.shadowMask = half4(1, 1, 1, 1);                                // SAMPLE_SHADOWMASK (라이트맵 없음)
+#if defined(SOFT_SHADOW_QUALITY_PCSS)
+    inputData.geometricNormalWS = p.normalWS;                                // Unity 7 URP: 추가 라이트 그림자의 수신 노멀 바이어스 (LitForwardPass.hlsl 과 같은 정점 노멀)
+#endif
     return inputData;
 }
 
@@ -325,6 +329,22 @@ half4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint m
     const bool specularHighlightsOff = (mf & MAT_SPECULAR_HIGHLIGHTS_OFF) != 0;
     const bool clearCoat = (mf & (MAT_CLEARCOAT | MAT_CLEARCOAT_MAP)) != 0;
     const bool envOff = (mf & MAT_ENV_REFLECTIONS_OFF) != 0;
+#if defined(URP_LIGHT_ACCUM3)
+    // URP 17.7+ (Unity 6.7 / 7, 2026-12-23): UniversalFragmentPBR 가 키워드 대신 이 값들을 런타임 인자로 받는다 → 옮긴 식 대신 URP 함수를 그대로 부른다.
+    // URP 가 식을 바꿔도 (예: Unity 7 의 직접광 1/PI 정규화) 그 URP 로 컴파일하면 URP Lit 과 같다. 아래 #else 는 17.6 이하.
+    #if defined(_SPECULAR_SETUP)
+    const bool specularSetup = true;
+    #else
+    const bool specularSetup = false;
+    #endif
+    #if defined(_RECEIVE_SHADOWS_OFF)
+    const bool receiveShadows = false;
+    #else
+    const bool receiveShadows = true;   // 네이티브: 메인 라이트는 섀도 좌표 z = 2 로 끈다 (MeshletShadowCoord)
+    #endif
+    return half4(UniversalFragmentPBR(inputData, surfaceData, specularSetup, !specularHighlightsOff, (mf & MAT_ALPHA_PREMULTIPLY) != 0,
+                                      clearCoat, receiveShadows, (mf & MAT_TRANSPARENT) != 0, !envOff));
+#else
     BRDFData brdfData;
 
     // NOTE: can modify "surfaceData"...
@@ -414,6 +434,7 @@ half4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint m
 #else
     return CalculateFinalColor(lightingData, surfaceData.alpha);
 #endif
+#endif // URP_LIGHT_ACCUM3
 }
 
 // LitPassFragment: ApplyDecalToSurfaceData (_DBUFFER) → InitializeBakedGIData → UniversalFragmentPBR + MixFog.

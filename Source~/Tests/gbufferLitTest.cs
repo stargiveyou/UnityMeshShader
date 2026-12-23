@@ -1,12 +1,12 @@
 // URP G-buffer material shader test (unity script eval, EDIT mode, 2026-12-23). Needs URP and a DLL with PSMeshletUrpGBuffer, no scene or project assets.
-// Same torus, same material, same place, in a Deferred+ camera: MeshRenderer (URP LitGBufferPass) against MeshletRenderer.drawInGBuffer.
+// Same torus, same material, same place, in a Deferred+ camera: MeshRenderer (URP LitGBufferPass) against MeshletRenderer.shadingPath = GBuffer.
 //   V1 every G-buffer target (albedo + flags, specular + occlusion, normal + smoothness, lighting, depth, rendering layers) per pixel
 //   V2 final image after URP's deferred lighting (also proves the stencil value: URP lights only pixels marked as Lit)
 //   V3 the shader variants of one material (default, with ids, without lean) write identical bytes
 //   V4 the same materials in a Forward+ camera: MeshRenderer against meshlets drawn forward (Rendering Layers off except in the last case)
-//   V5 a Forward+ camera has no G-buffer: nothing is drawn, the plugin reports no failure
+//   V5 a Forward+ camera has no G-buffer: shadingPath = GBuffer draws the same image as Forward, the plugin reports no failure
 // Cases: metallic / specular setup x opaque / alpha test, highlights + reflections off, receive shadows off, Accurate G-buffer Normals, rendering layers.
-// Lights: directional + point light with shadows, box projected reflection probe over half of the object, sky ambient. SSAO / decals are not in this test.
+// Lights: directional + point light with shadows, box projected reflection probe over half of the object, sky ambient. SSAO / decals: gbufferPassTest.cs.
 // Uses temporary copies of the active URP asset and its renderer (QualitySettings.renderPipeline is set while it runs and restored at the end).
 // Output: report (returned + %TEMP%/hms-gbufferlit/report.txt), final images and x16 differences alongside.
 using UnityEngine;
@@ -19,7 +19,6 @@ using HuskyLibs.Rendering.MeshShader;
 using System;
 using System.IO;
 using System.Text;
-using System.Reflection;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Object = UnityEngine.Object;
@@ -110,8 +109,6 @@ void Check(bool ok, string text)
     log.AppendLine((ok ? "ok   " : "FAIL ") + text);
 }
 
-const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-FieldInfo drawInGBuffer = typeof(MeshletRenderer).GetField("drawInGBuffer", Any), gbufferStatus = typeof(MeshletRenderer).GetField("gbufferStatus", Any);
 var temps = new List<Object>();
 T Temp<T>(T o) where T : Object { o.hideFlags = HideFlags.DontSave; temps.Add(o); return o; }
 RenderPipelineAsset pipelineWas = QualitySettings.renderPipeline;
@@ -380,7 +377,7 @@ try
 
     (byte[][] targets, Color32[] final) Shot(bool meshRenderer, bool meshlet, bool gbuffer, int diag = 0)
     {
-        drawInGBuffer.SetValue(mrB, gbuffer);
+        mrB.shadingPath = gbuffer ? MeshletShadingPath.GBuffer : MeshletShadingPath.Forward;
         goA.SetActive(meshRenderer);
         goB.SetActive(meshlet);
         HmsGBufferDiag.Set(diag);
@@ -424,7 +421,7 @@ try
         var none = Shot(false, false, false);
         var a = Shot(true, false, false);
         var b = Shot(false, true, true);
-        string status = (string)gbufferStatus.GetValue(mrB);
+        string status = mrB.shadingPathStatus;
         Check(a.targets.Length == expectedTargets && b.targets.Length == expectedTargets, $"{label}: {a.targets.Length} G-buffer targets, want {expectedTargets} ('{status}')");
         if (a.targets.Length < 5 || b.targets.Length != a.targets.Length) return;
         // 물체 픽셀 = 물체가 없을 때와 깊이가 다른 픽셀 (둘 중 하나라도)
@@ -492,18 +489,13 @@ try
         Check(psnr >= MinFinalPsnr, $"{label}: Forward+ camera, drawn forward: final image PSNR {psnr:0.0} dB (max {max}/255)");
     }
 
-    // Forward+ 카메라에는 G 버퍼가 없다 → 그리지 않는다
+    // Forward+ 카메라에는 G 버퍼가 없다 → GBuffer 로 정해도 Forward 로 그린다
     UsePipeline(RenderingMode.ForwardPlus, false, false);
     ulong failsBefore = MeshShaderNative.failCount;
-    var empty = Shot(false, false, false);
-    var skipped = Shot(false, true, true);
-    int changed = 0;
-    for (int i = 0; i < W * H; i++) if (empty.final[i].r != skipped.final[i].r || empty.final[i].g != skipped.final[i].g || empty.final[i].b != skipped.final[i].b) changed++;
-    // 그림자 패스는 그대로라 바닥의 그림자는 생긴다 → 물체가 그려지면 바뀔 하늘 (검은 배경) 픽셀만 본다
-    int sky = 0;
-    for (int i = 0; i < W * H; i++) if (empty.final[i].r + empty.final[i].g + empty.final[i].b == 0 && skipped.final[i].r + skipped.final[i].g + skipped.final[i].b != 0) sky++;
-    Check(empty.targets.Length == 0 && sky == 0 && MeshShaderNative.failCount == failsBefore,
-        $"Forward+ camera: {empty.targets.Length} G-buffer targets, meshlet pixels over the background {sky}, changed pixels (its shadow) {changed}, '{gbufferStatus.GetValue(mrB)}'");
+    var forward = Shot(false, true, false);
+    var fallback = Shot(false, true, true);
+    Check(fallback.targets.Length == 0 && MemoryMarshal.AsBytes(fallback.final.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(forward.final.AsSpan())) && MeshShaderNative.failCount == failsBefore,
+        $"Forward+ camera, shadingPath = GBuffer: {fallback.targets.Length} G-buffer targets, same image as Forward, '{mrB.shadingPathStatus}'");
 }
 catch (Exception e)
 {

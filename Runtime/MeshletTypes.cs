@@ -398,6 +398,19 @@ namespace HuskyLibs.Rendering.MeshShader
         Off = 1,
     }
 
+    /// <summary>
+    /// MeshletRenderer.shadingPath (2026-12-24): 불투명 머티리얼을 어느 방식으로 셰이딩하는가. 투명 머티리얼은 늘 Forward.
+    /// Auto = 카메라의 URP 렌더러가 Deferred / Deferred+ 면 G 버퍼에 그려 URP 의 Deferred 조명을 받고, 아니면 Forward. G 버퍼로 나타낼 수 없는 것
+    /// (Unlit / 클리어코트 머티리얼, 디버그 뷰) 과 레이트레이싱 그림자를 받는 렌더러는 Deferred 카메라에서도 Forward.
+    /// Forward = 늘 Forward. GBuffer = Auto 와 같지만 레이트레이싱 그림자를 포기하고 G 버퍼에 그린다 (섀도맵 그림자).
+    /// </summary>
+    public enum MeshletShadingPath
+    {
+        Auto = 0,
+        Forward = 1,
+        GBuffer = 2,
+    }
+
     /// <summary>MeshletDrawParams.passKind (UnityMeshShader.cpp kPass*).</summary>
     public enum MeshletPassKind : uint
     {
@@ -409,7 +422,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>
         /// G 버퍼 (2026-12-23): 색 타깃 여러 개 + 깊이 + 스텐실 쓰기. 타깃은 MeshletGBufferParams 로 넘긴다 (MeshletDrawParams.colorBuffer1).
         /// 셰이더 = URP LitGBufferPass 와 같은 값을 쓰는 PS (URP Lit 머티리얼 / 커스텀 셰이더, urpFrame / urpPerDraw 필요) 또는 진단용 정해진 값
-        /// (MeshletGBufferParams.k_FlagTestPattern). MeshletRenderer 는 아직 테스트에서만 쓴다 (MeshletRenderer.drawInGBuffer).
+        /// (MeshletGBufferParams.k_FlagTestPattern). MeshletRenderer.shadingPath 가 고른다.
         /// </summary>
         GBuffer = 4,
     }

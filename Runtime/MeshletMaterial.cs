@@ -538,6 +538,16 @@ namespace HuskyLibs.Rendering.MeshShader
         public static bool IsTransparent(Material m) =>
             m != null && ((m.HasProperty(k_Surface) && m.GetFloat(k_Surface) > 0.5f) || m.renderQueue > (int)RenderQueue.GeometryLast);
 
+        /// <summary>
+        /// 불투명일 때 G 버퍼로 나타낼 수 있는 머티리얼인가 (2026-12-24, 투명은 보지 않는다): Unlit 은 조명을 받지 않고, 클리어코트는 G 버퍼에 자리가 없다
+        /// (URP Complex Lit 도 Forward 로 그린다). 렌더러가 카메라마다 부르는 가벼운 판정 — 조건은 Read 의 Unlit / ClearCoat 플래그와 같다.
+        /// </summary>
+        public static bool FitsGBuffer(Material m)
+        {
+            ShaderKind kind = m != null && m.shader != null ? KindOf(m.shader) : null;
+            return kind == null || !(kind.unlit || (kind.urpLit && (m.IsKeywordEnabled("_CLEARCOAT") || m.IsKeywordEnabled("_CLEARCOATMAP"))));
+        }
+
         /// <summary>MeshletDrawParams.blendState: 블렌드 켬 | 깊이 쓰기 끔 | Unity BlendMode × 4 | BlendOp (UnityMeshShader.cpp kBlendState*).</summary>
         public static uint PackBlendState(int src, int dst, int srcAlpha, int dstAlpha, int op, bool zWrite)
         {

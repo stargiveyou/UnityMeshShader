@@ -3,7 +3,7 @@
 // 지금까지는 MeshletRenderer 마다 색 / 모션 벡터 / 그림자 패스를 따로 넣었다 (렌더러 1,000개 = 패스 수천 개, 이벤트 수천 개).
 // 배처는 beginCameraRendering 을 혼자 구독하고, 그리는 설정이 같은 렌더러들을 "그룹"으로 묶어 그룹마다 한 번만 그린다.
 //  - 그룹 키 (Key): 에셋(+버전), 머티리얼 목록, 서브메시 표시, 디버그 뷰, 와이어/프러스텀/콘 컬링/통계, Scene 뷰 표시, 패스 이벤트,
-//    모션 벡터, 깊이 텍스처 갱신, 그림자 드리우기/받기/프록시, 레이어. 키가 같으면 드로우 빌더의 결과가 변환만 빼고 같다.
+//    셰이딩 경로 (Forward / G 버퍼), 모션 벡터, 깊이 텍스처 갱신, 그림자 드리우기/받기/프록시, 레이어. 키가 같으면 드로우 빌더의 결과가 변환만 빼고 같다.
 //  - 대상: batching 켬 + GPU 인스턴싱 Off + Highlight / Freeze Culling 꺼짐 (렌더러 단위 디버그 기능). 같은 키가 2개 이상일 때만 묶는다
 //    (혼자면 예전과 똑같이 그린다 — 기존 결과 바이트 동일 유지).
 //  - 그리기: 그룹의 첫 멤버(리더)가 그룹 전체를 그린다. 그룹 인스턴스 버퍼 = 멤버마다 월드 행렬 1개 (현재 + 이전 = 모션 벡터),
@@ -139,6 +139,7 @@ namespace HuskyLibs.Rendering.MeshShader
             MeshletUrpReflection.CheckOnce(); // URP 내부 멤버가 없어진 버전이면 콘솔에 한 번 알린다 (2026-12-23)
             Regroup();
             GeometryUtility.CalculateFrustumPlanes(camera, s_CameraPlanes);
+            MeshletGBuffer.BeginCamera(camera); // Deferred 카메라인가 (2026-12-24) — 렌더러 BeginCamera 가 셰이딩 경로를 정할 때 쓴다
             // 레이트레이싱 그림자의 URP 수신자 (2026-11-30): 키워드를 되돌리는 패스를 스냅샷 / 색 패스보다 먼저 넣는다
             MeshletRayTracing.BeginCamera(camera);
             MeshletHiZ.BeginCamera(camera); // HiZ 오클루전 (2026-11-27): 이번 카메라의 빌드 번호 — 렌더러 BeginCamera 가 참여
@@ -178,6 +179,8 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             // 모든 1차 색 패스 뒤 (같은 이벤트): HiZ 빌드 → 참여 렌더러의 2차 패스
             MeshletHiZ.EndCamera(camera);
+            // Deferred: G 버퍼에 그린 meshlet 의 깊이를 조명이 읽는 _CameraDepthTexture 로 (HiZ 2차 뒤, 같은 이벤트)
+            MeshletGBuffer.EndCamera(camera);
             // 모든 SSAO 프리패스 뒤 (같은 이벤트): 깊이 프라이밍이면 카메라 깊이 첨부 → _CameraDepthTexture 다시 복사
             MeshletSsao.EndCamera(camera);
             // 레이트레이싱 그림자 (2026-11-28): 받는 렌더러가 있으면 가속 구조를 맞추고, 프리패스 / 깊이 복사 뒤 (같은 이벤트) 에 그림자 패스
@@ -255,6 +258,7 @@ namespace HuskyLibs.Rendering.MeshShader
             readonly MeshletDebugMode m_DebugMode;
             readonly int m_Bools; // 비트: wireframe, frustum, cone, stats, sceneView, depthRefresh, receive, proxy, occlusion (HiZ), SSAO 프리패스, 레이트레이싱
             readonly RenderPassEvent m_PassEvent;
+            readonly MeshletShadingPath m_ShadingPath;
             readonly MeshletMotionVectorMode m_MotionVectors;
             readonly ShadowCastingMode m_ShadowCasting;
             readonly int m_Layer;
@@ -278,6 +282,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 m_DebugMode = r.debugMode;
                 m_Bools = PackBools(r);
                 m_PassEvent = r.passEvent;
+                m_ShadingPath = r.shadingPath;
                 m_MotionVectors = r.motionVectors;
                 m_ShadowCasting = r.shadowCasting;
                 m_Layer = r.gameObject.layer;
@@ -296,6 +301,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 h.Add(m_DebugMode);
                 h.Add(m_Bools);
                 h.Add(m_PassEvent);
+                h.Add(m_ShadingPath);
                 h.Add(m_MotionVectors);
                 h.Add(m_ShadowCasting);
                 h.Add(m_Layer);
@@ -319,7 +325,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public bool Matches(MeshletRenderer r)
             {
                 if (r.asset != m_Asset || r.asset == null || r.asset.version != m_AssetVersion) return false;
-                if (r.debugMode != m_DebugMode || PackBools(r) != m_Bools || r.passEvent != m_PassEvent) return false;
+                if (r.debugMode != m_DebugMode || PackBools(r) != m_Bools || r.passEvent != m_PassEvent || r.shadingPath != m_ShadingPath) return false;
                 if (r.motionVectors != m_MotionVectors || r.shadowCasting != m_ShadowCasting || r.gameObject.layer != m_Layer) return false;
                 if (r.lodMode != m_LodMode || r.lodPixelError != m_LodPixelError || r.lodForceLevel != m_LodForceLevel) return false;
                 if (r.lodCrossFade != m_LodCrossFade || r.lodCrossFadeWidth != m_LodCrossFadeWidth) return false;
@@ -339,7 +345,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (ReferenceEquals(this, o)) return true;
                 if (o == null || o.m_Hash != m_Hash) return false;
                 if (o.m_Asset != m_Asset || o.m_AssetVersion != m_AssetVersion || o.m_DebugMode != m_DebugMode || o.m_Bools != m_Bools ||
-                    o.m_PassEvent != m_PassEvent || o.m_MotionVectors != m_MotionVectors || o.m_ShadowCasting != m_ShadowCasting || o.m_Layer != m_Layer ||
+                    o.m_PassEvent != m_PassEvent || o.m_ShadingPath != m_ShadingPath || o.m_MotionVectors != m_MotionVectors || o.m_ShadowCasting != m_ShadowCasting || o.m_Layer != m_Layer ||
                     o.m_LodMode != m_LodMode || o.m_LodPixelError != m_LodPixelError || o.m_LodForceLevel != m_LodForceLevel || o.m_RenderingLayers != m_RenderingLayers ||
                     o.m_LodCrossFade != m_LodCrossFade || o.m_LodCrossFadeWidth != m_LodCrossFadeWidth)
                     return false;

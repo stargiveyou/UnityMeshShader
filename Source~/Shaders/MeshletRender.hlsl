@@ -1588,10 +1588,26 @@ float2 MeshletParallaxUV(VertexOut v, float2 uv)
     return uv + height * (vt.xy / vt.z);
 }
 
+// 깊이-노멀 프리패스의 출력 (2026-12-24): 노멀 그대로 (SNorm 텍스처). Deferred 렌더러의 Accurate G-buffer Normals 면 (D.urpFlags bit9 =
+// MeshletUrpLit.hlsl URP_FLAG_GBUFFER_NORMALS_OCT) 노멀 텍스처가 UNorm 이라 URP 의 옥타헤드럴 인코딩 (core Packing.hlsl 의 PackNormalOctQuadEncode →
+// PackFloat2To888) 과 같은 값으로 쓴다. 이 파일은 URP 셰이더를 include 하지 않으므로 식을 옮겼다.
+float4 DepthNormalsOutput(float3 normalWS)
+{
+    if ((D.urpFlags & 512u) == 0u)
+        return float4(normalWS, 0.0);
+    float3 n = normalWS * rcp(max(dot(abs(normalWS), 1.0), 1e-6));
+    float t = saturate(-n.z);
+    float2 oct = n.xy + float2(n.x >= 0.0 ? t : -t, n.y >= 0.0 ? t : -t);
+    uint2 i = (uint2)(saturate(oct * 0.5 + 0.5) * 4095.5);
+    uint2 hi = i >> 8;
+    uint2 lo = i & 255u;
+    return float4(float3(lo, hi.x | (hi.y << 4)) / 255.0, 0.0);
+}
+
 float4 DepthNormalsShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace)
 {
     float2 uv = MeshletParallaxUV(v, v.uv * D.baseMapST.xy + D.baseMapST.zw);
-    return float4(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), 0.0);
+    return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace));
 }
 
 float4 DepthNormalsShadeAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace)
@@ -1604,7 +1620,7 @@ float4 DepthNormalsShadeAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary, b
         bool parallax = MeshletShaderId() == 0u && (D.materialFlags & MAT_PARALLAX) != 0;
         clip((parallax ? SampleBase(uv).alpha : MeshletAlpha(v.uv)) - D.alphaCutoff);
     }
-    return float4(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), 0.0);
+    return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace));
 }
 
 float4 PSMeshletDepthNormals(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target

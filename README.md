@@ -11,7 +11,7 @@ Unity 6.6 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (
 | 항목 | 값 |
 |---|---|
 | Unity | 6000.6.9f1 에서 검증. Unity 6000.7 과 Unity 7 은 URP 17.7 헤더로 셰이더 컴파일만 확인했고 실제 에디터에서는 아직 확인하지 않았습니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 / Unity 7) 로 따로 두며, Unity 7 에서는 `Source~/build.bat` 으로 DLL 을 다시 빌드해야 URP Lit 과 밝기가 맞습니다 (직접광에 1/PI 가 추가됨) |
-| URP | 17.6 (Forward+) |
+| URP | 17.6 (Forward+, Deferred / Deferred+) |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |
 | GPU | Mesh Shader Tier 1 + Shader Model 6.5 (NVIDIA Turing 이후, AMD RDNA2 이후, Intel Arc). 레이트레이싱 그림자는 DXR 1.1. 검증은 RTX 3070 Ti |
@@ -47,6 +47,8 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **인스턴싱**: GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (`SetInstanceTransforms` / 색 / 숨김 — 바뀐 범위만 업로드), 같은 설정 렌더러 자동 배칭
 - **URP Lit 셰이딩**: URP 17.6 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,
   렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스, 업스케일 중 URP 전역 밉 바이어스
+- **디퍼드 렌더러**: 카메라의 URP 렌더러가 Deferred / Deferred+ 면 불투명 머티리얼을 URP G 버퍼에 그립니다 (`shadingPath` = Auto).
+  Unlit / 클리어코트 / 투명 머티리얼, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러는 같은 카메라에서 Forward 로 그립니다
 - **머티리얼 옵션**: 투명 (Surface Type / Blend Mode / Preserve Specular — 투명 패스에서 렌더러 단위 뒤→앞 정렬), 스페큘러 하이라이트 / 환경 반사 끄기,
   클리어코트 (URP Complex Lit)
 - **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그, 투명)

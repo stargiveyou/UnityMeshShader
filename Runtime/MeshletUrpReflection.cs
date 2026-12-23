@@ -48,7 +48,7 @@ namespace HuskyLibs.Rendering.MeshShader
             Need(MeshletShadows.canReadAdditionalSlices, "AdditionalLightsShadowCasterPass 의 섀도 슬라이스: 점 / 스폿 라이트에 meshlet 그림자가 생기지 않음");
             Need(Has(typeof(UniversalRenderPipelineAsset), "softShadowQuality"), "UniversalRenderPipelineAsset.softShadowQuality: 소프트 섀도 품질이 에셋 설정과 다를 수 있음");
             Need(Has(typeof(ScriptableRenderer), "m_RendererFeatures"), "ScriptableRenderer.m_RendererFeatures: SSAO / 데칼 / 레이트레이싱 수신자 연동이 꺼짐");
-            Need(Has(typeof(UniversalRenderer), "renderingModeActual"), "UniversalRenderer.renderingModeActual: 디퍼드 렌더러를 구분하지 못함");
+            Need(Has(typeof(UniversalRenderer), "renderingModeActual"), "UniversalRenderer.renderingModeActual: Deferred 카메라에서도 meshlet 을 Forward 로 그림");
             Need(MeshletSsao.canReadVolume, "ScreenSpaceAmbientOcclusionVolumeOverride: SSAO 프리패스의 깊이 제한이 꺼짐");
 
             Need(MeshletUrpLighting.canReadExposure, "UniversalResourceData.exposureMultiplier: Use Exposure 가 켜져 있으면 meshlet 밝기가 URP Lit 과 다름");

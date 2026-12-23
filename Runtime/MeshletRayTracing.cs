@@ -40,7 +40,8 @@
 //   URP 수신자: 플레이어 빌드는 URP 가 _MAIN_LIGHT_SHADOWS_SCREEN 변형을 지우지 않아야 한다 — 빌드에 든 렌더러 하나에 URP Screen Space
 //   Shadows 기능을 켠다 (카메라가 쓰는 렌더러여도 된다: 그때는 그림자 패스가 URP 의 화면 공간 그림자 패스 뒤에 돌아 텍스처를 바꿔 건다).
 //   변형이 빌드에 있는지는 처음 걸 때 탐침 셰이더 (Resources/MeshletRtVariantProbe) 로 확인하고, 없으면 경고를 남기고 걸지 않는다
-//   (걸면 URP 가 오류 없이 섀도맵 변형으로 그린다). 디퍼드는 지원하지 않는다.
+//   (걸면 URP 가 오류 없이 섀도맵 변형으로 그린다). 디퍼드는 지원하지 않는다
+//   (디퍼드 카메라에서 받는 meshlet 은 G 버퍼 대신 Forward 로 그린다 — MeshletRenderer.shadingPath).
 
 using System;
 using System.Collections.Generic;
@@ -379,7 +380,6 @@ namespace HuskyLibs.Rendering.MeshShader
         static bool s_Subscribed;
         const BindingFlags k_Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
         static readonly FieldInfo s_RendererFeatures = typeof(ScriptableRenderer).GetField("m_RendererFeatures", k_Any);
-        static readonly PropertyInfo s_RenderingModeActual = typeof(UniversalRenderer).GetProperty("renderingModeActual", k_Any);
 
         /// <summary>
         /// MeshletBatcher.OnBeginCamera 처음 (URP 전역 값 스냅샷 / 렌더러 패스보다 먼저): URP 수신자에게 걸 카메라면 되돌리는 패스를 먼저 넣는다
@@ -424,7 +424,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 return false;
             var data = camera.GetUniversalAdditionalCameraData();
             if (data == null || data.scriptableRenderer is not UniversalRenderer universal) { reason = "UniversalRenderer 가 아님"; return false; }
-            if (s_RenderingModeActual != null && s_RenderingModeActual.GetValue(universal) is RenderingMode mode && mode.ToString().StartsWith("Deferred"))
+            if (MeshletGBuffer.IsDeferred(universal))
             {
                 reason = "디퍼드 렌더링 (지원 안 함)";
                 return false;

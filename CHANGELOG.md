@@ -29,14 +29,21 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
 - **G 버퍼 패스의 플러그인 기반** (`MeshletPassKind.GBuffer`, 디퍼드 지원 1 단계): 한 번에 색 타깃 7 개까지 묶고 스텐실을 쓴다. 타깃 번호의 뜻은 고정
   (`MeshletGBufferTarget`)이고 URP 구성에 없는 타깃은 비워 둔다. URP 17.6 과 17.7 의 G 버퍼 포맷 / 스텐실 비트가 같아 두 버전이 같은 코드를 쓴다.
-  `MeshletRenderer` 는 아직 이 패스를 쓰지 않아 화면은 달라지지 않는다.
   `MeshletDrawParams` 크기는 그대로라 예전 DLL 과도 맞고, `MeshShaderNative.supportsGBufferTargets` 로 지원 여부를 확인한다.
 - **G 버퍼용 URP Lit 셰이더** (`PSMeshletUrpGBuffer`, 디퍼드 지원 2 단계): URP `LitGBufferPass` 와 같은 값 (알베도와 머티리얼 플래그, 스페큘러 / 반사율과 AO,
   노멀과 스무스니스, 이미션 + 간접광, 깊이, 렌더링 레이어, 섀도 마스크) 을 쓴다. Metallic / Specular × 불투명 / 알파 테스트, 커스텀 셰이더, DBuffer 데칼, 노출,
   Accurate G-buffer Normals 를 따른다. 표면 계산은 Forward 셰이더와 같은 함수다. Unlit, 클리어코트, 투명 머티리얼은 G 버퍼에 넣지 않는다.
   `build.bat` 이 이 셰이더의 URP 리소스 번호를 Forward 셰이더의 목록에 맞춰 준다 (`urp_bindings.py`). 맞출 수 없으면 빌드를 멈춘다.
-  렌더러의 G 버퍼 패스는 내부 테스트 스위치 (`MeshletRenderer.drawInGBuffer`, 기본 꺼짐) 뿐이라 화면은 달라지지 않는다.
   지원 여부는 `MeshShaderNative.supportsUrpGBuffer`.
+- **디퍼드 렌더러 지원** (`MeshletRenderer.shadingPath`, 디퍼드 지원 3 단계): 기본값 Auto 는 카메라의 URP 렌더러가 Deferred / Deferred+ 면 불투명 머티리얼을
+  G 버퍼에 그려 URP 의 디퍼드 조명을 받고, 아니면 지금처럼 Forward 로 그린다. **디퍼드 렌더러를 쓰는 프로젝트는 화면이 달라진다** — 예전 방식은 `Forward`
+  (렌더러마다) 또는 `MeshletGBuffer.enabled = false` (전체).
+  - HiZ 2 단계 컬링 (G 버퍼 단계에서 URP 물체의 깊이까지 넣어 만든다), 자동 배칭, 모션 벡터, DBuffer / G 버퍼 데칼, Decal Layers, 렌더링 레이어를 그대로 쓴다.
+  - 디퍼드 카메라에서 SSAO / GTAO 에 meshlet 이 보인다 (전에는 넣지 않았다). Accurate G-buffer Normals 의 노멀 인코딩도 맞춘다.
+  - 디퍼드 조명이 읽는 `_CameraDepthTexture` 를 meshlet 을 그린 뒤 카메라마다 한 번 다시 복사한다.
+  - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 머티리얼이 하나라도 있는 렌더러, 투명 머티리얼, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
+    (`GBuffer` 로 정하면 레이트레이싱 그림자 대신 섀도맵).
+  - 셰이더가 바뀌어 DLL 을 다시 빌드해야 한다.
 - Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
   Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.
 - Unity 7 의 **Slope-Scale 깊이 바이어스**: meshlet 그림자 캐스터가 고정값 2.5 대신 URP 가 라이트마다 구한 경사 바이어스를 쓴다. 17.6 이하는 2.5 그대로.

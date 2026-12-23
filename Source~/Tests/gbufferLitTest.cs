@@ -272,7 +272,12 @@ try
     MeshletUrpLighting.enabled = true;
     RenderPipelineManager.beginCameraRendering += OnBegin;
 
-    var origin = new Vector3(3000f, 200f, 3000f);
+    // 원점 근처에서 비교한다. 원점에서 수 km 떨어지면 월드 좌표의 float 오차로 MeshRenderer 와 meshlet 의 픽셀 몇 개가 달라진다
+    // (Forward 로 그려도 같다. (3000, 200, 3000) 에서 최종 화면 57.9 dB, 원점에서 84.3 dB — Unity 7000.0.0b2)
+    var origin = Vector3.zero;
+    int others = Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude).Length;
+    if (others > 0)
+        log.AppendLine($"note: the open scene has {others} renderers of its own - run this in an empty scene");
     var rt = Temp(new RenderTexture(W, H, 24, RenderTextureFormat.ARGB32) { antiAliasing = 1 });
     rt.Create();
     var camGo = Temp(new GameObject("HMS_GBufferLit_Camera"));
@@ -437,9 +442,10 @@ try
             Check(bad <= MaxBadPixels, $"{label}: target {i} {(i < 5 ? names[i] : "layers / mask")} {formats[i]} differs in {bad:0.000} % of the pixels, PSNR {psnr:0.0} dB");
         }
         double final = FinalPsnr(a.final, b.final, pixels, out int max);
-        var forward = Shot(false, true, false); // 참고: 지금까지처럼 G 버퍼 뒤에 Forward 로 그린 meshlet
+        var forward = Shot(false, true, false); // 지금까지처럼 G 버퍼 뒤에 Forward 로 그린 meshlet
         double forwardPsnr = FinalPsnr(a.final, forward.final, pixels, out int forwardMax);
-        Check(final >= MinFinalPsnr, $"{label}: final image PSNR {final:0.0} dB (max {max}/255), the same meshlets drawn forward: {forwardPsnr:0.0} dB (max {forwardMax})");
+        Check(final >= MinFinalPsnr, $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
+        Check(forwardPsnr >= MinFinalPsnr, $"{label}: the same meshlets drawn forward: final image PSNR {forwardPsnr:0.0} dB (max {forwardMax}/255)");
         foreach (int diag in clip ? new[] { ForceIds } : new[] { ForceIds, NoLean })
         {
             var v = Shot(false, true, true, diag);

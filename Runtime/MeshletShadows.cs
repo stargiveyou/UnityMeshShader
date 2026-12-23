@@ -26,6 +26,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public Vector4 plane0, plane1, plane2, plane3; // 슬라이스 측면 평면 (좌, 우, 아래, 위), xyz·p + w >= 0 이면 안쪽
         public Vector4 farPlane;           // 슬라이스 먼 평면 (빛에서 가장 먼 쪽). 근평면은 쓰지 않는다 (빛 쪽 캐스터는 근평면에 붙여 그림)
         public Vector4 shadowBias;         // URP _ShadowBias (x 깊이, y 노멀 — 월드 단위)
+        public float slopeBias;            // 하드웨어 경사 바이어스 (URP 17.7+ 는 라이트마다, 2026-12-23). 0 = 예전 고정값 2.5
         // ---- 추가 라이트 (점 / 스폿) 슬라이스 (2026-11-27, TryGetAdditionalSlices) ----
         public bool punctual;              // 점 / 스폿 라이트 (원근 슬라이스, 빛 방향 = 라이트 위치 − 정점, 근평면 클램프 없음)
         public Vector3 lightPosition;      // URP _LightPosition
@@ -45,6 +46,26 @@ namespace HuskyLibs.Rendering.MeshShader
 
     public static class MeshletShadows
     {
+        // 경사 바이어스 (URP 17.7+, 2026-12-23): Depth Bias Mode 가 Slope Scale 이면 URP 캐스터는 라이트의 바이어스와 소프트 섀도 커널 크기로 구한 값을 쓴다.
+        // 17.6 이하에는 함수가 없고 항상 2.5 다 (0 을 돌려주면 플러그인이 2.5 를 쓴다)
+        delegate float SlopeBiasFunction(ref VisibleLight light, UniversalShadowData shadowData, int visibleLightIndex);
+        static readonly SlopeBiasFunction s_SlopeBias = CreateSlopeBiasFunction();
+
+        static SlopeBiasFunction CreateSlopeBiasFunction()
+        {
+            var method = typeof(ShadowUtils).GetMethod("GetSlopeScaleDepthBias", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+                new[] { typeof(VisibleLight).MakeByRefType(), typeof(UniversalShadowData), typeof(int) }, null);
+            return method != null && method.ReturnType == typeof(float)
+                ? (SlopeBiasFunction)Delegate.CreateDelegate(typeof(SlopeBiasFunction), method) : null;
+        }
+
+        /// <summary>경사 바이어스 설정이 없는 URP 이거나, 있으면 그 값을 구할 수 있다 (MeshletUrpReflection 의 경고용).</summary>
+        internal static bool canReadSlopeBias => s_SlopeBias != null ||
+            typeof(ShadowUtils).Assembly.GetType("UnityEngine.Rendering.Universal.ShadowDepthBiasMode") == null;
+
+        static float SlopeBias(ref VisibleLight light, UniversalShadowData shadowData, int visibleLightIndex) =>
+            s_SlopeBias != null ? s_SlopeBias(ref light, shadowData, visibleLightIndex) : 0f;
+
         public const int k_MaxCascades = 4;
         static readonly Plane[] s_Planes = new Plane[6];
 
@@ -127,6 +148,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     plane3 = ToVector(s_Planes[3]),
                     farPlane = ToVector(s_Planes[5]),
                     shadowBias = ShadowUtils.GetShadowBias(ref visibleLight, lightIndex, shadowData, slice.projectionMatrix, slice.resolution),
+                    slopeBias = SlopeBias(ref visibleLight, shadowData, lightIndex),
                     shadowLayerMask = (uint)light.renderingLayerMask,
                 };
             }
@@ -289,6 +311,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     plane3 = ToVector(s_Planes[3]),
                     farPlane = ToVector(s_Planes[5]),
                     shadowBias = ShadowUtils.GetShadowBias(ref visibleLight, visibleIndex, shadowData, slice.projectionMatrix, slice.resolution),
+                    slopeBias = SlopeBias(ref visibleLight, shadowData, visibleIndex),
                     punctual = true,
                     lightPosition = visibleLight.localToWorldMatrix.GetColumn(3),
                     flipWinding = Mathf.Sign(gpuViewProj.determinant) != referenceHandedness,

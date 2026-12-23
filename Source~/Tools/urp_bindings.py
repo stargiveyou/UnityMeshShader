@@ -194,6 +194,10 @@ if per_draw:
 c.append(f"        public const int SrvCount = {len(srvs)};")
 for b in srvs:
     c.append(f"        public const int Srv{cs_ident(b[0])} = {b[4]}; // {b[2]}")
+# 이 URP 에 없는 텍스처도 C# 이 이름을 쓸 수 있게 -1 로 둔다 (MeshletUrpLighting.WriteFrame 이 건너뛴다)
+for name in ("_ExposureMultiplierTexture",):   # URP 17.7+
+    if not any(b[0] == name for b in srvs):
+        c.append(f"        public const int Srv{cs_ident(name)} = -1; // 이 URP 에 없음")
 c.append("    }")
 c.append("}")
 c.append("#endif")

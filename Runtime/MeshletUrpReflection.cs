@@ -51,6 +51,9 @@ namespace HuskyLibs.Rendering.MeshShader
             Need(Has(typeof(UniversalRenderer), "renderingModeActual"), "UniversalRenderer.renderingModeActual: 디퍼드 렌더러를 구분하지 못함");
             Need(MeshletSsao.canReadVolume, "ScreenSpaceAmbientOcclusionVolumeOverride: SSAO 프리패스의 깊이 제한이 꺼짐");
 
+            Need(MeshletUrpLighting.canReadExposure, "UniversalResourceData.exposureMultiplier: Use Exposure 가 켜져 있으면 meshlet 밝기가 URP Lit 과 다름");
+            Need(MeshletShadows.canReadSlopeBias, "ShadowUtils.GetSlopeScaleDepthBias: Depth Bias Mode 가 Slope Scale 이면 meshlet 그림자 바이어스가 URP 와 다름");
+
             Type manager = PropertyType(typeof(ForwardLights), "reflectionProbeManager");
             Need(Has(typeof(UniversalRenderer), "m_ForwardLights") && manager != null && PropertyType(manager, "atlasRT") != null,
                 "ForwardLights.reflectionProbeManager.atlasRT: 반사 프로브 대신 스카이 반사만 보임");

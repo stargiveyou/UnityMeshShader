@@ -118,7 +118,7 @@ constexpr UINT kTableSrvCount = kTableExtraTextures + kExtraTextureCount; // 23 
 // 슬롯 = space0 SRV t0..t22 | space1 URP CBV (b0..) | space1 URP SRV (t0..). URP 쪽은 URP Lit PS 만 읽는다 (Tools/urp_bindings.py)
 constexpr UINT kSlotUrpCbvBase = kTableSrvCount;
 constexpr UINT kSlotUrpSrvBase = kSlotUrpCbvBase + kUrpCbvCount;
-constexpr UINT kSlotDescriptors = 40;        // 슬롯당 디스크립터 간격 (2026-12-02: 32 → 40, 텍스처 4 칸 추가로 23 + URP 13 = 36)
+constexpr UINT kSlotDescriptors = 48;        // 슬롯당 디스크립터 간격 (2026-12-23: 40 → 48, URP 17.7 은 노출 텍스처까지 41 칸)
 constexpr uint32_t kTextureRegisterMask = 0x3E0u | (1u << kTableShadowMap) | (7u << kTableDetail) | (1u << kTableHiZ) |
                                           (0xFu << kTableExtraTextures); // 루트 SRV 가 될 수 없는 레지스터 (텍스처)
 // 머티리얼 텍스처 슬롯 i (C# MeshletTextureSlot, MeshletLitDefines.hlsl TEX_*) → space0 레지스터

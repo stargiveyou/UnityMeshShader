@@ -35,13 +35,17 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   `MeshletUrpSnapshotU7.compute` 를 쓰고 다른 세대의 파일은 그대로 둔다. 6000.7 과 Unity 7 은 URP 버전이 둘 다 17.7.0 이지만
   cbuffer 순서, 직접광 식 (1/PI), 그림자 함수가 달라 따로 빌드한다. 그 세대의 DLL 을 빌드하기 전에는 6000.6 용 DLL 을 쓴다.
 - `build.bat`: 에디터 버전을 `ProjectVersion.txt` 에서, `dxc` / Visual Studio 는 설치된 것에서 찾는다 (`Tools/build_env.py`). 6000.6.9f1 고정 경로 제거.
+- 새 DLL 의 `.meta` 를 `build.bat` 이 Editor + Win64 설정으로 만든다. Unity 6000.7 / 7 은 DLL 을 임포트할 때 `OnPreprocessAsset` 을 부르지 않아 `MeshShaderPluginImporter` 가 동작하지 않으므로 지웠다.
 - `Shaders/Custom/VegetationSSS.hlsl` 이 쓰는 프로젝트 파일이 없어도 DLL 을 빌드할 수 있다. 그때는 이 셰이더의 추가 라이트 산란만 빠진다.
 
 ### 검증
 - DXC 로 URP Lit PS 와 스냅샷 컴퓨트를 Graphics 저장소의 6000.6 / 6000.7 / master 헤더로 컴파일: 에러 0. 6000.6 의 알파 테스트 PS 는 수정 전과 같은 DXIL.
 - 리플렉션 멤버는 7000.0.0b2 에 내장된 URP 소스와 하나씩 대조.
-- Unity 7000.0.0b2 (RTX 4080, D3D12, Forward+) 에서 DLL 을 빌드하고 같은 물체를 MeshRenderer / MeshletRenderer 로 그려 비교 (노출과 경사 바이어스를 고치기 전,
-  Use Exposure 끔): 방향광, 스폿 / 점 라이트, 그림자, SSAO, GTAO 의 물체 밝기 비율 0.990 ~ 1.000. 노출과 경사 바이어스 수정은 셰이더 컴파일만 확인했다.
+- Unity 7000.0.0b2 (RTX 4080, D3D12, Forward+) 에서 DLL 을 빌드하고 같은 물체를 MeshRenderer / MeshletRenderer 로 비교 (LOD 끔).
+  물체 영역에서 2/255 넘게 다른 픽셀: 방향광, SSAO, GTAO, 앰비언트, 반사 프로브, Unlit, 포그 0 %, 점 / 스폿 그림자 0.001 %, 데칼 0.007 %, 방향광 그림자 (Caster 바이어스) 0.028 %.
+  Use Exposure 를 켜도 같다 (최대 0.032 %). Play 모드와 Windows x64 플레이어에서도 표시되고 네이티브 오류 0.
+- Unity 6000.7.1f1: 방향광 0 %, 그림자 0.029 %, SSAO / GTAO 0.028 % 이하. Unlit, 데칼, 프로브, LOD, HiZ, 플레이어는 확인하지 않았다.
+- 레이트레이싱, 모션 벡터 / TAA, MSAA 는 두 버전 모두 확인하지 않았고, 이번 변경 뒤의 6000.6 실행도 확인하지 않았다.
 
 ### 알려진 문제
 - 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.

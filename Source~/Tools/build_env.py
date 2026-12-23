@@ -2,7 +2,10 @@
 
 usage: python -I build_env.py <프로젝트 루트>
 
-출력: UNITY_DATA (에디터 Data 폴더), UNITY_VER (셰이더 UNITY_VERSION 값, 6000.6.9 = 60060009, 7000.0.0 = 70000000), DXC, VCVARS
+한 저장소로 Unity 6 과 7 을 함께 지원한다: 결과 파일은 세대별로 따로다 (GEN = 빈 값 / U7). Unity 7 에서 빌드하면 UnityMeshShaderU7.dll,
+MeshShaderNativeNameU7.cs, MeshletUrpLayoutU7.cs, MeshletUrpSnapshotU7.compute 를 쓰고 Unity 6 용 파일은 건드리지 않는다.
+
+출력: UNITY_DATA (에디터 Data 폴더), UNITY_VER (셰이더 UNITY_VERSION 값, 6000.6.9 = 60060009, 7000.0.0 = 70000000), GEN, DXC, VCVARS
 환경 변수로 바꾸기: HMS_UNITY_DATA, HMS_DXC (dxc.exe), HMS_VCVARS (vcvars64.bat)
 """
 import glob
@@ -74,6 +77,7 @@ major, minor, patch = (int(m.group(i)) for i in (2, 3, 4))
 result = {
     "UNITY_DATA": find_unity(m.group(1)),
     "UNITY_VER": str((major + minor) * 10000 + patch),
+    "GEN": "U7" if major >= 7000 else "",
     "DXC": find_dxc(),
     "VCVARS": find_vcvars(),
 }

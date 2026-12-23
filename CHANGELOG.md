@@ -27,6 +27,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
 
 ### 변경
+- **한 저장소로 Unity 6 과 7 을 함께 지원**: 빌드 결과를 세대별로 나눈다. Unity 7 프로젝트에서 빌드하면 `UnityMeshShaderU7.dll`, `MeshShaderNativeNameU7.cs`,
+  `MeshletUrpLayoutU7.cs`, `MeshletUrpSnapshotU7.compute` 를 쓰고 Unity 6 용 파일은 그대로 둔다. C# 은 `UNITY_7000_0_OR_NEWER` 로 고른다.
 - `build.bat`: 에디터 버전을 `ProjectVersion.txt` 에서, `dxc` / Visual Studio 는 설치된 것에서 찾는다 (`Tools/build_env.py`). 6000.6.9f1 고정 경로 제거.
 
 ### 검증

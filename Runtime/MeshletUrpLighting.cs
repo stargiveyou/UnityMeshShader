@@ -21,7 +21,7 @@ namespace HuskyLibs.Rendering.MeshShader
 {
     public static class MeshletUrpLighting
     {
-        const string k_ComputeName = "MeshletUrpSnapshot";
+        const string k_ComputeName = MeshletUrpLayout.SnapshotCompute;
         static ComputeShader s_Compute;
         static int s_Kernel = -1;
         static GraphicsBuffer s_Buffer;

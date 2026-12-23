@@ -88,7 +88,8 @@ def text_meta(guid, importer="TextScriptImporter"):
             f"  assetBundleName: \n  assetBundleVariant: \n")
 
 
-def plugin_meta(guid):
+def plugin_meta(guid, constraint=None):
+    constraints = f"\n  - {constraint}" if constraint else " []"
     return f"""fileFormatVersion: 2
 guid: {guid}
 PluginImporter:
@@ -96,7 +97,7 @@ PluginImporter:
   serializedVersion: 2
   iconMap: {{}}
   executionOrder: {{}}
-  defineConstraints: []
+  defineConstraints:{constraints}
   isPreloaded: 0
   isOverridable: 0
   isExplicitlyReferenced: 0
@@ -241,6 +242,35 @@ def main():
         cs_time, dll_time = os.path.getmtime(name_cs), os.path.getmtime(dll_src)
         if not release and abs(cs_time - dll_time) > 600:
             notes.append(f"주의: {dll}.dll 과 MeshShaderNativeName.cs 의 수정 시각이 {abs(cs_time - dll_time) / 60:.0f} 분 차이 납니다")
+
+    # ---- Unity 7 용 DLL (2026-12-23): 릴리스 폴더에 있으면 그 DLL 과 생성 파일, 없으면 모듈의 DLL. 둘 다 없으면 Unity 7 도 위 DLL 을 쓴다 ----
+    u7_dll = BASE_DLL + "U7"
+    u7_cs = os.path.join(MODULE, "Runtime", "MeshShaderNativeNameU7.cs")
+    u7_m = re.search(r'Dll\s*=\s*"([^"]+)"', read(u7_cs)) if os.path.isfile(u7_cs) else None
+    u7_name = u7_m.group(1) if u7_m else BASE_DLL
+    u7_src = os.path.join(release, u7_dll + ".dll") if release else ""
+    if os.path.isfile(u7_src):
+        for rel_dst, fname in (("Runtime", "MeshletUrpLayoutU7.cs"), ("Resources", "MeshletUrpSnapshotU7.compute")):
+            src = os.path.join(release, fname)
+            if not os.path.isfile(src):
+                errors.append(f"--release-build 에 {fname} 가 없습니다")
+                continue
+            shutil.copy2(src, os.path.join(stage, rel_dst, fname))
+    else:
+        u7_src = os.path.join(plugins, "x86_64", u7_name + ".dll")
+    if u7_name.startswith(u7_dll):
+        if not os.path.isfile(u7_src):
+            errors.append(f"{u7_src} 가 없습니다 (Unity 7 프로젝트에서 build.bat 으로 빌드)")
+        else:
+            dst = os.path.join(stage, "Plugins", "x86_64", u7_dll + ".dll")
+            shutil.copy2(u7_src, dst)
+            u7_meta = os.path.join(plugins, "x86_64", u7_dll + ".dll.meta")
+            write(dst + ".meta", plugin_meta(meta_guid(u7_meta) if os.path.isfile(u7_meta) else guid_for(a.name, u7_dll + ".dll"), "UNITY_7000_0_OR_NEWER"))
+            staged = os.path.join(stage, "Runtime", "MeshShaderNativeNameU7.cs")
+            raw = io.open(staged, encoding="utf-8", newline="").read()
+            io.open(staged, "w", encoding="utf-8", newline="").write(raw.replace(f'"{u7_name}"', f'"{u7_dll}"'))
+    else:
+        notes.append("주의: Unity 7 용 DLL 이 없습니다 — Unity 7 에서는 17.6 으로 빌드한 DLL 을 쓰므로 직접광 밝기가 URP Lit 과 다릅니다")
 
     # ---- 샘플 ----
     samples = []

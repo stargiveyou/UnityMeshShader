@@ -7,3 +7,7 @@ Plugins/x86_64/UnityMeshShader_*.dll
 Plugins/x86_64/UnityMeshShader_*.dll.meta
 # 씬 백업 (Source~/SceneBackup)
 Source~/SceneBackup/
+
+# Unity 7 이 패키지 폴더에 만드는 프로젝트 파일
+*.gen.csproj
+*.gen.csproj.meta

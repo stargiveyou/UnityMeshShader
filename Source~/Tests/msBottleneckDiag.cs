@@ -131,6 +131,13 @@ string upscaler = opt.TryGetValue("upscaler", out var upo) ? upo : origUpscaler;
 var motionRequest = new HmsDiagMotionRequest();
 Action<ScriptableRenderContext, Camera> motionHook = null;
 var statsField = typeof(MeshletRenderer).GetField("m_StatsValues", bf);
+// URP 17.7 (Unity 6000.7 / 7) 은 upscalerName 이 읽기 전용이다 → 쓸 수 있을 때만 바꾼다 (2026-12-23)
+void SetUpscaler(string name)
+{
+    var prop = typeof(UniversalRenderPipelineAsset).GetProperty("upscalerName");
+    if (prop != null && prop.GetSetMethod() != null) prop.SetValue(urp, name);
+    else log.AppendLine($"주의: 이 URP 는 업스케일러를 바꿀 수 없다 (요청 '{name}', 지금 '{urp.upscalerName}')");
+}
 void RestoreConfig()
 {
     try { HmsPerfDiag.Set(0); } catch { }
@@ -139,7 +146,7 @@ void RestoreConfig()
     foreach (var (f, a) in origFeatures) if (f.isActive != a) f.SetActive(a);
     MeshletHiZ.enabled = origHiZ;
     if (urp.shadowDistance != origShadowDistance) urp.shadowDistance = origShadowDistance;
-    if (urp.upscalerName != origUpscaler) urp.upscalerName = origUpscaler;
+    if (urp.upscalerName != origUpscaler) SetUpscaler(origUpscaler);
     if (motionHook != null) RenderPipelineManager.beginCameraRendering -= motionHook;
 }
 
@@ -154,7 +161,7 @@ try
     foreach (var (f, a) in origFeatures) if (a) f.SetActive(false);
     MeshletHiZ.enabled = false;
     if (shadowDistance != origShadowDistance) urp.shadowDistance = shadowDistance;
-    if (upscaler != origUpscaler) urp.upscalerName = upscaler;
+    if (upscaler != origUpscaler) SetUpscaler(upscaler);
     log.AppendLine($"dll={MeshShaderNative.dllName} urpLit={MeshletUrpLighting.available} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} " +
                    $"priming {origPriming}→off, features off, HiZ off, reps={reps} warmup={warmup} frames={measureFrames} variants=[{string.Join(",", variants)}] brg={withBrg} lod={useLod} " +
                    $"pass={passKind} upscaler '{urp.upscalerName}' (project '{origUpscaler}')");

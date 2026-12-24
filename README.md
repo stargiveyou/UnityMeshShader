@@ -10,7 +10,7 @@ Unity 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (`Plu
 
 | 항목 | 값 |
 |---|---|
-| Unity | Unity 6 은 6000.7.1f1, Unity 7 은 7000.0.0b2 를 기준으로 맞춥니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 `U67` / Unity 7 `U7`) 로 따로 둡니다. 두 버전에서 빌드와 화면을 확인했고 확인한 범위는 `CHANGELOG.md` 에 있습니다. **6000.6 이하는 1.2.0 부터 지원하지 않습니다**: 저장소에 남아 있는 6000.6 용 DLL 은 1.1.0 때의 것이라 C# 과 배치가 맞지 않아 그리지 않습니다 (`MeshShaderNative.TryInitialize` 가 크기 불일치로 거부). 6000.6 프로젝트에서는 1.1.0 을 쓰거나 `Source~/build.bat` 으로 직접 빌드하세요 (확인하지 않음). `U67` / `U7` DLL 이 없으면 `Source~/build.bat` 으로 빌드해야 URP Lit 과 밝기가 맞습니다 (Unity 7 은 직접광에 1/PI 가 추가됨) |
+| Unity | Unity 6 은 6000.7.1f1, Unity 7 은 7000.0.0b2 를 기준으로 맞춥니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 `U67` / Unity 7 `U7`) 로 따로 둡니다. 두 버전에서 빌드와 화면을 확인했고 확인한 범위는 `CHANGELOG.md` 에 있습니다. **6000.6 이하는 1.2.0 부터 지원하지 않습니다**: 저장소에 남아 있는 6000.6 용 DLL 은 1.1.0 때의 것이라 C# 과 배치가 맞지 않아 그리지 않습니다 (`MeshShaderNative.TryInitialize` 가 크기 불일치로 거부). 6000.6 프로젝트에서는 1.1.0 을 쓰거나 `Source~/build.bat` 으로 직접 빌드하세요 (확인하지 않음). `U67` / `U7` DLL 이 모두 들어 있어 두 버전에서는 빌드 없이 쓸 수 있습니다 |
 | URP | 17.7 (Forward+) |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |
@@ -77,7 +77,7 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 | `Editor/` | meshlet / LOD 에셋 빌더, 인스펙터, 머티리얼 에디터. `Native~/HuskyMeshopt.dll` = 에디터 전용 LOD 빌더 (meshoptimizer) |
 | `Shaders/` | Meshlet Lit / Unlit 셰이더 + 네이티브와 같이 쓰는 HLSL |
 | `Resources/` | URP 스냅샷 컴퓨트, 레이트레이싱 그림자 셰이더 |
-| `Plugins/x86_64/` | 네이티브 플러그인. `UnityMeshShaderU67.dll` = 6000.7, `UnityMeshShader.dll` = 6000.6 용 예전 빌드 |
+| `Plugins/x86_64/` | 네이티브 플러그인. `UnityMeshShaderU67.dll` = 6000.7, `UnityMeshShaderU7.dll` = Unity 7, `UnityMeshShader.dll` = 6000.6 용 예전 빌드 |
 | `Samples/` | Burst 잡으로 인스턴스를 매 프레임 갱신하는 동적 인스턴스 예제 |
 | `Meshlets/` | 예제 MeshletAsset (URP 3D 샘플 메시로 만든 것 — 원본 메시는 이 저장소에 없습니다) |
 | `Benchmark/` | 메시 셰이더 vs DrawMeshInstancedIndirect vs BRG 비교용 렌더러 |

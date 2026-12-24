@@ -153,7 +153,12 @@ try
         string path = $"{MeshShaderPaths.Meshlets}/LOD/{assetName}_LOD.asset";
         var a = AssetDatabase.LoadAssetAtPath<MeshletAsset>(path);
         if (a == null) throw new Exception("asset not found: " + path);
-        var mats = MeshletEditorUtility.FindSourceMaterials(a, null, out string from).Take(a.submeshCount).ToList();
+        var mats = MeshletEditorUtility.FindSourceMaterials(a, null, out string from)?.Take(a.submeshCount).ToList();
+        if (mats == null) // 원본 프리팹이 없는 프로젝트
+        {
+            mats = Enumerable.Range(0, a.submeshCount).Select(_ => Temp(new Material(plain))).ToList();
+            from = "URP Lit";
+        }
         if (spacing <= 0f) spacing = a.localBounds.extents.magnitude * 2.2f * scale;
         int total = count * perRenderer, n = Mathf.CeilToInt(Mathf.Sqrt(total));
         var rng = new System.Random(5);

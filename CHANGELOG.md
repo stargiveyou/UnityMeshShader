@@ -14,8 +14,20 @@
 
 정점 데이터 압축: GPU 에 올리는 에셋 버퍼 크기 약 절반. GPU 시간은 거의 그대로다 (Unity 7000.0.0b2 / 6000.7.1f1, RTX 4080: 이전의 0.96 ~ 1.01 배). 6000.7 용 (`U67`, 6000.7.1f1) 과 Unity 7 용 (`U7`, 7000.0.0b2) DLL 을 새로 빌드해 넣었다.
 이 DLL 에는 아래 [Unreleased] 의 디퍼드 렌더러 지원과 meshlet 단위 HiZ 도 들어 있다. 사용법은 `USAGE.md`.
+렌더러를 따로 그리거나 Direct 인스턴싱을 쓰는 장면은 드로우마다 넣던 배리어를 없애 GPU 시간이 크게 줄었다 (RTX 4080: Gate 60 개 4.50 → 0.27 ms).
+
+### 수정
+- **이벤트 칸 (`NativeEventRing`) 이 넘쳐 에디터 / 플레이어가 죽을 수 있던 것** 두 가지.
+  - 카메라 하나가 2,048 칸보다 많이 쓰면 (묶지 않은 렌더러 784 개) 렌더 스레드가 아직 읽지 않은 값을 덮었다. 이제 256 칸씩 늘리고, 뒤 카메라의 이벤트가
+    실행된 것을 확인한 칸만 다시 쓴다 (새 export `HMS_GetLastEventData`).
+  - 칸 번호가 int 라 2^31 번째 칸부터 버퍼 앞의 메모리에 썼다 (프레임당 300 칸, 60 fps 면 약 33 시간 뒤).
 
 ### 변경
+- **드로우마다 넣던 배리어 제거**: 통계를 모으지 않는 드로우도 통계 버퍼를, 플러그인 인스턴스 버퍼를 쓰는 드로우는 그 버퍼까지 COMMON ↔ 셰이더 상태로 바꿨다.
+  그때마다 GPU 가 앞 드로우를 기다렸다. 이제 통계 버퍼는 통계를 모으는 드로우만 바꾸고, 인스턴스 버퍼는 업로드할 때만 바꾼다
+  (한 프레임에 두 번 업로드하면 새 버퍼에 옛 내용을 이어받는다). Indirect 인스턴싱의 컬링 / 인자 버퍼는 아직 드로우마다 바꾼다.
+- **`MeshletRenderer.collectStats` 기본값 끔**. 저장된 씬 / 프리팹에는 켜진 값이 남아 있으므로, 빌드한 플레이어에서는 `MeshletRenderer.collectStatsInPlayer = true` 를
+  넣어야 통계를 모은다. 통계만 다른 렌더러들도 이제 한 그룹으로 묶고, 멤버 중 하나라도 켰으면 그룹 전체를 센다.
 - **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
   - 정점 48 → 20 bytes: 위치 21 비트 × 3 + 탄젠트 부호, 노멀 팔면체 14 비트 × 2, 탄젠트 팔면체 12 비트 × 2, UV 22 비트 × 2.
   - meshlet 정점 번호 4 → 2 bytes (meshlet 안의 번호 차이가 65,535 를 넘으면 그 meshlet 만 4 bytes). meshlet 헤더 (16 bytes) 와 삼각형 (4 bytes) 크기는 그대로.
@@ -30,6 +42,8 @@
 ### 추가
 - `MeshletVertexPacking.enabled` (기본 켬): 실행 중에 끄면 예전 48 bytes 정점으로 다시 올린다 (비교 / 진단용).
 - `Source~/Tests/msBottleneckDiag.cs`: 변형 번호 + 200 = 압축 끔. `variants=0,200` 이면 같은 세션에서 GPU 시간, 버퍼 크기, 화면 차이를 비교한다.
+- `Source~/Tests/eventRingTest.cs` (이벤트 칸이 넘칠 때), `Source~/Tests/drawBarrierPerf.cs` (드로우마다 넣던 배리어와 통계의 GPU 시간). 진단 플래그 16
+  (`MeshShaderNative.SetDebugFlags`) 이 예전 배리어를 되살린다.
 
 ### 검증
 - Unity 7000.0.0b2 와 6000.7.1f1, RTX 4080 (621.47), D3D12, Forward+, 1920x1080, 에디터 Play 모드. PR 2 만 있는 빌드와 PR 1 을 합친 빌드의 p10 비교 (표는 PR 1):
@@ -44,8 +58,29 @@
   - Windows 플레이어의 모션 벡터 (`MeshletPlayerMotionTest.cs`): MeshRenderer 와 최대 0.020 픽셀 차이.
   - D3D12 디버그 레이어 (7000.0.0b2, `gbufferPassTest.cs` / `hizMeshletTest.cs`): 오류 0.
   - 합친 빌드의 GPU 시간은 따로 재지 않았다 (위와 아래의 시간은 각 변경을 따로 잰 값).
+- **드로우별 배리어와 통계** (`drawBarrierPerf.cs`, RTX 4080, 1920x1080, 에디터 Play 모드 `-batchmode`, 카메라 전체 GPU 시간 ms, 위에서 내려다본 시점).
+  예전 기본값 = 통계 켬 + 드로우별 배리어. 예전 방식과 지금의 화면은 모든 장면에서 픽셀까지 같다.
+
+  | 장면 | 예전 기본값 | 통계만 끔 | 지금 |
+  |---|---|---|---|
+  | 7000.0.0b2 Forward+, Gate 60 개 따로 | 4.50 | 4.12 | 0.27 |
+  | 7000.0.0b2 Forward+, Cliff 300 개 따로 | 7.35 | 5.85 | 0.37 |
+  | 7000.0.0b2 Forward+, Gate 60 개 따로 + 그림자 | 8.97 | 8.56 | 0.48 |
+  | 7000.0.0b2 Forward+, Gate 40 렌더러 × 25 Direct | 3.06 | 2.64 | 0.58 |
+  | 7000.0.0b2 Forward+, Gate 40 렌더러 × 25 Indirect | 7.11 | 6.75 | 6.95 |
+  | 7000.0.0b2 Forward+, 위 + 그림자 | 6.87 | 6.60 | 6.60 |
+  | 7000.0.0b2 Deferred+, Gate 60 개 따로 | 4.55 | 4.11 | 0.35 |
+  | 7000.0.0b2 Deferred+, Gate 40 렌더러 × 25 Direct | 3.81 | 3.25 | 0.79 |
+  | 6000.7.1f1 Forward+, Gate 60 개 따로 (URP Lit 머티리얼) | 4.81 | 4.41 | 0.34 |
+  | 6000.7.1f1 Forward+, Cliff 300 개 따로 (URP Lit 머티리얼) | 10.91 | 9.64 | 0.40 |
+  | 6000.7.1f1 Forward+, Gate 40 렌더러 × 25 Direct (URP Lit 머티리얼) | 3.60 | 3.30 | 0.73 |
+
+  Indirect 의 차이는 측정 오차 안이다. 6000.7.1f1 의 Cliff 는 편차가 컸다 (통계만 끔 6.2 ~ 10.9 ms).
+- 이벤트 칸과 인스턴스 버퍼 (7000.0.0b2 / 6000.7.1f1): `eventRingTest.cs` (따로 그린 렌더러 784 개, 카메라당 2,352 칸), `dynTest.cs`, `gbufferPassTest.cs`, `hizMeshletTest.cs` 통과, 네이티브 실패 0.
+  D3D12 디버그 레이어 (7000.0.0b2, `eventRingTest.cs` / `dynTest.cs` / `hizMeshletTest.cs`): 오류 0. 새 DLL 로 플레이어를 빌드해 보지는 않았다.
 
 ### 알려진 문제
+- Indirect 인스턴싱 렌더러가 많은 장면은 여전히 느리다 (위 표: 같은 배치가 Direct 0.58 ms, Indirect 6.95 ms). 자동 배칭도 Indirect 를 쓰지만 렌더러들을 드로우 몇 개로 묶어 영향이 작을 것으로 본다 (재지 않았다).
 - 압축한 정점은 URP 와의 화면 차이를 조금 키운다 (위 "디퍼드 / HiZ 와 합친 빌드"). 픽셀까지 비교해야 하면 `MeshletVertexPacking.enabled = false`.
 - Unity 6 은 6000.7.1f1 에 맞춘다. 6000.6 용 DLL 은 다시 빌드하지 않아 6000.6 이하에서는 그리지 않는다 (C# 과 DLL 의 크기 검사에서 거부). 6000.6 프로젝트는 1.1.0 을 쓴다.
 

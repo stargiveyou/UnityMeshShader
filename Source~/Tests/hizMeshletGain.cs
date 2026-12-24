@@ -1,14 +1,13 @@
-// Meshlet 단위 HiZ 의 이득 측정 (2026-12-24, PLAY mode, script eval 로 실행). 구현하기 전에 상한과 비용을 잰다.
-// 지금 HiZ 의 1차 패스는 인스턴스만 판정하고, Direct / 인스턴싱 끔 드로우는 HiZ 를 쓰지 않는다. HMS_SetHiZDiag 로 1차 AS 가 이전 프레임
-// HiZ 로 meshlet 까지 판정하게 바꿔 비교한다 (카메라와 장면이 멈춰 있어 그림은 같아야 한다 — 첫 반복에서 모드 0 과 픽셀 비교).
+// Meshlet 단위 HiZ 의 이득 측정 (2026-12-24, PLAY mode, script eval 로 실행): 인스턴스 단위 HiZ 와 비교한다.
 // 모드:
 //   0 HiZ 끔
-//   1 지금 HiZ (Indirect 만 인스턴스 판정 + 2차 패스)
-//   2 meshlet HiZ: 가려진 meshlet 을 버림 (모든 드로우). 버린 meshlet 을 2차에서 다시 보는 비용은 없다 → 이득의 상한
-//   3 meshlet HiZ 판정만, 버리지 않음 → 3 − 1 = 판정 비용 (Direct / 끔은 3 − 0, HiZ 빌드 포함)
-//   4 HiZ 끔 + AS 만 (HMS_SetPerfDiag 5) → AS 전체를 한 번 더 돌리는 비용 = 2차 재판정 비용의 상한 (그림 없음)
+//   1 인스턴스 단위 HiZ (MeshletHiZ.meshletCulling = false — Indirect 만, Direct / 인스턴싱 끔은 HiZ 없음)
+//   2 meshlet 단위 HiZ (기본값. Direct / 인스턴싱 끔 내용도 재려고 MeshletHiZ.buildForDirect 를 켠다 → HiZ 빌드 비용 포함)
+//   4 HiZ 끔 + AS 만 (HMS_SetPerfDiag 5) → AS 전체의 비용 (그림 없음)
+// 구현 전 상한 측정 (버린 meshlet 을 다시 보지 않는 진단 모드) 은 커밋 820d463 의 이 파일.
 // 측정값 = Recorder GPU 시간 p10: 색 패스 ("Meshlet <오브젝트>") + HiZ 빌드 + HiZ 2차, 카메라 전체. 그림자 / 후처리 / 피처 / depth priming 끔.
-// 옵션 %TEMP%/hms-hizgain/options.txt (key=value): contents=0,1,2,3,4,5,6 views=0,1,2 modes=0,1,2,3,4 reps=3 warmup=12 frames=20 res=1920x1080 tag=run
+// 옵션 %TEMP%/hms-hizgain/options.txt (key=value): contents=0,1,2,3,4,5,6 views=0,1,2 modes=0,1,2 reps=3 warmup=12 frames=20 res=1920x1080 yaw=0 tag=run
+// yaw = 프레임마다 카메라를 돌리는 각도 (도, 20 도 안에서 왕복. 0 = 멈춤): 움직일 때의 2차 재판정 비용. 0 이 아니면 화면은 비교하지 않는다
 // 출력 %TEMP%/hms-hizgain/gain_<tag>.txt, .csv, 첫 반복 화면 img_<tag>_c<내용>_v<시점>_m<모드>.png (0 과 다르거나 모드 0 일 때)
 using UnityEngine;
 using UnityEditor;
@@ -33,7 +32,7 @@ static class HmsHiZGainNative
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
     [DllImport("kernel32", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module, string name);
     delegate int SetFn(int v);
-    static SetFn s_HiZ, s_Perf;
+    static SetFn s_Perf;
     static SetFn Find(string export)
     {
         if (!MeshShaderNative.TryInitialize(out string reason)) throw new Exception("plugin not ready: " + reason);
@@ -41,14 +40,13 @@ static class HmsHiZGainNative
         if (p == IntPtr.Zero) throw new Exception($"{export} not found in {MeshShaderNative.dllName}");
         return Marshal.GetDelegateForFunctionPointer<SetFn>(p);
     }
-    public static void SetHiZDiag(int v) { s_HiZ ??= Find("HMS_SetHiZDiag"); if (s_HiZ(v) < 0) throw new Exception("HMS_SetHiZDiag failed"); }
     public static void SetPerfDiag(int v) { s_Perf ??= Find("HMS_SetPerfDiag"); if (s_Perf(v) < 0) throw new Exception("HMS_SetPerfDiag failed"); }
 }
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-hizgain") + "/";
 Directory.CreateDirectory(outDir);
-var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5,6", ["views"] = "0,1,2", ["modes"] = "0,1,2,3,4", ["reps"] = "3",
-                                           ["warmup"] = "12", ["frames"] = "20", ["res"] = "1920x1080", ["tag"] = "run" };
+var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5,6", ["views"] = "0,1,2", ["modes"] = "0,1,2", ["reps"] = "3",
+                                           ["warmup"] = "12", ["frames"] = "20", ["res"] = "1920x1080", ["yaw"] = "0", ["tag"] = "run" };
 if (File.Exists(outDir + "options.txt"))
     foreach (var line in File.ReadAllLines(outDir + "options.txt"))
     {
@@ -60,6 +58,7 @@ int[] viewSel = opt["views"].Split(',').Select(int.Parse).ToArray();
 int[] modes = opt["modes"].Split(',').Select(int.Parse).OrderBy(x => x).ToArray();
 int reps = int.Parse(opt["reps"]), warmup = int.Parse(opt["warmup"]), measureFrames = int.Parse(opt["frames"]);
 int W = int.Parse(opt["res"].Split('x')[0]), H = int.Parse(opt["res"].Split('x')[1]);
+float yaw = float.Parse(opt["yaw"], CultureInfo.InvariantCulture);
 string tag = opt["tag"], outFile = outDir + $"gain_{tag}.txt";
 File.Delete(outFile);
 if (!EditorApplication.isPlaying)
@@ -72,7 +71,7 @@ var temps = new List<Object>();
 var disabledCams = new List<Camera>();
 var samplers = new List<ProfilingSampler>();
 ulong fails0 = MeshShaderNative.failCount;
-string[] modeNames = { "0 HiZ 끔", "1 지금 HiZ", "2 meshlet HiZ", "3 판정만", "4 AS 만 (HiZ 끔)" };
+string[] modeNames = { "0 HiZ 끔", "1 인스턴스 HiZ", "2 meshlet HiZ", "3 -", "4 AS 만 (HiZ 끔)" };
 string[] viewNames = { "overview", "aerial", "ground" };
 var bf = BindingFlags.NonPublic | BindingFlags.Instance;
 var statsField = typeof(MeshletRenderer).GetField("m_StatsValues", bf);
@@ -82,16 +81,16 @@ var rendererList = urp.GetType().GetField("m_RendererDataList", bf).GetValue(urp
 var rendererData = rendererList[(int)urp.GetType().GetField("m_DefaultRendererIndex", bf).GetValue(urp)] as UniversalRendererData;
 var origPriming = rendererData.depthPrimingMode;
 var origFeatures = rendererData.rendererFeatures.Where(f => f != null).Select(f => (f, f.isActive)).ToList();
-bool origHiZ = MeshletHiZ.enabled;
+bool origHiZ = MeshletHiZ.enabled, origMeshlet = MeshletHiZ.meshletCulling, origDirect = MeshletHiZ.buildForDirect;
 Camera cam = null;
 RenderTexture rt = null;
 var contents = new List<(string name, MeshletRenderer r, (Vector3 pos, Vector3 look, float far)[] views)>();
 
 void Restore()
 {
-    try { HmsHiZGainNative.SetHiZDiag(0); HmsHiZGainNative.SetPerfDiag(0); } catch { }
+    try { HmsHiZGainNative.SetPerfDiag(0); } catch { }
     MeshletHiZ.enabled = origHiZ;
-    MeshletHiZ.diagAllDraws = false;
+    MeshletHiZ.meshletCulling = origMeshlet; MeshletHiZ.buildForDirect = origDirect;
     if (rendererData.depthPrimingMode != origPriming) rendererData.depthPrimingMode = origPriming;
     foreach (var (f, a) in origFeatures) if (f.isActive != a) f.SetActive(a);
     foreach (var c in disabledCams) if (c) c.enabled = true;
@@ -143,12 +142,11 @@ Mesh CityMesh(int n, float pitch, float grid)
 
 try
 {
-    HmsHiZGainNative.SetHiZDiag(0);
     HmsHiZGainNative.SetPerfDiag(0);
-    if (!MeshShaderNative.supportsHiZ) throw new Exception("HiZ not supported");
+    if (!MeshShaderNative.supportsHiZMeshlets) throw new Exception("meshlet HiZ not supported");
     rendererData.depthPrimingMode = DepthPrimingMode.Disabled;
     foreach (var (f, a) in origFeatures) if (a) f.SetActive(false);
-    log.AppendLine($"dll={MeshShaderNative.dllName} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} unity={Application.unityVersion} {W}x{H} reps={reps} warmup={warmup} frames={measureFrames}");
+    log.AppendLine($"dll={MeshShaderNative.dllName} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} unity={Application.unityVersion} {W}x{H} reps={reps} warmup={warmup} frames={measureFrames} yaw={yaw}");
     rt = new RenderTexture(W, H, 24, RenderTextureFormat.ARGB32) { hideFlags = HideFlags.DontSave, antiAliasing = 1 };
     rt.Create();
     var camGo = new GameObject("HMS_HiZGainCam") { hideFlags = HideFlags.DontSave }; temps.Add(camGo);
@@ -272,9 +270,8 @@ void Apply()
     for (int i = 0; i < contents.Count; i++)
         if (contents[i].r.gameObject.activeSelf != (i == c)) contents[i].r.gameObject.SetActive(i == c);
     contents[c].r.collectStats = rep < 0;
-    MeshletHiZ.enabled = m == 1 || m == 2 || m == 3;
-    MeshletHiZ.diagAllDraws = m == 2 || m == 3;
-    HmsHiZGainNative.SetHiZDiag(m == 2 ? 1 : m == 3 ? 2 : 0);
+    MeshletHiZ.enabled = m == 1 || m == 2;
+    MeshletHiZ.meshletCulling = MeshletHiZ.buildForDirect = m == 2;
     HmsHiZGainNative.SetPerfDiag(m == 4 ? 5 : 0);
     var view = contents[c].views[v];
     cam.transform.position = view.pos; cam.transform.LookAt(view.look); cam.farClipPlane = view.far;
@@ -296,8 +293,8 @@ void Report()
         }
         string Pct(double a, double b) => b > 0 ? ((a / b - 1) * 100).ToString("+0.0;-0.0", inv) + " %" : "-";
         if (total.ContainsKey(1) && total.ContainsKey(2))
-            log.AppendLine($"   meshlet HiZ (상한): 지금 대비 {Pct(total[2], total[1])} ({F(total[2] - total[1])} ms)" +
-                           (total.ContainsKey(3) ? $", 판정 비용 {F(total[3] - total[1])} ms" : "") + (total.ContainsKey(4) ? $", AS 한 번 더 (재판정 상한) {F(total[4])} ms" : ""));
+            log.AppendLine($"   meshlet HiZ: 인스턴스 HiZ 대비 {Pct(total[2], total[1])} ({F(total[2] - total[1])} ms)" +
+                           (total.ContainsKey(0) ? $", HiZ 끔 대비 {Pct(total[2], total[0])}" : "") + (total.ContainsKey(4) ? $", AS 만 {F(total[4])} ms" : ""));
         foreach (int m in modes)
             if (stats.TryGetValue((g.c, g.v, m), out var s))
                 log.AppendLine($"   통계 모드 {m}: meshlet 판정 {s[0]:N0}, 화면 밖 {s[1]:N0}, 콘 {s[2]:N0}, 그림 {s[3]:N0}, 삼각형 {s[4]:N0} | 인스턴스 {s[6]:N0}, 컬링 {s[7]:N0}, 가려짐 {s[8]:N0}, 되살림 {s[9]:N0} | 가려진 meshlet {s[10]:N0}");
@@ -316,6 +313,11 @@ tick = () =>
         if (ShaderUtil.anythingCompiling) { frames = 0; return; }
         frames++;
         var (c, v, rep, m) = steps[step];
+        if (yaw != 0f)
+        {
+            cam.transform.LookAt(contents[c].views[v].look);
+            cam.transform.Rotate(0f, Mathf.PingPong(yaw * frames, 20f) - 10f, 0f, Space.World);
+        }
         if (rep < 0)
         {
             if (frames < 12) return;
@@ -336,7 +338,7 @@ tick = () =>
             if (!results.TryGetValue((c, v, m), out var l)) results[(c, v, m)] = l = new List<double[]>();
             l.Add(row);
             csv.AppendLine($"{contents[c].name},{viewNames[v]},{m},{rep},{F(row[0])},{F(row[1])},{F(row[2])},{F(row[3])},{F(row[4])}");
-            if (rep == 0 && m <= 3)
+            if (rep == 0 && m <= 2 && yaw == 0f)
             {
                 var prev = RenderTexture.active; RenderTexture.active = rt;
                 var tex = new Texture2D(W, H, TextureFormat.RGB24, false);

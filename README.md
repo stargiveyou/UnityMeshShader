@@ -42,7 +42,7 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 
 ## 기능
 
-- **컬링**: 프러스텀 / 노멀 콘 (AS 단계), HiZ 오클루전 (Indirect 인스턴싱 · 배칭 그룹, 2 단계라 결과 그림은 끈 것과 같음), 인스턴스 거리 컬링
+- **컬링**: 프러스텀 / 노멀 콘 (AS 단계), HiZ 오클루전 (Indirect 인스턴싱 · 배칭 그룹은 인스턴스와 meshlet 단위, 같은 카메라의 나머지는 meshlet 단위. 2 단계라 결과 그림은 끈 것과 같음), 인스턴스 거리 컬링
 - **클러스터 LOD**: meshoptimizer clusterlod DAG, 화면 오차 τ 픽셀, 크랙 없음, 잎 면적 보존, LOD 크로스페이드 (픽셀 디더), 레벨 상한
 - **인스턴싱**: GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (`SetInstanceTransforms` / 색 / 숨김 — 바뀐 범위만 업로드), 같은 설정 렌더러 자동 배칭
 - **URP Lit 셰이딩**: URP 17.6 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,

@@ -39,6 +39,10 @@
 //   1차 (HIZ_DEFER): 이전 프레임 HiZ + 그때의 viewProj (D.nonJitteredViewProj 자리에 플러그인이 넣음) 로 가려진 인스턴스를 보류 목록에 →
 //   플러그인이 1차 깊이 (URP 불투명 + 1차 meshlet) 로 HiZ 를 다시 만듦 → 2차 (HIZ_POST): 보류 목록만 이번 HiZ (C.viewProj) 로 다시 판정해 그린다.
 //   2차 / 모션 벡터 (HIZ_TEST 만) 는 이번 프레임 HiZ 라 AS 도 meshlet 구를 판정한다. 판정은 보수적 (가려졌다고 하면 실제로 다 가려짐).
+//   Meshlet 단위 1차 (2026-12-24, HIZ_DEFER_MESHLET — Indirect / Direct / 인스턴싱 끔): 1차 AS 도 이전 프레임 HiZ 로 meshlet 을 판정해 가려진 것을
+//   AS 그룹마다 항목 1개 {인스턴스, 그룹의 첫 meshlet, 32비트 마스크} 로 보류 meshlet 목록 (플러그인 버퍼, 그래픽스 u1) 에 넣고 그리지 않는다.
+//   2차 (HIZ_LIST): CSHiZListArgs 가 개수를 인자로 바꾸고 AS 그룹 1개가 항목 1개를 이번 프레임 HiZ 로 다시 판정해 그린다.
+//   목록이 가득 차면 그 그룹의 가려진 meshlet 은 1차가 바로 그린다 (그림은 같고 덜 걸러질 뿐).
 // 모션 벡터: ASMeshlet → MSMeshletMotion → PSMeshletMotion(AlphaTest) 가 URP 모션 벡터 텍스처의 meshlet 픽셀을 덮어쓴다
 // 그림자: ASMeshlet → MSMeshletShadow → (PS 없음 | PSMeshletShadowAlphaTest) 가 URP 메인 라이트 섀도 아틀라스 타일에 깊이를 쓴다
 //         C.viewProj = 캐스케이드 슬라이스 GPU viewProj, D.cullPlanes = 슬라이스 측면 평면, D.shadowBias = URP _ShadowBias.xy
@@ -103,10 +107,10 @@
 #define HIZ_TEST  0x1   // HiZ 판정 (유효한 HiZ 가 바인딩됨)
 #define HIZ_DEFER 0x2   // 1차: 이전 프레임 HiZ (viewProj = D.nonJitteredViewProj 자리) — 가려진 인스턴스는 버리지 않고 보류 목록으로
 #define HIZ_POST  0x4   // 2차: 입력 = 1차의 보류 목록 (프러스텀은 1차가 이미 통과), 이번 프레임 HiZ (C.viewProj)
-// 측정용 (2026-12-24, HMS_SetHiZDiag — Tests/hizMeshletGain.cs): 1차의 AS 도 이전 프레임 HiZ 로 meshlet 을 판정한다 (Direct / 인스턴싱 끔 포함).
-// 보류 목록이 없어 카메라와 장면이 멈춰 있을 때만 그림이 맞다 — 이득의 상한과 판정 비용을 재는 용도
-#define HIZ_DIAG_MESHLET 0x8   // 가려진 meshlet (Direct 는 인스턴스도) 을 버린다
-#define HIZ_DIAG_KEEP    0x10  // 판정만 하고 버리지 않는다 (판정 비용)
+#define HIZ_DEFER_MESHLET 0x8  // 1차 AS: 이전 프레임 HiZ 에 가려진 meshlet 을 보류 meshlet 목록 (CullOut) 으로
+#define HIZ_LIST          0x10 // 2차 AS: 입력 = 보류 meshlet 목록 (CullIn). LOD / 프러스텀 / 콘은 1차가 이미 통과
+// 보류 meshlet 목록 영역 (uint 인덱스, HizListBase()): [+0..2] DispatchMesh 인자, [+3] 개수 (용량을 넘을 수 있다), [+4 + 3i] 항목
+#define HIZ_LIST_ITEM 3
 
 // 머티리얼 플래그 (D.materialFlags, C# MeshletMaterialFlags) / 텍스처 슬롯 (TEX_*) — Unity 셰이더 "HuskyWork/Meshlet Lit" 과 같이 쓰는 한 벌
 // (2026-12-01, Shaders/MeshletLit/MeshletLitDefines.hlsl — 이 파일 기준 상대 경로)
@@ -428,6 +432,11 @@ bool HiZOccluded(float3 c, float r, float4x4 viewProj)
 
 uint HiZFlags() { return D.hizInfo.y >> 8; }
 
+// 보류 meshlet 목록 영역의 시작과 항목 용량: AS / MS / PS 가 안 읽는 컬링 CS 용 상수 두 칸에 플러그인이 넣는다
+// (1차는 그래픽스 바인딩에만, 2차는 CSHiZListArgs 에도)
+uint HizListBase()     { return C.cullBatch; }
+uint HizListCapacity() { return C.instanceCount; }
+
 // ---------------------------------------------------------------------------
 // Instance cull (Indirect 모드, compute): 스레드 1개 = 인스턴스 1개. 에셋 바운딩 구로 프러스텀 컬링 (+ HiZ) →
 // 보이는 인스턴스 인덱스를 CullOut[VisibleListBase() + ...] 에 압축, 개수는 CullOut[cullBatch].
@@ -690,6 +699,16 @@ void CSLodChunkArgs()
     CullOut[D.lodWorkBase + 2] = 1;
 }
 
+// 보류 meshlet 목록의 항목 수 → ExecuteIndirect(DISPATCH_MESH) 인자 (CSLodChunkArgs 와 같은 접기)
+[numthreads(1, 1, 1)]
+void CSHiZListArgs()
+{
+    uint n = min(CullOut[HizListBase() + 3], HizListCapacity());
+    CullOut[HizListBase() + 0] = min(n, (uint)DISPATCH_ROW);
+    CullOut[HizListBase() + 1] = (n + DISPATCH_ROW - 1) / DISPATCH_ROW;
+    CullOut[HizListBase() + 2] = 1;
+}
+
 struct Payload
 {
     uint instance;
@@ -703,6 +722,16 @@ groupshared uint s_FrustumCulled;
 groupshared uint s_ConeCulled;
 groupshared uint s_LodSelected; // LOD 켬: 이 그룹에서 LOD 판정을 통과한 meshlet 수 (통계 tested)
 groupshared uint s_OccCulled;   // HiZ 에 가려진 meshlet 수 (2026-11-27)
+groupshared uint s_DeferMask;   // 1차에서 보류할 meshlet (bit = 그룹 안 번호)
+groupshared uint s_DeferFull;   // 보류 meshlet 목록이 가득 찼다 → 이 그룹은 바로 그린다
+
+void EmitMeshlet(uint meshlet, uint fadeBits)
+{
+    uint slot;
+    InterlockedAdd(s_Visible, 1, slot);
+    s_Payload.meshlets[slot] = meshlet;
+    s_Payload.fade[slot] = fadeBits;
+}
 
 [numthreads(AS_GROUP_SIZE, 1, 1)]
 void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
@@ -714,23 +743,40 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         s_ConeCulled = 0;
         s_LodSelected = 0;
         s_OccCulled = 0;
+        s_DeferMask = 0;
+        s_DeferFull = 0;
     }
     GroupMemoryBarrierWithGroupSync();
     const bool lod = D.lodScale > 0.0 || (D.lodFlags & LOD_FLAG_FORCE_LEVEL) != 0;
 
     const bool instanced = (C.flags & FLAG_INSTANCED) != 0;
     const bool indirect = instanced && (C.flags & FLAG_INDIRECT) != 0;
-    // HiZ meshlet 판정: 이번 프레임 HiZ (2차 / 판정만) 일 때만. 1차 (이전 프레임 HiZ) 는 meshlet 보류 목록이 없어 판정하지 않는다
-    const bool hizDiag = (HiZFlags() & HIZ_DIAG_MESHLET) != 0; // 측정용: 1차도 이전 프레임 HiZ 로 meshlet 판정
-    const bool hizKeep = (HiZFlags() & HIZ_DIAG_KEEP) != 0;
-    const bool hizMeshlet = hizDiag || (indirect && (HiZFlags() & (HIZ_TEST | HIZ_DEFER)) == HIZ_TEST);
+    // HiZ meshlet 판정: 이번 프레임 HiZ (2차 / 판정만) 면 가려진 것을 버리고, 이전 프레임 HiZ (1차) 면 보류 meshlet 목록이 있을 때만 판정한다
+    const uint hiz = HiZFlags();
+    const bool hizList = (hiz & HIZ_LIST) != 0;
+    const bool hizDefer = (hiz & HIZ_DEFER_MESHLET) != 0;
+    const bool hizMeshlet = hizDefer || (hiz & (HIZ_TEST | HIZ_DEFER)) == HIZ_TEST;
     // M8-4: 청크 작업 목록 모드 — 그룹 1개 = 작업 1개 (보이는 인스턴스 슬롯, 청크) → 청크의 meshlet ≤ 32 개
-    const bool chunked = indirect && lod && (D.lodFlags & LOD_FLAG_CHUNKS) != 0;
+    const bool chunked = !hizList && indirect && lod && (D.lodFlags & LOD_FLAG_CHUNKS) != 0;
     uint instance = 0;
     uint meshletIndex = 0;  // 이 스레드의 meshlet (전역)
     bool inRange = false;   // 디스패치 범위 안의 meshlet 인가
     uint groupMeshlets = 0; // 이 그룹이 맡은 meshlet 수 (LOD 끔일 때 통계 tested)
-    if (chunked)
+    if (hizList)
+    {
+        uint item = gid.y * DISPATCH_ROW + gid.x;
+        bool itemValid = item < min(CullIn[HizListBase() + 3], HizListCapacity());
+        uint at = HizListBase() + 4 + HIZ_LIST_ITEM * item;
+        uint mask = 0;
+        if (itemValid)
+        {
+            instance = CullIn[at];
+            meshletIndex = CullIn[at + 1] + gtid;
+            mask = CullIn[at + 2];
+        }
+        inRange = (mask >> gtid) & 1u;
+    }
+    else if (chunked)
     {
         uint item = gid.y * DISPATCH_ROW + gid.x;
         bool itemValid = item < min(CullIn[D.lodWorkBase + 3], D.lodWorkCapacity);
@@ -760,18 +806,12 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     const bool hidden = (x.flags & INST_HIDDEN) != 0;
     bool instanceVisible = !hidden;
     bool distanceCulled = false;
-    bool instanceOccluded = false;
-    if (instanceVisible && instanced && !indirect)
+    if (instanceVisible && instanced && !indirect && !hizList)
     {
         float3 ic = ToWorld(x, C.assetSphere.xyz);
         float ir = C.assetSphere.w * x.maxScale;
         distanceCulled = !InstanceWithinCullDistance(ic, ir);
         instanceVisible = !distanceCulled && ((C.flags & FLAG_FRUSTUM_CULL) == 0 || SphereInFrustum(ic, ir));
-        if (instanceVisible && hizDiag)
-        {
-            instanceOccluded = HiZOccluded(ic, ir, D.nonJitteredViewProj);
-            instanceVisible = !instanceOccluded || hizKeep;
-        }
     }
 
     // LOD (M8-2): 서브메시의 모든 레벨 meshlet 을 평평하게 검사 (청크 모드면 청크 컬링을 통과한 청크의 멤버만) —
@@ -791,9 +831,10 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         }
     }
     else
-        lodOk = instanceVisible && inRange && (!lod || LodSelected(x, meshletIndex));
+        lodOk = instanceVisible && inRange && (!lod || hizList || LodSelected(x, meshletIndex));
     if (lod && lodOk)
         InterlockedAdd(s_LodSelected, 1);
+    bool deferred = false;
     if (lodOk)
     {
         uint m = meshletIndex;
@@ -801,16 +842,16 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         float3 center = ToWorld(x, b.center);
         float radius = b.radius * x.maxScale;
 
-        bool inFrustum = (C.flags & FLAG_FRUSTUM_CULL) == 0 || SphereInFrustum(center, radius);
+        bool inFrustum = hizList || (C.flags & FLAG_FRUSTUM_CULL) == 0 || SphereInFrustum(center, radius);
         bool frontFacing = true;
-        if (inFrustum && (C.flags & FLAG_CONE_CULL) != 0 && b.coneCutoff < 1.0)
+        if (!hizList && inFrustum && (C.flags & FLAG_CONE_CULL) != 0 && b.coneCutoff < 1.0)
         {
             // meshoptimizer 와 같은 판정: dot(normalize(apex - camera), axis) >= cutoff 이면 전부 뒷면
             float3 apex = ToWorld(x, b.coneApex);
             float3 axis = normalize(ToWorldDir(x, b.coneAxis));
             frontFacing = dot(normalize(apex - D.cullCameraPos), axis) < b.coneCutoff;
         }
-        else if (inFrustum && (C.passFlags & PASS_FLAG_LIGHT_CONE_CULL) != 0 && b.coneCutoff < 1.0)
+        else if (!hizList && inFrustum && (C.passFlags & PASS_FLAG_LIGHT_CONE_CULL) != 0 && b.coneCutoff < 1.0)
         {
             // 정사영(방향광)판: 보는 방향 = 빛이 진행하는 방향 -L. meshoptimizer 의 정사영 판정 dot(view, axis) >= cutoff
             float3 axis = normalize(ToWorldDir(x, b.coneAxis));
@@ -823,15 +864,15 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
             InterlockedAdd(s_ConeCulled, 1);
         else
         {
-            bool occluded = hizMeshlet && HiZOccluded(center, radius, hizDiag ? D.nonJitteredViewProj : C.viewProj);
-            if (occluded)
-                InterlockedAdd(s_OccCulled, 1);
-            if (!occluded || hizKeep)
+            bool occluded = hizMeshlet && HiZOccluded(center, radius, hizDefer ? D.nonJitteredViewProj : C.viewProj);
+            if (!occluded)
+                EmitMeshlet(m, fadeBits);
+            else
             {
-                uint slot;
-                InterlockedAdd(s_Visible, 1, slot);
-                s_Payload.meshlets[slot] = m;
-                s_Payload.fade[slot] = fadeBits;
+                InterlockedAdd(s_OccCulled, 1);
+                deferred = hizDefer;
+                if (deferred)
+                    InterlockedOr(s_DeferMask, 1u << gtid);
             }
         }
     }
@@ -839,10 +880,41 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         s_Payload.instance = instance;
     GroupMemoryBarrierWithGroupSync();
 
+    if (hizDefer)
+    {
+        if (gtid == 0 && s_DeferMask != 0)
+        {
+            uint item;
+            InterlockedAdd(CullOut[HizListBase() + 3], 1, item);
+            if (item < HizListCapacity())
+            {
+                uint at = HizListBase() + 4 + HIZ_LIST_ITEM * item;
+                CullOut[at] = instance;
+                CullOut[at + 1] = meshletIndex; // 스레드 0 = 그룹의 첫 meshlet
+                CullOut[at + 2] = s_DeferMask;
+            }
+            else
+            {
+                s_DeferFull = 1;
+                s_OccCulled = 0;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (deferred && s_DeferFull != 0)
+            EmitMeshlet(meshletIndex, fadeBits);
+        GroupMemoryBarrierWithGroupSync();
+    }
+
     if (gtid == 0 && (C.flags & FLAG_STATS) != 0)
     {
+        // 보류 meshlet 목록 (2차): 1차가 이미 센 것이라 되살린 만큼 "가려짐" 에서 그림으로 옮긴다 (uint 모듈러 합 — 최종 값은 음수가 아님)
+        if (hizList)
+        {
+            InterlockedAdd(Stats[3], s_Visible);
+            InterlockedAdd(Stats[10], 0u - s_Visible);
+        }
         // meshlet 통계는 인스턴스 컬링을 통과한 것만 센다 (Direct/Indirect 결과가 같도록)
-        if (instanceVisible)
+        else if (instanceVisible)
         {
             // LOD 켬: tested = 이 시점의 컷에 든 meshlet 수 (레벨 전체가 아니라)
             uint tested = lod ? s_LodSelected : groupMeshlets;
@@ -853,15 +925,13 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
             if (s_OccCulled > 0)
                 InterlockedAdd(Stats[10], s_OccCulled);
         }
-        if (instanced && !indirect && !hidden && gid.x == 0 && (C.flags & FLAG_INSTANCE_STATS) != 0)
+        if (instanced && !indirect && !hizList && !hidden && gid.x == 0 && (C.flags & FLAG_INSTANCE_STATS) != 0)
         {
             InterlockedAdd(Stats[6], 1);
             if (!instanceVisible)
                 InterlockedAdd(Stats[7], 1);
             if (distanceCulled)
                 InterlockedAdd(Stats[11], 1);
-            if (instanceOccluded)
-                InterlockedAdd(Stats[8], 1);
         }
     }
 #if defined(HMS_DIAG_AS_NO_MESH)

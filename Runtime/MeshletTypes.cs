@@ -267,7 +267,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>HiZ (2026-11-27): 1차에서 이전 프레임 HiZ 에 가려져 보류된 인스턴스 / 그중 2차에서 이번 HiZ 로 다시 보여 그린 인스턴스.
         /// 최종 HiZ 컬링 = instancesOccluded − instancesRecovered.</summary>
         public uint instancesOccluded, instancesRecovered;
-        /// <summary>HiZ: AS 가 이번 프레임 HiZ 에 가려졌다고 버린 meshlet (2차 / 판정만 모드).</summary>
+        /// <summary>HiZ 에 가려져 끝내 그리지 않은 meshlet (1차가 보류한 것 중 2차에서 다시 보인 것은 뺀다. 통째로 걸러진 인스턴스의 meshlet 은 세지 않는다).</summary>
         public uint meshletsOccluded;
         /// <summary>인스턴스 거리 컬링 (2026-12-01, MeshletRenderer.instanceCullDistance) 으로 버린 인스턴스 (instancesCulled 에 포함).</summary>
         public uint instancesDistanceCulled;
@@ -750,10 +750,10 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint viewportWidth, viewportHeight; //   그림자 패스: 캐스케이드 타일
         public IntPtr lods;             // Meshlet LOD 버퍼 (GraphicsBuffer, MeshletLodGpu) — LOD 켬일 때만, 아니면 Zero (2026-11-26 M8-2)
         public IntPtr vertexColors;     // 정점 색 버퍼 (GraphicsBuffer, Color32) — MeshletMaterialFlags.VertexColor 일 때만, 아니면 Zero (2026-11-27)
-        // ---- HiZ 오클루전 (2026-11-27, Indirect 색 / 모션 벡터 패스) ----
+        // ---- HiZ 오클루전 (2026-11-27, 색 / G 버퍼 / 모션 벡터 패스) ----
         public uint hizHandle;          // MeshShaderNative.CreateHiZ (카메라마다)
-        public uint hizMode;            // k_HiZMode*
-        public uint hizSeq;             // Post / Test: 이번 프레임 HiZ 빌드 번호 (MeshletHiZEvent.seq)
+        public uint hizMode;            // k_HiZMode* | 보류 meshlet 목록 번호 << k_HiZListIdShift (Main / List)
+        public uint hizSeq;             // 이번 프레임 HiZ 빌드 번호 (MeshletHiZEvent.seq). Main / List 는 목록의 프레임 구분에도
         /// <summary>
         /// 색 패스의 블렌드 / 깊이 쓰기 (2026-12-02 투명 머티리얼, 예전 hizPad 자리). 0 = 불투명 (One Zero, 깊이 씀).
         /// k_BlendState* 비트 + Unity BlendMode / BlendOp 값 (MeshletMaterialInfo.blendState — UnityMeshShader.cpp 가 PSO 블렌드로).
@@ -777,6 +777,10 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_HiZModePost = 2;
         /// <summary>hizMode: 판정만 (모션 벡터 패스) — 이번 프레임 HiZ (hizSeq) 에 가려지면 버린다.</summary>
         public const uint k_HiZModeTest = 3;
+        /// <summary>hizMode: 색 패스 2차 — 같은 번호의 1차 드로우가 보류한 meshlet 을 이번 프레임 HiZ (hizSeq) 로 다시 판정해 그린다 (2026-12-24, 모든 인스턴싱 모드).</summary>
+        public const uint k_HiZModeList = 4;
+        /// <summary>hizMode bit8-31: 보류 meshlet 목록 번호 (카메라 안에서 1 부터). Main 에 번호가 있으면 1차 AS 가 이전 프레임 HiZ 로 meshlet 도 판정한다.</summary>
+        public const int k_HiZListIdShift = 8;
 
         /// <summary>drawFlags: 이 드로우는 그림자를 받는다 (색 패스, shadowReceiver 가 있을 때). 머티리얼/렌더러 설정.</summary>
         public const uint k_DrawFlagReceiveShadows = 1;

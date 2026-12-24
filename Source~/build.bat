@@ -84,6 +84,7 @@ rem   + lean (HMS_LEAN, 2026-12-03 step 2): opaque PSOs without ids drop the pri
 %DXC% -nologo -T cs_6_5 -E CSCullInstances -O3 -Qstrip_debug -Fo "%BUILD%\cs_cull_instances.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T cs_6_5 -E CSCullLodChunks -O3 -Qstrip_debug -Fo "%BUILD%\cs_cull_lod_chunks.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T cs_6_5 -E CSLodChunkArgs -O3 -Qstrip_debug -Fo "%BUILD%\cs_lod_chunk_args.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T cs_6_5 -E CSHiZListArgs -O3 -Qstrip_debug -Fo "%BUILD%\cs_hiz_list_args.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ms_6_5 -E MSMeshletMotion -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletMotion -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletMotionAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion_alphatest.cso" "%MESHLET%" || goto :fail
@@ -187,7 +188,7 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersGenerated.h" ^
   g_MSMeshletShadow64="ms_meshlet_shadow64.cso" g_MSMeshletShadowLean="ms_meshlet_shadow_lean.cso" ^
   g_MSMeshletShadow64Lean="ms_meshlet_shadow64_lean.cso" ^
   g_PSMeshletAlphaTest="ps_meshlet_alphatest.cso" g_CSCullInstances="cs_cull_instances.cso" ^
-  g_CSCullLodChunks="cs_cull_lod_chunks.cso" g_CSLodChunkArgs="cs_lod_chunk_args.cso" ^
+  g_CSCullLodChunks="cs_cull_lod_chunks.cso" g_CSLodChunkArgs="cs_lod_chunk_args.cso" g_CSHiZListArgs="cs_hiz_list_args.cso" ^
   g_CSHiZDepth="cs_hiz_depth.cso" g_CSHiZDepthMS="cs_hiz_depth_ms.cso" g_CSHiZReduce="cs_hiz_reduce.cso" ^
   g_MSMeshletMotion="ms_meshlet_motion.cso" g_PSMeshletMotion="ps_meshlet_motion.cso" ^
   g_PSMeshletMotionAlphaTest="ps_meshlet_motion_alphatest.cso" ^

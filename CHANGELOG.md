@@ -45,6 +45,12 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 머티리얼이 하나라도 있는 렌더러, 투명 머티리얼, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
     (`GBuffer` 로 정하면 레이트레이싱 그림자 대신 섀도맵).
   - 셰이더가 바뀌어 DLL 을 다시 빌드해야 한다.
+- **Meshlet 단위 HiZ 오클루전 컬링**: 1차 패스도 살아남은 인스턴스의 meshlet 을 지난 프레임 HiZ 로 판정한다. 가려진 meshlet 은 목록에 보류했다가 2차 패스가
+  이번 프레임 HiZ 로 다시 판정해 보이는 것을 그린다. 전에는 1차 패스가 인스턴스만 걸렀다.
+  - Direct 인스턴싱과 인스턴싱을 쓰지 않는 렌더러는 meshlet 단위로만 거르고, Indirect 렌더러가 HiZ 를 만드는 카메라에서만 함께 쓴다.
+    이런 렌더러만 있는 카메라에서도 쓰려면 `MeshletHiZ.buildForDirect = true` (HiZ 빌드 비용이 이득보다 클 수 있다).
+  - 모션 벡터 패스와 디퍼드 카메라의 Forward 패스도 이런 렌더러의 meshlet 을 이번 프레임 HiZ 로 거른다.
+  - `MeshletHiZ.meshletCulling = false` 로 끈다. `MeshletDrawParams` 크기는 그대로이고, 예전 DLL 에서는 인스턴스 단위로만 거른다 (`MeshShaderNative.supportsHiZMeshlets`).
 - Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
   Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.
 - Unity 7 의 **Slope-Scale 깊이 바이어스**: meshlet 그림자 캐스터가 고정값 2.5 대신 URP 가 라이트마다 구한 경사 바이어스를 쓴다. 17.6 이하는 2.5 그대로.

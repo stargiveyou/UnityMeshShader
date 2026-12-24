@@ -401,7 +401,7 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                 : !MeshletHiZ.enabled ? "HiZ 오클루전: 전역 스위치 꺼짐\n"
                 : !MeshShaderNative.supportsHiZ ? "HiZ 오클루전: DLL / 장치 미지원\n"
                 : r.passEvent != MeshletHiZ.k_Event && !drawnInGBuffer ? $"HiZ 오클루전: passEvent 가 {MeshletHiZ.k_Event} 가 아님\n"
-                : $"HiZ 오클루전: Indirect 드로우에서 켬 (meshlet HiZ 컬링 {s.meshletsOccluded:N0})\n";
+                : $"HiZ 오클루전: 켬 (Direct / 인스턴싱 끔은 Indirect 가 HiZ 를 만드는 카메라에서만, meshlet HiZ 컬링 {s.meshletsOccluded:N0})\n";
             string motion = r.motionVectors == MeshletMotionVectorMode.Off
                 ? "모션 벡터: Off\n"
                 : $"모션 벡터: {(r.motionVectorFrame >= 0 && Time.frameCount - r.motionVectorFrame <= 2 ? "기록 중" : "기록 안 함")} ({r.motionVectorStatus})\n";

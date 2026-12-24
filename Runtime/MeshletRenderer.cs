@@ -36,7 +36,8 @@
 //   멤버(리더)가 그룹 인스턴스 버퍼(멤버 월드 행렬)로 한 번에 그린다 (DrawSource). 에셋 GPU 버퍼는 에셋마다 공유 (MeshletGpuAsset).
 // - HiZ 오클루전 컬링 (occlusionCulling, 2026-11-27): Indirect 드로우 (인스턴싱 Indirect / 배칭 그룹) 이고 passEvent 가
 //   AfterRenderingOpaques 면 색 패스를 2 단계로 (1차 = 이전 프레임 HiZ 에 가려진 인스턴스 보류 → HiZ 빌드 → 2차 = 보류분을 이번 HiZ 로
-//   다시 판정해 그림), 모션 벡터 패스는 이번 HiZ 로 판정만. 그림은 끈 것과 같다. 자세한 흐름은 MeshletHiZ.cs.
+//   다시 판정해 그림), 모션 벡터 패스는 이번 HiZ 로 판정만. 살아남은 인스턴스의 가려진 meshlet 도 같은 식으로 거르고 (2026-12-24),
+//   Direct / 인스턴싱 끔 렌더러는 Indirect 가 HiZ 를 만드는 카메라에서 meshlet 단위로만 거른다. 그림은 끈 것과 같다. 자세한 흐름은 MeshletHiZ.cs.
 // - SSAO (screenSpaceAmbientOcclusion, 2026-11-27): 카메라 렌더러에 URP SSAO 가 켜져 있으면 AfterRenderingPrePasses 에 SSAO 프리패스가
 //   meshlet 노멀 + 깊이를 URP 노멀 / 깊이 텍스처에 더한다 → SSAO 가 meshlet 을 보고, 색 패스가 그 AO 를 받는다. 자세한 흐름은 MeshletSsao.cs.
 // - DBuffer 데칼 (2026-12-02): 카메라 렌더러의 URP 데칼이 DBuffer 기법이고 보이는 투영기가 있으면 같은 프리패스를 그 깊이까지 넣어
@@ -85,8 +86,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public bool frustumCulling = true;
         [Tooltip("노멀 콘(백페이스) 컬링. 비균등 스케일에서는 근사치")]
         public bool coneCulling = true;
-        [Tooltip("HiZ 오클루전 컬링 (Indirect 인스턴싱 / 배칭 그룹, passEvent = AfterRenderingOpaques 이거나 G 버퍼에 그릴 때). 앞의 물체(URP 불투명 + meshlet)에 " +
-                 "완전히 가려진 인스턴스는 그리지 않는다. 이전 프레임 깊이로 먼저 거르고 이번 프레임 깊이로 다시 확인하므로 그림은 끈 것과 같다. " +
+        [Tooltip("HiZ 오클루전 컬링 (Indirect 인스턴싱 / 배칭 그룹. Direct 와 인스턴싱 끔은 그런 렌더러가 같은 카메라에 있을 때 meshlet 단위로만. passEvent = AfterRenderingOpaques 이거나 G 버퍼에 그릴 때). 앞의 물체(URP 불투명 + meshlet)에 " +
+                 "완전히 가려진 인스턴스와 meshlet 은 그리지 않는다. 이전 프레임 깊이로 먼저 거르고 이번 프레임 깊이로 다시 확인하므로 그림은 끈 것과 같다. " +
                  "전역 스위치 MeshletHiZ.enabled")]
         public bool occlusionCulling = true;
         [Tooltip("Game 카메라 기준 컬링을 현재 시점으로 고정. Scene 뷰에서 컬링 결과를 둘러볼 때 사용")]
@@ -1162,12 +1163,14 @@ namespace HuskyLibs.Rendering.MeshShader
             ScriptableRenderPass colorPass = gbuffer ? m_GBufferPass : m_Pass;
             colorPass.renderPassEvent = colorEvent;
             data.scriptableRenderer.EnqueuePass(colorPass);
-            // HiZ 2 단계 참여 (Indirect + HiZ 이벤트의 색 패스 또는 G 버퍼 패스). 2차 패스는 MeshletHiZ.EndCamera 가 HiZ 빌드 뒤에 넣는다
+            // HiZ 2 단계 참여 (HiZ 이벤트의 색 패스 또는 G 버퍼 패스). Indirect 는 HiZ 를 만들게 하고, Direct / 인스턴싱 끔은 만드는 카메라에서만
+            // meshlet 단위로 함께 쓴다 (MeshletHiZ.buildForDirect). 2차 패스는 MeshletHiZ.EndCamera 가 HiZ 빌드 뒤에 넣는다
             if (occlusionCulling && (gbuffer || passEvent == MeshletHiZ.k_Event) && !m_Frozen)
             {
                 DrawSource src = CurrentSource();
-                if ((MeshletHiZ.diagAllDraws || (src.mode == MeshletInstancingMode.Indirect && src.cullHandle > 0 && src.instanceHandle != 0 && src.instanceCount > 0)) &&
-                    MeshletHiZ.TryJoin(camera, gbuffer, out m_HiZHandle, out m_HiZSeq))
+                bool indirect = src.mode == MeshletInstancingMode.Indirect && src.cullHandle > 0 && src.instanceHandle != 0 && src.instanceCount > 0;
+                if ((indirect || MeshletHiZ.meshletLists) &&
+                    MeshletHiZ.TryJoin(camera, gbuffer, indirect || MeshletHiZ.buildForDirect, out m_HiZHandle, out m_HiZSeq))
                     m_HiZCamera = camera;
             }
             if (gbuffer)
@@ -1193,18 +1196,21 @@ namespace HuskyLibs.Rendering.MeshShader
             }
         }
 
-        /// <summary>이 카메라의 HiZ 에 참여했는가 (BeginCamera 에서).</summary>
-        bool JoinedHiZ(Camera camera) => m_HiZHandle > 0 && camera == m_HiZCamera;
+        /// <summary>
+        /// 이 카메라의 HiZ 를 쓰는가 (BeginCamera 에서 참여했고, HiZ 를 만들게 하지 않는 참여면 다른 렌더러가 만들 때만). 패스 기록 시점에만 맞다.
+        /// </summary>
+        bool JoinedHiZ(Camera camera) => m_HiZHandle > 0 && camera == m_HiZCamera && MeshletHiZ.willBuild;
 
         /// <summary>
         /// HiZ: 이번 프레임에 이미 만든 HiZ 로 판정만 하는 드로우로 바꾼다 (모션 벡터 패스, G 버퍼 단계에서 HiZ 를 만든 카메라의 Forward 색 패스).
         /// 가려진 것은 깊이 테스트로 어차피 안 남는다. 빌드 번호가 다르면 (빌드 안 됨) 플러그인이 판정을 끈다.
+        /// Indirect 는 인스턴스와 meshlet, Direct / 인스턴싱 끔은 meshlet 만 판정한다.
         /// </summary>
         void TestHiZ(MeshletDrawParams[] draws)
         {
             for (int i = 0; i < draws.Length; i++)
             {
-                if (draws[i].instancingMode != (uint)MeshletInstancingMode.Indirect)
+                if (draws[i].instancingMode != (uint)MeshletInstancingMode.Indirect && !MeshletHiZ.meshletLists)
                     continue;
                 draws[i].hizHandle = (uint)m_HiZHandle;
                 draws[i].hizMode = MeshletDrawParams.k_HiZModeTest;
@@ -1213,33 +1219,44 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         /// <summary>
-        /// HiZ: 1차 드로우에 Main 모드를 넣고 (제자리), 같은 드로우의 2차 사본을 돌려준다 (Post 모드 + 이번 빌드 번호).
+        /// HiZ: 1차 드로우에 Main 모드를 넣고 (제자리), 2차 드로우들을 돌려준다: 보류 meshlet (List 모드, 1차 드로우마다) → 보류 인스턴스 (Post 모드, Indirect 만).
         /// 통계: 1차 첫 드로우가 슬롯을 0 으로, 2차 마지막 드로우가 readback (1차 마지막의 복사는 같은 프레임 기록이라 덮어써진다).
-        /// Indirect 드로우가 없으면 (Direct 로 대체 등) null.
+        /// 2차가 없으면 (Direct / 인스턴싱 끔인데 meshlet 단위 판정을 못 쓸 때) null.
         /// </summary>
         MeshletDrawParams[] SplitHiZ(MeshletDrawParams[] draws)
         {
+            bool lists = MeshletHiZ.meshletLists;
+            var second = new List<MeshletDrawParams>(draws.Length * 2);
             var post = new List<MeshletDrawParams>(draws.Length);
             for (int i = 0; i < draws.Length; i++)
             {
-                if (draws[i].instancingMode != (uint)MeshletInstancingMode.Indirect)
-                {
-                    if (MeshletHiZ.diagAllDraws) // 측정용: 1차 판정만, 2차 사본 없음
-                    {
-                        draws[i].hizHandle = (uint)m_HiZHandle;
-                        draws[i].hizMode = MeshletDrawParams.k_HiZModeMain;
-                    }
+                bool indirect = draws[i].instancingMode == (uint)MeshletInstancingMode.Indirect;
+                if (!indirect && !lists)
                     continue;
-                }
+                uint listId = lists ? MeshletHiZ.NextListId() << MeshletDrawParams.k_HiZListIdShift : 0u;
                 draws[i].hizHandle = (uint)m_HiZHandle;
-                draws[i].hizMode = MeshletDrawParams.k_HiZModeMain;
+                draws[i].hizSeq = m_HiZSeq;
+                draws[i].hizMode = MeshletDrawParams.k_HiZModeMain | listId;
                 MeshletDrawParams p = draws[i];
-                p.hizMode = MeshletDrawParams.k_HiZModePost;
-                p.hizSeq = m_HiZSeq;
-                p.statsFlags &= ~1u;
-                post.Add(p);
+                p.statsFlags = 0u;
+                if (lists)
+                {
+                    p.hizMode = MeshletDrawParams.k_HiZModeList | listId;
+                    second.Add(p);
+                }
+                if (indirect)
+                {
+                    p.hizMode = MeshletDrawParams.k_HiZModePost;
+                    post.Add(p);
+                }
             }
-            return post.Count > 0 ? post.ToArray() : null;
+            second.AddRange(post);
+            if (second.Count == 0)
+                return null;
+            MeshletDrawParams last = second[second.Count - 1];
+            last.statsFlags = draws[draws.Length - 1].statsFlags & 2u;
+            second[second.Count - 1] = last;
+            return second.ToArray();
         }
 
         bool m_MotionEarly;          // 이번 카메라: 모션 벡터 패스를 깊이 프리패스 바로 뒤에 그린다 (레이트레이싱 디노이즈용)
@@ -2255,7 +2272,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     RenderTexture probeAtlas = MeshletUrpLighting.GetProbeAtlas(cameraData);
 
                     // HiZ: 1차 / 2차 드로우로 나눈다 (위에서 정한 값까지 복사된다)
-                    MeshletDrawParams[] postDraws = o.JoinedHiZ(cameraData.camera) ? o.SplitHiZ(draws) : null;
+                    MeshletDrawParams[] postDraws = o.JoinedHiZ(cameraData.camera) && MeshletHiZ.builtInGBufferStage ? o.SplitHiZ(draws) : null;
                     if (postDraws != null)
                         MeshletHiZ.AddPostRecord(cameraData.camera, new MeshletHiZ.PostRecord
                         {

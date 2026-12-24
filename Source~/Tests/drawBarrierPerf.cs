@@ -1,17 +1,15 @@
 // 드로우마다 넣던 버퍼 배리어와 GPU 통계의 비용 (2026-12-24, PLAY mode, script eval 로 실행)
 // 드로우가 많은 장면 (렌더러마다 따로 그림) 에서 같은 DLL 의 진단 플래그 (MeshShaderNative.SetDebugFlags) 로 번갈아 잰다:
 //   N  지금 방식, 통계 끔 (기본값)
-//   O  예전 방식: 통계를 꺼도 드로우마다 통계 버퍼를 전환 (kDbgStatsBarriers 16), 통계 끔
+//   O  예전 방식: 드로우마다 통계 버퍼 (통계를 꺼도) 와 인스턴스 버퍼를 전환 (kDbgDrawBarriers 16), 통계 끔
 //   S  예전 기본값: O + 통계 켬 (collectStats)
-//   I  [실험] N + 인스턴스 버퍼도 드로우마다 전환하지 않음 (kDbgNoInstanceBarriers 32)
 //   E  meshlet 없음 (지면과 상자만) → 뺄 값
 // 내용: 0 Gate LOD 60 개 (따로 그림, 그림자 없음)   1 Cliff LOD 300 개 (따로 그림, 그림자 없음)   2 Gate LOD Direct 40 렌더러 × 25
 //       3 Gate LOD Indirect 40 렌더러 × 25          4 = 0 + 그림자 4 캐스케이드                    5 = 3 + 그림자 4 캐스케이드
-// 카메라 하나가 쓰는 이벤트 칸 (NativeEventRing) 은 2,048 보다 적게 잡았다 (넘으면 앞 드로우의 값을 덮는다 — eventRingTest.cs).
 // 측정값 = Recorder GPU 시간 p10 (카메라 전체), 반복별 비율의 중앙값. 활성 URP 에셋의 메모리 사본을 쓰고 끝나면 되돌린다.
-// 옵션 %TEMP%/hms-drawbarrier/options.txt (key=value): contents=0,1,2,3,4,5 views=0,1 variants=N,O,S,I,E reps=5 warmup=12 frames=20 res=1920x1080
+// 옵션 %TEMP%/hms-drawbarrier/options.txt (key=value): contents=0,1,2,3,4,5 views=0,1 variants=N,O,S,E reps=5 warmup=12 frames=20 res=1920x1080
 //   path=forward|deferred  manual=1 = 카메라를 끄고 프레임마다 Camera.Render (-batchmode)  tag=run
-// 출력 %TEMP%/hms-drawbarrier/perf_<tag>.txt (끝 줄 DONE), .csv. 첫 반복에서 N 과 O / S / I 의 화면이 같은지도 적는다.
+// 출력 %TEMP%/hms-drawbarrier/perf_<tag>.txt (끝 줄 DONE), .csv. 첫 반복에서 N 과 O / S 의 화면이 같은지도 적는다.
 using UnityEngine;
 using UnityEditor;
 using UnityEngine.Rendering;
@@ -29,7 +27,7 @@ using Object = UnityEngine.Object;
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-drawbarrier") + "/";
 Directory.CreateDirectory(outDir);
-var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5", ["views"] = "0,1", ["variants"] = "N,O,S,I,E", ["reps"] = "5", ["warmup"] = "12",
+var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5", ["views"] = "0,1", ["variants"] = "N,O,S,E", ["reps"] = "5", ["warmup"] = "12",
                                            ["frames"] = "20", ["res"] = "1920x1080", ["path"] = "forward", ["manual"] = "0", ["tag"] = "run" };
 if (File.Exists(outDir + "options.txt"))
     foreach (string line in File.ReadAllLines(outDir + "options.txt"))
@@ -106,6 +104,24 @@ try
     Set("m_ShadowDistance", p => p.floatValue = 150f);
     pso.ApplyModifiedPropertiesWithoutUndo();
     QualitySettings.renderPipeline = pipeline;
+    // Unity 7: 그림자 거리와 캐스케이드 수는 파이프라인 에셋이 아니라 볼륨 (ShadowsVolumeOverride) 이 정한다. 이 클래스가 없는 버전도 있어 이름으로 찾는다
+    Type shadowVolume = TypeCache.GetTypesDerivedFrom<VolumeComponent>().FirstOrDefault(t => t.Name == "ShadowsVolumeOverride");
+    if (shadowVolume != null)
+    {
+        var profile = Temp(ScriptableObject.CreateInstance<VolumeProfile>());
+        var shadowSettings = Temp(profile.Add(shadowVolume));
+        void Override(string field, object value)
+        {
+            object parameter = shadowVolume.GetField(field)?.GetValue(shadowSettings) ?? shadowVolume.GetProperty(field)?.GetValue(shadowSettings);
+            var method = parameter?.GetType().GetMethod("Override", new[] { value.GetType() });
+            if (method != null) method.Invoke(parameter, new[] { value });
+            else log.AppendLine($"note: ShadowsVolumeOverride has no {field}");
+        }
+        Override("maxShadowDistance", 150f);
+        Override("cascadeCount", 4);
+        var volume = Temp(new GameObject("HMS_DrawBarrierVolume")).AddComponent<Volume>();
+        volume.isGlobal = true; volume.priority = 1000f; volume.sharedProfile = profile;
+    }
 
     foreach (Camera c in Camera.allCameras) if (c.enabled) { c.enabled = false; disabled.Add(c); }
     foreach (Light l in Object.FindObjectsByType<Light>(FindObjectsInactive.Exclude)) if (l.enabled) { l.enabled = false; disabled.Add(l); }
@@ -214,7 +230,7 @@ var samples = new List<double>();
 var results = new Dictionary<(int c, int v, char k), List<double>>();
 var images = new Dictionary<char, Color32[]>();
 var imageNotes = new Dictionary<(int c, int v), string>();
-var drawCounts = new Dictionary<int, double>();
+var drawCounts = new Dictionary<(int c, int v), double>();
 int step = 0, frames = 0, lastFrame = Time.frameCount, bad = 0;
 ulong draws0 = 0;
 double Median(IEnumerable<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? double.NaN : (s[(s.Count - 1) / 2] + s[s.Count / 2]) / 2; }
@@ -226,7 +242,7 @@ void Apply()
     var (c, v, rep, k) = steps[step];
     for (int i = 0; i < contents.Count; i++) contents[i].root.SetActive(i == c && k != 'E');
     foreach (var r in contents[c].rs) r.collectStats = k == 'S';
-    MeshShaderNative.SetDebugFlags(k == 'O' || k == 'S' ? 16u : k == 'I' ? 32u : 0u);
+    MeshShaderNative.SetDebugFlags(k == 'O' || k == 'S' ? 16u : 0u);
     sun.shadows = contents[c].shadows ? LightShadows.Soft : LightShadows.None;
     var view = contents[c].views[v];
     cam.transform.position = view.pos; cam.transform.LookAt(view.look); cam.farClipPlane = view.far;
@@ -243,7 +259,7 @@ void Compare(int c, int v, char k)
     Object.DestroyImmediate(tex);
     if (k != variants[variants.Length - 1] || !images.TryGetValue('N', out var a)) return;
     string note = "";
-    foreach (char o in new[] { 'O', 'S', 'I' })
+    foreach (char o in new[] { 'O', 'S' })
         if (images.TryGetValue(o, out var b))
         {
             int n = 0, max = 0;
@@ -261,7 +277,7 @@ void Report()
 {
     foreach (var g in steps.Select(s => (s.c, s.v)).Distinct())
     {
-        log.AppendLine($"\n== {contents[g.c].name} — {viewNames[g.v]}  (프레임당 meshlet 드로우 {(drawCounts.TryGetValue(g.c, out double d) ? d : 0):0})");
+        log.AppendLine($"\n== {contents[g.c].name} — {viewNames[g.v]}  (프레임당 meshlet 드로우 {(drawCounts.TryGetValue((g.c, g.v), out double d) ? d : 0):0})");
         List<double> R(char k) => results.TryGetValue((g.c, g.v, k), out var l) ? l : null;
         foreach (char k in variants)
         {
@@ -297,7 +313,7 @@ tick = () =>
         if (ns > 0) samples.Add(ns / 1e6);
         if (frames < warmup + measureFrames) return;
         var (c, v, rep, k) = steps[step];
-        if (k == 'N') drawCounts[c] = ((ulong)MeshShaderNative.meshletDrawCount - draws0) / (double)frames;
+        if (k == 'N') drawCounts[(c, v)] = ((ulong)MeshShaderNative.meshletDrawCount - draws0) / (double)frames;
         if (samples.Count == 0 && ++bad > 5) throw new Exception("no GPU times from the Recorder");
         if (rep >= 0)
         {

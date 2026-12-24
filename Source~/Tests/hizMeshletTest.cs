@@ -154,7 +154,7 @@ try
             var m = new List<Matrix4x4>();
             for (int i = 0; i < 12; i++)
                 for (int j = 0; j < 16; j++)
-                    m.Add(Matrix4x4.TRS(new Vector3(x0 + 1.5f * i, 0.8f + 0.5f * ((i + 2 * j) % 4), 4.5f + 1.6f * j), Quaternion.Euler(31f * i + 7f * j, 17f * j, 0f), Vector3.one * 0.7f));
+                    m.Add(Matrix4x4.TRS(new Vector3(x0 + 1.5f * i, 0.8f + 0.5f * ((i + 2 * j) % 4), 4.5f + 1.6f * j), Quaternion.Euler(31f * i + 7f * j, 17f * j, 0f), Vector3.one * 0.5f)); // 서로 닿지 않는 크기: 겹친 표면의 깊이가 같은 픽셀은 인스턴스 순서에 따라 색이 바뀐다 (HiZ 와 무관)
             r.SetInstances(m, false);
         }
         return r;
@@ -165,8 +165,8 @@ try
     var r2 = Make("IndirectFade", lods, Vector3.zero, Indirect, -9f, true);
     var r3 = Make("Direct", flat, Vector3.zero, Direct, -9f, false);
     var r4 = Make("DirectLod", lods, Vector3.zero, Direct, -9f, false);
-    var r5 = Make("Single", ring, new Vector3(0f, 1.5f, 16f), Off, 0f, false);
-    var r6 = Make("SingleLod", ringLod, new Vector3(0f, 1.5f, 16f), Off, 0f, false);
+    var r5 = Make("Single", ring, new Vector3(0f, 1.5f, 18.5f), Off, 0f, false);
+    var r6 = Make("SingleLod", ringLod, new Vector3(0f, 1.5f, 18.5f), Off, 0f, false);
     var r7 = Make("IndirectRight", flat, Vector3.zero, Indirect, 1f, false);
     var r8 = Make("DirectLeft", lods, new Vector3(0f, 0f, 1f), Direct, -17f, false);
     var all = new[] { r0, r1, r2, r3, r4, r5, r6, r7, r8 };
@@ -259,10 +259,12 @@ try
         Case(m + "single, buildForDirect", true, true, 0, true, r5);
         Case(m + "single LOD, buildForDirect", true, true, 0, true, r6);
     }
-    // 섞은 카메라: G 버퍼에 그리는 Indirect + Forward 로 그리는 Direct / 단독 (이번 HiZ 로 판정만)
-    r8.shadingPath = r6.shadingPath = MeshletShadingPath.Forward;
-    Case("Deferred+ G-buffer Indirect, forward others", true, false, 0, true, r7, r8, r6);
-    r8.shadingPath = r6.shadingPath = MeshletShadingPath.Auto;
+    // 섞은 카메라: G 버퍼에 그리는 Indirect + Forward 로 그리는 것 (이번 HiZ 로 판정만). 같은 격자의 Indirect 와 Direct 를 견준다
+    foreach (MeshletRenderer r in new[] { r1, r3, r4, r5 }) r.shadingPath = MeshletShadingPath.Forward;
+    Case("Deferred+ G-buffer Indirect, forward Indirect LOD", true, false, 0, true, r7, r1);
+    Case("Deferred+ G-buffer Indirect, forward Direct LOD", true, false, 0, true, r7, r4);
+    Case("Deferred+ G-buffer Indirect, forward Direct", true, false, 0, true, r7, r3);
+    Case("Deferred+ G-buffer Indirect, forward single", true, false, 0, true, r7, r5);
 }
 catch (Exception e) { Check(false, e.ToString()); }
 finally

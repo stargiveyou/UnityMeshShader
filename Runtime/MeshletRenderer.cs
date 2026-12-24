@@ -93,7 +93,14 @@ namespace HuskyLibs.Rendering.MeshShader
         public bool occlusionCulling = true;
         [Tooltip("Game 카메라 기준 컬링을 현재 시점으로 고정. Scene 뷰에서 컬링 결과를 둘러볼 때 사용")]
         public bool freezeCulling;
-        public bool collectStats = true;
+        [Tooltip("GPU 컬링 통계 (lastStats, 인스펙터). 셰이더가 meshlet 마다 세므로 필요할 때만 켠다. " +
+                 "빌드한 플레이어에서는 MeshletRenderer.collectStatsInPlayer 도 켜야 센다")]
+        public bool collectStats;
+        /// <summary>
+        /// 빌드한 플레이어에서도 collectStats 를 따른다 (기본 끔 — 2026-12-24 전에는 collectStats 가 기본으로 켜져 있어
+        /// 저장된 씬 / 프리팹에 켜진 값이 남아 있다. 플레이어에서 통계가 필요한 코드만 켠다). 에디터에서는 항상 collectStats 대로.
+        /// </summary>
+        public static bool collectStatsInPlayer;
 
         [Header("Rendering")]
         public bool renderInSceneView = true;
@@ -664,6 +671,8 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>그룹 멤버(리더 아님)는 그리지 않으므로 통계를 리더 것으로 보여 준다.</summary>
         internal void SetBatchFollowerStats(MeshletGpuStats stats) => lastStats = stats;
         internal MeshletGpuStats batchLeaderStats => lastStats;
+        /// <summary>지금 그리는 것의 통계를 모으는가. 배칭 그룹은 멤버 중 하나라도 켰으면 (리더가 그룹 전체를 센다).</summary>
+        bool wantsStats => (Application.isEditor || collectStatsInPlayer) && (m_ActiveGroup != null ? m_ActiveGroup.anyMemberCollectsStats : collectStats);
         internal void PollStatsForBatch() => PollStats();
 
         DrawSource CurrentSource()
@@ -1359,7 +1368,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (coneCulling) flags |= MeshletDrawFlags.ConeCull;
             if (wireframe) flags |= MeshletDrawFlags.Wireframe;
             if (highlightSelected) flags |= MeshletDrawFlags.Highlight;
-            if (collectStats && m_StatsSlot > 0 && camera.cameraType == CameraType.Game) flags |= MeshletDrawFlags.Stats;
+            if (wantsStats && m_StatsSlot > 0 && camera.cameraType == CameraType.Game) flags |= MeshletDrawFlags.Stats;
             c.flags = MeshletConstants.PackFlags(flags, asset.maxVertices, asset.maxTriangles, debugMode);
             return c; // meshletOffset / meshletCount 는 서브메시마다 채운다
         }

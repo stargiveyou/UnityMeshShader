@@ -215,7 +215,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
             var r = go.AddComponent<MeshletRenderer>();
             r.asset = m_Asset;
             r.materials = new List<Material> { m_Material };
-            r.collectStats = true;
+            r.collectStats = MeshletRenderer.collectStatsInPlayer = true;
             r.debugMode = MeshletDebugMode.Lit;
             r.motionVectors = MeshletMotionVectorMode.Always;
             go.SetActive(true);

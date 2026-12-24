@@ -1166,7 +1166,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (occlusionCulling && (gbuffer || passEvent == MeshletHiZ.k_Event) && !m_Frozen)
             {
                 DrawSource src = CurrentSource();
-                if (src.mode == MeshletInstancingMode.Indirect && src.cullHandle > 0 && src.instanceHandle != 0 && src.instanceCount > 0 &&
+                if ((MeshletHiZ.diagAllDraws || (src.mode == MeshletInstancingMode.Indirect && src.cullHandle > 0 && src.instanceHandle != 0 && src.instanceCount > 0)) &&
                     MeshletHiZ.TryJoin(camera, gbuffer, out m_HiZHandle, out m_HiZSeq))
                     m_HiZCamera = camera;
             }
@@ -1223,7 +1223,14 @@ namespace HuskyLibs.Rendering.MeshShader
             for (int i = 0; i < draws.Length; i++)
             {
                 if (draws[i].instancingMode != (uint)MeshletInstancingMode.Indirect)
+                {
+                    if (MeshletHiZ.diagAllDraws) // 측정용: 1차 판정만, 2차 사본 없음
+                    {
+                        draws[i].hizHandle = (uint)m_HiZHandle;
+                        draws[i].hizMode = MeshletDrawParams.k_HiZModeMain;
+                    }
                     continue;
+                }
                 draws[i].hizHandle = (uint)m_HiZHandle;
                 draws[i].hizMode = MeshletDrawParams.k_HiZModeMain;
                 MeshletDrawParams p = draws[i];

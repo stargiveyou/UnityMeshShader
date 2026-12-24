@@ -103,6 +103,10 @@
 #define HIZ_TEST  0x1   // HiZ 판정 (유효한 HiZ 가 바인딩됨)
 #define HIZ_DEFER 0x2   // 1차: 이전 프레임 HiZ (viewProj = D.nonJitteredViewProj 자리) — 가려진 인스턴스는 버리지 않고 보류 목록으로
 #define HIZ_POST  0x4   // 2차: 입력 = 1차의 보류 목록 (프러스텀은 1차가 이미 통과), 이번 프레임 HiZ (C.viewProj)
+// 측정용 (2026-12-24, HMS_SetHiZDiag — Tests/hizMeshletGain.cs): 1차의 AS 도 이전 프레임 HiZ 로 meshlet 을 판정한다 (Direct / 인스턴싱 끔 포함).
+// 보류 목록이 없어 카메라와 장면이 멈춰 있을 때만 그림이 맞다 — 이득의 상한과 판정 비용을 재는 용도
+#define HIZ_DIAG_MESHLET 0x8   // 가려진 meshlet (Direct 는 인스턴스도) 을 버린다
+#define HIZ_DIAG_KEEP    0x10  // 판정만 하고 버리지 않는다 (판정 비용)
 
 // 머티리얼 플래그 (D.materialFlags, C# MeshletMaterialFlags) / 텍스처 슬롯 (TEX_*) — Unity 셰이더 "HuskyWork/Meshlet Lit" 과 같이 쓰는 한 벌
 // (2026-12-01, Shaders/MeshletLit/MeshletLitDefines.hlsl — 이 파일 기준 상대 경로)
@@ -717,7 +721,9 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     const bool instanced = (C.flags & FLAG_INSTANCED) != 0;
     const bool indirect = instanced && (C.flags & FLAG_INDIRECT) != 0;
     // HiZ meshlet 판정: 이번 프레임 HiZ (2차 / 판정만) 일 때만. 1차 (이전 프레임 HiZ) 는 meshlet 보류 목록이 없어 판정하지 않는다
-    const bool hizMeshlet = indirect && (HiZFlags() & (HIZ_TEST | HIZ_DEFER)) == HIZ_TEST;
+    const bool hizDiag = (HiZFlags() & HIZ_DIAG_MESHLET) != 0; // 측정용: 1차도 이전 프레임 HiZ 로 meshlet 판정
+    const bool hizKeep = (HiZFlags() & HIZ_DIAG_KEEP) != 0;
+    const bool hizMeshlet = hizDiag || (indirect && (HiZFlags() & (HIZ_TEST | HIZ_DEFER)) == HIZ_TEST);
     // M8-4: 청크 작업 목록 모드 — 그룹 1개 = 작업 1개 (보이는 인스턴스 슬롯, 청크) → 청크의 meshlet ≤ 32 개
     const bool chunked = indirect && lod && (D.lodFlags & LOD_FLAG_CHUNKS) != 0;
     uint instance = 0;
@@ -754,12 +760,18 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     const bool hidden = (x.flags & INST_HIDDEN) != 0;
     bool instanceVisible = !hidden;
     bool distanceCulled = false;
+    bool instanceOccluded = false;
     if (instanceVisible && instanced && !indirect)
     {
         float3 ic = ToWorld(x, C.assetSphere.xyz);
         float ir = C.assetSphere.w * x.maxScale;
         distanceCulled = !InstanceWithinCullDistance(ic, ir);
         instanceVisible = !distanceCulled && ((C.flags & FLAG_FRUSTUM_CULL) == 0 || SphereInFrustum(ic, ir));
+        if (instanceVisible && hizDiag)
+        {
+            instanceOccluded = HiZOccluded(ic, ir, D.nonJitteredViewProj);
+            instanceVisible = !instanceOccluded || hizKeep;
+        }
     }
 
     // LOD (M8-2): 서브메시의 모든 레벨 meshlet 을 평평하게 검사 (청크 모드면 청크 컬링을 통과한 청크의 멤버만) —
@@ -809,14 +821,18 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
             InterlockedAdd(s_FrustumCulled, 1);
         else if (!frontFacing)
             InterlockedAdd(s_ConeCulled, 1);
-        else if (hizMeshlet && HiZOccluded(center, radius, C.viewProj))
-            InterlockedAdd(s_OccCulled, 1);
         else
         {
-            uint slot;
-            InterlockedAdd(s_Visible, 1, slot);
-            s_Payload.meshlets[slot] = m;
-            s_Payload.fade[slot] = fadeBits;
+            bool occluded = hizMeshlet && HiZOccluded(center, radius, hizDiag ? D.nonJitteredViewProj : C.viewProj);
+            if (occluded)
+                InterlockedAdd(s_OccCulled, 1);
+            if (!occluded || hizKeep)
+            {
+                uint slot;
+                InterlockedAdd(s_Visible, 1, slot);
+                s_Payload.meshlets[slot] = m;
+                s_Payload.fade[slot] = fadeBits;
+            }
         }
     }
     if (gtid == 0)
@@ -844,6 +860,8 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
                 InterlockedAdd(Stats[7], 1);
             if (distanceCulled)
                 InterlockedAdd(Stats[11], 1);
+            if (instanceOccluded)
+                InterlockedAdd(Stats[8], 1);
         }
     }
 #if defined(HMS_DIAG_AS_NO_MESH)

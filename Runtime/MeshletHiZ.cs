@@ -30,6 +30,9 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>전역 스위치 (기본 켬). 끄면 모든 렌더러가 HiZ 없이 그린다 (비교 / 진단용). 렌더러별로는 MeshletRenderer.occlusionCulling.</summary>
         public static bool enabled = true;
 
+        /// <summary>측정용 (Tests/hizMeshletGain.cs): Direct / 인스턴싱 끔 드로우도 HiZ 에 참여한다. 플러그인의 HMS_SetHiZDiag 와 함께 쓴다.</summary>
+        public static bool diagAllDraws = false;
+
         /// <summary>HiZ 2 단계에 참여하는 Forward 색 패스 이벤트 (이 이벤트의 끝에서 HiZ 를 만든다).</summary>
         public const RenderPassEvent k_Event = RenderPassEvent.AfterRenderingOpaques;
 

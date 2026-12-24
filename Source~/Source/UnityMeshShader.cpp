@@ -163,6 +163,8 @@ constexpr UINT kDrawDataHiZInfoOffset = 504;
 constexpr uint32_t kHiZTest = 1;   // MeshletRender.hlsl HIZ_TEST
 constexpr uint32_t kHiZDefer = 2;  // HIZ_DEFER
 constexpr uint32_t kHiZPost = 4;   // HIZ_POST
+constexpr uint32_t kHiZDiagMeshlet = 8;  // HIZ_DIAG_MESHLET (HMS_SetHiZDiag 1, 2 — 측정용)
+constexpr uint32_t kHiZDiagKeep = 16;    // HIZ_DIAG_KEEP (HMS_SetHiZDiag 2)
 // MeshletDrawParams.hizMode (C# MeshletDrawParams.k_HiZMode*)
 constexpr uint32_t kHiZModeNone = 0;
 constexpr uint32_t kHiZModeMain = 1; // 색 패스 1차: 이전 HiZ 로 보류 (HiZ 가 무효면 판정 없음). 보류 카운터를 0 으로
@@ -597,6 +599,7 @@ struct State
     std::atomic<int>             layout{kDefaultLayout};
     std::atomic<uint32_t>        debugFlags{0}; // kDbg* (진단)
     std::atomic<int>             perfDiag{0};   // kPerfDiag* (진단, 색 패스만)
+    std::atomic<int>             hizDiag{0};    // 측정용: 1차 meshlet HiZ 판정 (0 끔, 1 가려지면 버림, 2 판정만 — HMS_SetHiZDiag)
     ComPtr<ID3D12DescriptorHeap> rtvHeap;   // kTargetDescriptors × kGBufferTargetCount 개 (이벤트마다 색 타깃 수만큼, BindTargets)
     ComPtr<ID3D12DescriptorHeap> dsvHeap;   // kTargetDescriptors 개
     UINT                         rtvIncrement = 0;
@@ -2773,7 +2776,9 @@ void DrawMeshlets(const MeshletDrawParams* p)
     ID3D12Resource* cull = cullHolder.Get();
 
     // ---- HiZ 오클루전 (2026-11-27): Indirect 색 / 모션 벡터 패스. 셰이더 플래그와 바인딩할 HiZ 를 정한다 ----
-    const uint32_t hizMode = indirect && !shadowPass && p->hizMode <= kHiZModeTest ? p->hizMode : kHiZModeNone;
+    // 측정용 (HMS_SetHiZDiag): 1차가 Direct / 인스턴싱 끔 드로우도 판정한다
+    const int hizDiag = p->hizMode == kHiZModeMain ? g.hizDiag.load(std::memory_order_relaxed) : 0;
+    const uint32_t hizMode = (indirect || hizDiag != 0) && !shadowPass && p->hizMode <= kHiZModeTest ? p->hizMode : kHiZModeNone;
     uint32_t hizFlags = 0;
     uint32_t hizInfo[2] = {0, 0};
     float hizViewProj[16];
@@ -2785,7 +2790,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         const State::HiZ* h = it != g.hizs.end() && it->second.valid && it->second.texture ? &it->second : nullptr;
         const bool current = h && h->seq == p->hizSeq; // 이번 프레임 빌드 (2차 / 판정만은 C.viewProj 로 읽는다)
         if (hizMode == kHiZModeMain && h)
-            hizFlags = kHiZTest | kHiZDefer;
+            hizFlags = kHiZTest | (indirect ? kHiZDefer : 0u) | (hizDiag != 0 ? kHiZDiagMeshlet : 0u) | (hizDiag == 2 ? kHiZDiagKeep : 0u);
         else if (hizMode == kHiZModePost)
             hizFlags = kHiZPost | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
         else if (hizMode == kHiZModeTest && current)
@@ -2894,7 +2899,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
     // HiZ: hizInfo 는 항상 플러그인 값 (C# 은 0), 1차는 이전 프레임 HiZ 의 viewProj 를 nonJitteredViewProj 자리에 (색 패스는 그 필드를 안 쓴다)
     std::memcpy(slotData + kDrawDataHiZInfoOffset, hizInfo, sizeof(hizInfo));
-    if ((hizFlags & kHiZDefer) != 0)
+    if ((hizFlags & (kHiZDefer | kHiZDiagMeshlet)) != 0)
         std::memcpy(slotData + kDrawDataHiZViewProjOffset, hizViewProj, sizeof(hizViewProj));
     // M8-4 LOD 청크 컬링: C# 이 요청 (LOD_FLAG_CHUNKS + 서브메시 청크 범위) → Indirect + 작업 영역이 충분하면 켜고 작업 영역 위치를 채운다.
     // 아니면 플래그를 지워 평평한 LOD 판정으로 (같은 결과, 느릴 뿐).
@@ -3624,6 +3629,15 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetPerfDiag(int variant)
     if (variant < 0 || variant >= kPerfDiagCount)
         return -1;
     return g.perfDiag.exchange(variant, std::memory_order_relaxed);
+}
+
+// 측정용 (2026-12-24, Tests/hizMeshletGain.cs): 1차 색 패스의 AS 가 이전 프레임 HiZ 로 meshlet 을 판정한다. 0 끔 / 1 가려지면 버림 / 2 판정만.
+// 보류 목록이 없으므로 카메라와 장면이 멈춰 있을 때만 그림이 맞다. 반환 = 이전 값, 범위 밖 -1.
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetHiZDiag(int mode)
+{
+    if (mode < 0 || mode > 2)
+        return -1;
+    return g.hizDiag.exchange(mode, std::memory_order_relaxed);
 }
 
 // 진단: 그림자 PSO 의 하드웨어 깊이 바이어스 (Unity 규약 값 — 역Z 면 플러그인이 부호를 뒤집는다). 다음 그림자 드로우부터

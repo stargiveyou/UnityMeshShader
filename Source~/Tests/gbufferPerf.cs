@@ -5,7 +5,7 @@
 //   P  Forward+ 카메라, 같은 meshlet
 //   M  Deferred+ 카메라, 같은 물체를 MeshRenderer 로 (SRP Batcher, LOD 없는 내용만)
 //   E  Deferred+ 카메라, 물체 없이 지면만      Q  Forward+ 카메라, 물체 없이 지면만  → 물체가 더하는 시간을 구할 때 뺀다
-// 측정값 = Recorder GPU 시간 p10, 반복 사이는 중앙값: 카메라 전체 (디퍼드 조명, 깊이 복사, HiZ 가 모두 들어가야 견줄 수 있다) + 참고용 패스별 시간.
+// 측정값 = Recorder GPU 시간 p10, 반복 사이는 중앙값 (G / F 는 반복별 비율의 중앙값): 카메라 전체 (디퍼드 조명, 깊이 복사, HiZ 가 모두 들어가야 견줄 수 있다) + 참고용 패스별 시간.
 // 활성 URP 에셋의 메모리 사본 (렌더러 0 Deferred+, 1 Forward+, 렌더러 기능 없음, 렌더 스케일 1, MSAA 없음) 을 쓰고 끝나면 되돌린다.
 //   방향광 1 개 (소프트 섀도, 드리우는 것은 상자 몇 개) + 점광원 N 개 (그림자 없음, 시점마다 화면 안에 고르게, 화면 높이의 약 1/4 크기).
 //   meshlet 은 그림자를 드리우지 않고 받는다. 모션 벡터 / SSAO / 후처리 / AA 없음. HiZ 는 기본값 (켬).
@@ -309,8 +309,18 @@ void Report()
         foreach (int l in lightSel)
         {
             double Time(char k) => results.TryGetValue((g.c, g.v, l, k), out var r) ? Median(r.Select(x => x[0])) : double.NaN;
-            string Pct(double a, double b) => double.IsNaN(a) || double.IsNaN(b) ? "-" : ((a / b - 1) * 100).ToString("+0.0;-0.0", inv) + " %";
-            log.AppendLine($"  점광원 {l}: G 버퍼 {F(Time('G'))}  Forward {F(Time('F'))}  | G / F {Pct(Time('G'), Time('F'))}, 지면 뺀 값 {F(Time('G') - Time('E'))} / {F(Time('F') - Time('E'))} ({Pct(Time('G') - Time('E'), Time('F') - Time('E'))})" +
+            // G / F: 반복마다 구한 비율의 중앙값. 도중에 GPU 클럭이 바뀌면 중앙값끼리 나눈 값은 느릴 때의 G 와 빠를 때의 F 를 견주게 된다
+            string Ratio(bool minusGround)
+            {
+                if (!results.TryGetValue((g.c, g.v, l, 'G'), out var a) || !results.TryGetValue((g.c, g.v, l, 'F'), out var b)) return "-";
+                List<double[]> e = null;
+                if (minusGround && !results.TryGetValue((g.c, g.v, l, 'E'), out e)) return "-";
+                var ratios = Enumerable.Range(0, Math.Min(a.Count, b.Count)).Where(i => e == null || i < e.Count)
+                                       .Select(i => ((a[i][0] - (e == null ? 0 : e[i][0])) / (b[i][0] - (e == null ? 0 : e[i][0])) - 1) * 100).ToList();
+                string text = Median(ratios).ToString("+0.0;-0.0", inv) + " %";
+                return minusGround ? text : text + " [" + string.Join(" / ", ratios.Select(x => x.ToString("+0.0;-0.0", inv))) + "]";
+            }
+            log.AppendLine($"  점광원 {l}: G 버퍼 {F(Time('G'))}  Forward {F(Time('F'))}  | G / F {Ratio(false)}, 지면 뺀 값 {F(Time('G') - Time('E'))} / {F(Time('F') - Time('E'))} ({Ratio(true)})" +
                            $"  | Forward+ 카메라 {F(Time('P'))}  MeshRenderer {F(Time('M'))}  지면만 {F(Time('E'))} / {F(Time('Q'))}");
             foreach (char k in variants)
                 if (results.TryGetValue((g.c, g.v, l, k), out var r))

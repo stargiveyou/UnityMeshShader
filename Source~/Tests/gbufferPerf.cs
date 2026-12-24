@@ -11,6 +11,8 @@
 //   meshlet 은 그림자를 드리우지 않고 받는다. 모션 벡터 / SSAO / 후처리 / AA 없음. HiZ 는 기본값 (켬).
 // 옵션 %TEMP%/hms-gbufferperf/options.txt (key=value): contents=0,1,2,3 views=0,1,2 lights=0,64,200 variants=G,F,P,M,E,Q reps=3 warmup=12 frames=20
 //   res=1920x1080 images=0 tag=run
+//   sync=1 = 프레임마다 GPU 가 끝나기를 기다린다 (기본값). 기다리지 않으면 GPU 가 CPU 보다 느린 장면에서 Recorder 의 GPU 시간이 0 이거나 앞 장면의 값으로 나온다.
+//            대신 가벼운 장면에서는 GPU 클럭이 내려가 ms 가 커진다 → 변형 사이의 비율로 본다.
 //   manual=1 = 카메라를 끄고 프레임마다 Camera.Render 로 그린다 (-batchmode 에디터처럼 카메라가 스스로 그려지지 않는 곳). 첫 단계에 GPU 시간이 하나도 없으면 바로 끝낸다.
 // 출력 %TEMP%/hms-gbufferperf/perf_<tag>.txt (끝 줄 DONE), .csv, 첫 반복 화면 img_<tag>_c<내용>_v<시점>_l<라이트>_<변형>.png (images=1 일 때)
 using UnityEngine;
@@ -31,7 +33,7 @@ using Object = UnityEngine.Object;
 string outDir = Path.Combine(Path.GetTempPath(), "hms-gbufferperf") + "/";
 Directory.CreateDirectory(outDir);
 var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3", ["views"] = "0,1,2", ["lights"] = "0,64,200", ["variants"] = "G,F,P,M,E,Q", ["reps"] = "3",
-                                           ["warmup"] = "12", ["frames"] = "20", ["res"] = "1920x1080", ["images"] = "0", ["manual"] = "0", ["tag"] = "run" };
+                                           ["warmup"] = "12", ["frames"] = "20", ["res"] = "1920x1080", ["images"] = "0", ["manual"] = "0", ["sync"] = "1", ["tag"] = "run" };
 if (File.Exists(outDir + "options.txt"))
     foreach (string line in File.ReadAllLines(outDir + "options.txt"))
     {
@@ -44,7 +46,7 @@ int[] lightSel = opt["lights"].Split(',').Select(int.Parse).ToArray();
 char[] variants = opt["variants"].Split(',').Select(s => s.Trim()[0]).ToArray();
 int reps = int.Parse(opt["reps"]), warmup = int.Parse(opt["warmup"]), measureFrames = int.Parse(opt["frames"]);
 int W = int.Parse(opt["res"].Split('x')[0]), H = int.Parse(opt["res"].Split('x')[1]);
-bool manual = opt["manual"] == "1";
+bool manual = opt["manual"] == "1", sync = opt["sync"] != "0";
 string tag = opt["tag"], outFile = outDir + $"perf_{tag}.txt";
 File.Delete(outFile);
 if (!EditorApplication.isPlaying)
@@ -230,7 +232,7 @@ catch (Exception e)
     return "setup failed: " + e.Message;
 }
 
-log.Insert(0, $"dll={MeshShaderNative.dllName} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} unity={Application.unityVersion} {W}x{H} reps={reps} warmup={warmup} frames={measureFrames} manual={manual} batchmode={Application.isBatchMode} HiZ={MeshletHiZ.enabled}\n");
+log.Insert(0, $"dll={MeshShaderNative.dllName} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} unity={Application.unityVersion} {W}x{H} reps={reps} warmup={warmup} frames={measureFrames} manual={manual} sync={sync} batchmode={Application.isBatchMode} HiZ={MeshletHiZ.enabled}\n");
 var steps = new List<(int c, int v, int l, int rep, char k)>();
 for (int c = 0; c < contents.Count; c++)
     foreach (int v in viewSel)
@@ -333,6 +335,7 @@ tick = () =>
         if (Time.frameCount == lastFrame) return;
         lastFrame = Time.frameCount;
         if (manual) cam.Render();
+        if (sync) AsyncGPUReadback.Request(rt, 0, 0, 1, 0, 1, 0, 1).WaitForCompletion();
         if (ShaderUtil.anythingCompiling) { frames = 0; return; }
         if (++frames <= warmup) return;
         var (c, v, l, rep, k) = steps[step];

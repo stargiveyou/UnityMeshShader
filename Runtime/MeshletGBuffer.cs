@@ -207,7 +207,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 {
                     if (!GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(out var resources) || resources.copyDepthPS == null)
                         return;
-                    m_Copy = new CopyDepthPass(k_LateEvent, resources.copyDepthPS);
+                    m_Copy = new CopyDepthPass(k_LateEvent, resources.copyDepthPS, customPassName: "Meshlet GBuffer Depth Copy"); // 이름을 주지 않으면 GPU 시간이 URP 의 "CopyDepth" 로 잡힌다
                 }
                 m_Copy.Render(renderGraph, frameData, resourceData.cameraDepthTexture, resourceData.activeDepthTexture, true, "Meshlet GBuffer Depth Copy");
             }

@@ -6,7 +6,8 @@
 //   결과: <출력 폴더>/report.txt, 종료 코드 0 = PASS, 1 = FAIL, 2 = SKIP
 // 플레이어에서 하는 이유: URP 17.7 은 Time.frameCount 가 아니라 엔진의 모션 벡터 프레임 번호로 이전 프레임을 정한다. -batchmode 에디터에서는
 //   이 번호가 0 에 머물러 견줄 수 없다. 번호가 단계마다 오르지 않으면 SKIP.
-// 구성: 렌더러 0 = Deferred+ (meshlet 은 G 버퍼), 1 = Forward+  ×  인스턴싱 끔 / Direct / Indirect (HiZ 켬, 앞에 가리개) / 렌더러 배칭.
+// 구성: 렌더러 0 = Deferred+ (meshlet 은 G 버퍼), 1 = Forward+  ×  인스턴싱 끔 / Direct / Indirect / 렌더러 배칭. HiZ 켬, 앞에 가리개 —
+//   Direct 와 인스턴싱 끔도 모션 벡터 패스에서 meshlet 단위 HiZ 로 거르도록 MeshletHiZ.buildForDirect 를 켠다 (가려진 meshlet 이 있었는지도 확인).
 //   단계마다 Update 에서 옮기고, 엔진이 두 카메라를 그린 다음 프레임의 Update 에서 읽는다 (실제 게임과 같은 순서).
 
 using System;
@@ -142,6 +143,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
                 return;
             }
             m_FailsBefore = MeshShaderNative.failCount;
+            MeshletHiZ.buildForDirect = true;
             const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
@@ -198,7 +200,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
             m_Occluder = GameObject.CreatePrimitive(PrimitiveType.Cube);
             m_Occluder.layer = k_LayerBoth;
             m_Occluder.transform.SetPositionAndRotation(new Vector3(1.2f, 0.4f, -3f), Quaternion.identity);
-            m_Occluder.transform.localScale = new Vector3(1.6f, 1.8f, 0.2f);
+            m_Occluder.transform.localScale = new Vector3(3.2f, 2f, 0.2f);
             m_Occluder.GetComponent<MeshRenderer>().sharedMaterial = m_Material;
 
             string[] paths = { "Deferred+", "Forward+" };
@@ -213,7 +215,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
             var r = go.AddComponent<MeshletRenderer>();
             r.asset = m_Asset;
             r.materials = new List<Material> { m_Material };
-            r.collectStats = false;
+            r.collectStats = true;
             r.debugMode = MeshletDebugMode.Lit;
             r.motionVectors = MeshletMotionVectorMode.Always;
             go.SetActive(true);
@@ -459,6 +461,15 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
             MeshletRenderer shown = m_Meshlets.enabled ? m_Meshlets : m_PartsB[0].GetComponent<MeshletRenderer>();
             Check(ok, $"{label}: {errors.Count} px (covered by only one {onlyOne}), motion {length / n:0.00} px, error mean {sum / n:0.0000} p99 {p99:0.0000} max {max:0.000} px" +
                       (ok ? "" : $", passes {m_Copies[0].valid} {m_Copies[1].valid}, shading '{shown.shadingPathStatus}', motion '{shown.motionVectorStatus}'"));
+            if (label.EndsWith("nothing moves again")) // 통계는 몇 프레임 뒤에 읽히므로 마지막 단계에서 본다
+            {
+                MeshletGpuStats s = shown.lastStats;
+                string text = $"{label}: HiZ occluded meshlets {s.meshletsOccluded} of {s.tested}, instances {s.instancesOccluded} of {s.instancesTested}";
+                if (m_Meshlets.enabled && MeshShaderNative.supportsHiZMeshlets)
+                    Check(s.valid && s.meshletsOccluded > 0, text);
+                else
+                    m_Log.AppendLine("     " + text);
+            }
             if (label.EndsWith("nothing moves"))
                 m_Log.AppendLine($"     {label}: shading '{shown.shadingPathStatus}', motion '{shown.motionVectorStatus}', batch '{shown.batchStatus}'");
         }

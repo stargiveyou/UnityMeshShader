@@ -59,6 +59,7 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
   Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.
 - Unity 7 의 **Slope-Scale 깊이 바이어스**: meshlet 그림자 캐스터가 고정값 2.5 대신 URP 가 라이트마다 구한 경사 바이어스를 쓴다. 17.6 이하는 2.5 그대로.
+- 7000.0.0b2 용 `UnityMeshShaderU7.dll` 과 6000.7.1f1 용 `UnityMeshShaderU67.dll`.
 
 ### 변경
 - **한 저장소로 Unity 6 과 7 을 함께 지원**: 빌드 결과를 세대별로 나눈다 — 6000.6 이하 (이름 그대로), 6000.7 (`U67`), Unity 7 (`U7`).
@@ -82,6 +83,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - 레이트레이싱, 모션 벡터 / TAA 는 두 버전 모두 확인하지 않았고, 이번 변경 뒤의 6000.6 실행도 확인하지 않았다.
 
 ### 알려진 문제
+- `U7` / `U67` DLL 은 7000.0.0b2 / 6000.7.1f1 의 URP 로 빌드한 것이다. 같은 세대라도 다른 에디터 버전에서 URP 셰이더가 바뀌었으면 밝기나 그림자가 다르거나 meshlet 이 검게 나올 수 있다. 그 프로젝트에서 `build.bat` 으로 다시 빌드한다.
+- 플레이어에는 쓰지 않는 세대의 `UnityMeshShader*.dll` 도 함께 들어간다 (`make_package.py` 로 만든 패키지는 define 제약으로 뺀다, Unity 에서는 확인하지 않았다).
 - URP 에셋의 Rendering Layers 가 꺼져 있으면 (URP 기본값) meshlet 이 직접광을 받지 못한다: URP 는 이때 라이트의 레이어 마스크를 0 으로 두는데 URP Lit PS 는 `_LIGHT_LAYERS` 를 늘 켜고 컴파일한다.
   Rendering Layers 를 켜면 나온다. 1.1.0 에도 있는 문제이고 다음 변경에서 고친다.
 - Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.

@@ -68,6 +68,11 @@ float MeshletPreExposure() { return MeshletExposureOn() ? GetPreExposureMultipli
 float MeshletProbeExposure(float probeExposureMultiplier) { return MeshletExposureOn() ? SelectProbeExposureMultiplier(probeExposureMultiplier) : 1.0; }
 #define SelectProbeExposureMultiplier MeshletProbeExposure
 #endif
+// G 버퍼 PS (2026-12-23, PSMeshletUrpGBuffer): bit8 = 그림자를 받지 않는 드로우 (URP _RECEIVE_SHADOWS_OFF), bit9 = 노멀을 옥타헤드럴로
+// (렌더러의 Accurate G-buffer Normals = URP _GBUFFER_NORMALS_OCT)
+#define URP_FLAG_GBUFFER_SHADOWS_OFF 256u
+#define URP_FLAG_GBUFFER_NORMALS_OCT 512u
+#define URP_FLAG_LIGHT_LAYERS 1024u   // bit10 = 라이트의 렌더링 레이어로 거른다 (URP _LIGHT_LAYERS, MeshletLightLayersOn)
 static float2 s_MeshletPixel;   // 이 픽셀의 SV_Position.xy (PS 진입점이 채운다)
 
 #if !defined(URP_LIGHT_ACCUM3)   // URP 17.6 이하. 17.7+ 는 아래 MeshletGetMainLight / MeshletGetAdditionalLight
@@ -167,7 +172,22 @@ Light MeshletGetAdditionalLight(uint i, InputData inputData, half4 shadowMask, A
 #define GetAdditionalLight MeshletGetAdditionalLight
 #endif
 
+// ---- 라이트 레이어 (2026-12-23) ----
+// _LIGHT_LAYERS 는 늘 켜고 컴파일하지만 URP 는 에셋의 Rendering Layers 가 켜져 있을 때만 라이트의 마스크를 채운다 (_MainLightLayerMask,
+// _AdditionalLightsLayerMasks — 꺼져 있으면 0). 꺼진 카메라에서는 URP 의 _LIGHT_LAYERS 없는 변형처럼 거르지 않는다 (D.urpFlags bit10, C# GetLightFlags).
+// 그 전에는 꺼진 에셋 (URP 기본값) 에서 모든 직접광이 빠졌다.
+bool MeshletLightLayersOn() { return (D.urpFlags & URP_FLAG_LIGHT_LAYERS) != 0u; }
+#if defined(URP_LIGHT_ACCUM3)   // URP 17.7+: Lighting.hlsl 이 이 이름을 bool 식으로 읽는다 (FOG_LINEAR 와 같은 방식)
+#undef _LIGHT_LAYERS
+#define _LIGHT_LAYERS MeshletLightLayersOn()
+#define _LIGHT_LAYERS_KEYWORD_DECLARED 1
+#endif
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+// 공유 조명 코드 (17.6 이하에서 옮긴 식) 와 커스텀 셰이더의 라이트 루프가 부르는 것
+bool MeshletIsMatchingLightLayer(uint lightLayers, uint renderingLayers) { return !MeshletLightLayersOn() || IsMatchingLightLayer(lightLayers, renderingLayers); }
+bool MeshletIsMatchingLightLayer(Light light, uint renderingLayers) { return MeshletIsMatchingLightLayer(light.layerMask, renderingLayers); }
+#define IsMatchingLightLayer MeshletIsMatchingLightLayer
 
 // 머티리얼 텍스처 (Wrap / Clamp 정적 샘플러, URP SAMPLE_TEXTURE2D = 전역 밉 바이어스 포함)
 half4 MeshletSampleTex(Texture2D tex, uint index, float2 uv)
@@ -274,36 +294,13 @@ float3 MeshletDebugOverlay(float3 c, uint meshlet, float3 bary)
     return c;
 }
 
-// LitForwardPass.hlsl LitPassFragment + InitializeInputData + InitializeBakedGIData (URP 17.6, 라이트맵 / 디버그 제외.
-// LOD 크로스페이드는 URP LODFadeCrossFade 대신 meshlet 컷 디더 — LodFadeClip, 2026-12-01)
-// Unlit 머티리얼 (MAT_UNLIT, 2026-12-02) 은 같은 PS 의 앞쪽 분기 = UnlitForwardPass.hlsl UnlitPassFragment (공유 MeshletUnlitSurface / MeshletUnlitShade).
-float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace, bool alphaTest)
+// 색 PS (Forward) 와 G 버퍼 PS 가 함께 쓰는 표면 계산 (Unlit 이 아닌 머티리얼): 머티리얼 / 커스텀 셰이더 → SurfaceData, 노멀 → InputData.
+// 데칼과 간접광은 다음 단계 (MeshletLitLighting / MeshletLitGBufferPack) 가 URP 와 같은 순서로 계산한다. uv = 타일링 적용한 베이스 UV
+void MeshletUrpLitSurface(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace, MeshletLitMaterial mat, float2 uv, bool materialClip,
+    out SurfaceData surfaceData, out InputData inputData)
 {
-    s_MeshletPixel = v.pos.xy;
-    // 알파 테스트 PSO: LOD 크로스페이드 (URP LitPassFragment 의 LODFadeCrossFade 자리 — 여기서는 표면 계산 전에 버려 비용을 아낀다),
-    // 머티리얼 알파 클립은 MAT_ALPHA_CLIP 일 때만 (크로스페이드만 켠 불투명 머티리얼도 이 PSO)
-    if (alphaTest)
-        LodFadeClip(PrimLodFade(prim), v.pos.xy);
-    const bool materialClip = alphaTest && MaterialAlphaClip();
-    MeshletLitMaterial mat = MeshletLitMaterialFromDrawData();
-    float2 uv = v.uv * mat.baseMapST.xy + mat.baseMapST.zw;   // TRANSFORM_TEX(_BaseMap)
-
-    // ---- Unlit (2026-12-02): 베이스 색 × 인스턴스 틴트 → 데칼 (베이스 색) → SSAO → 포그. Unity 셰이더 "HuskyWork/Meshlet Unlit" 과 같은 소스.
-    // 그 전에는 URP 조명 없는 예전 PS 에서 베이스 색 + 이미션만 (포그 / SSAO / 데칼 / 알파 투 커버리지 없음) ----
-    if ((mat.flags & MAT_UNLIT) != 0u)
-    {
-        half4 unlit = MeshletUnlitSurface(mat, uv, materialClip);
-        half3 unlitColor = unlit.rgb * half3(InstanceTint(v.instance));
-        // 이미션: URP Unlit 에는 없다. 이름에 "Unlit" 이 든 다른 셰이더가 _EMISSION 을 쓰면 예전 PS 처럼 더한다 (Meshlet Unlit 은 끔)
-        if ((mat.flags & MAT_EMISSION) != 0u)
-            unlitColor += (mat.flags & MAT_EMISSION_MAP) != 0u ? MeshletLitSample(TEX_EMISSION, uv).rgb * mat.emissionColor : mat.emissionColor;
-        float3 uc = MeshletUnlitShade(unlitColor, v.pos, v.worldPos, mat.flags, MeshletDecalMrt());
-        return float4(MeshletDebugOverlay(uc, v.meshlet, bary), MeshletLitOutputAlpha(mat.flags, unlit.a, materialClip));
-    }
-
     // 표면: 표준 Lit (공유 MeshletLitSurface = LitInput.hlsl 과 같은 식) 또는 커스텀 셰이더 (셰이더 ID, Shader Graph PBRForwardPass 와 같은 순서 — 표면 → 알파 클립)
     uint shaderId = MeshletShaderId();
-    SurfaceData surfaceData;
     if (shaderId == 0u)
     {
         // 패럴랙스 (LitPassFragment 의 ApplyPerPixelDisplacement, 2026-12-02): 탄젠트 공간 뷰 방향을 픽셀에서 (URP Lit 은 정점에서 구해 보간)
@@ -333,9 +330,42 @@ float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFr
     px.positionWS = v.worldPos;
     px.normalWS = v.normal;
     px.tangentWS = v.tangent;
-    InputData inputData = MeshletLitInputData(px, surfaceData.normalTS, tangentFrame, flipBackface, MeshletShadowCoord(v.worldPos, v.normal));
+    inputData = MeshletLitInputData(px, surfaceData.normalTS, tangentFrame, flipBackface, MeshletShadowCoord(v.worldPos, v.normal));
+}
+
+// LitForwardPass.hlsl LitPassFragment + InitializeInputData + InitializeBakedGIData (URP 17.6, 라이트맵 / 디버그 제외.
+// LOD 크로스페이드는 URP LODFadeCrossFade 대신 meshlet 컷 디더 — LodFadeClip, 2026-12-01)
+// Unlit 머티리얼 (MAT_UNLIT, 2026-12-02) 은 같은 PS 의 앞쪽 분기 = UnlitForwardPass.hlsl UnlitPassFragment (공유 MeshletUnlitSurface / MeshletUnlitShade).
+float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace, bool alphaTest)
+{
+    s_MeshletPixel = v.pos.xy;
+    // 알파 테스트 PSO: LOD 크로스페이드 (URP LitPassFragment 의 LODFadeCrossFade 자리 — 여기서는 표면 계산 전에 버려 비용을 아낀다),
+    // 머티리얼 알파 클립은 MAT_ALPHA_CLIP 일 때만 (크로스페이드만 켠 불투명 머티리얼도 이 PSO)
+    if (alphaTest)
+        LodFadeClip(PrimLodFade(prim), v.pos.xy);
+    const bool materialClip = alphaTest && MaterialAlphaClip();
+    MeshletLitMaterial mat = MeshletLitMaterialFromDrawData();
+    float2 uv = v.uv * mat.baseMapST.xy + mat.baseMapST.zw;   // TRANSFORM_TEX(_BaseMap)
+
+    // ---- Unlit (2026-12-02): 베이스 색 × 인스턴스 틴트 → 데칼 (베이스 색) → SSAO → 포그. Unity 셰이더 "HuskyWork/Meshlet Unlit" 과 같은 소스.
+    // 그 전에는 URP 조명 없는 예전 PS 에서 베이스 색 + 이미션만 (포그 / SSAO / 데칼 / 알파 투 커버리지 없음) ----
+    if ((mat.flags & MAT_UNLIT) != 0u)
+    {
+        half4 unlit = MeshletUnlitSurface(mat, uv, materialClip);
+        half3 unlitColor = unlit.rgb * half3(InstanceTint(v.instance));
+        // 이미션: URP Unlit 에는 없다. 이름에 "Unlit" 이 든 다른 셰이더가 _EMISSION 을 쓰면 예전 PS 처럼 더한다 (Meshlet Unlit 은 끔)
+        if ((mat.flags & MAT_EMISSION) != 0u)
+            unlitColor += (mat.flags & MAT_EMISSION_MAP) != 0u ? MeshletLitSample(TEX_EMISSION, uv).rgb * mat.emissionColor : mat.emissionColor;
+        float3 uc = MeshletUnlitShade(unlitColor, v.pos, v.worldPos, mat.flags, MeshletDecalMrt());
+        return float4(MeshletDebugOverlay(uc, v.meshlet, bary), MeshletLitOutputAlpha(mat.flags, unlit.a, materialClip));
+    }
+
+    SurfaceData surfaceData;
+    InputData inputData;
+    MeshletUrpLitSurface(v, prim, bary, isFrontFace, mat, uv, materialClip, surfaceData, inputData);
     // DBuffer 데칼 (2026-12-02): URP LitPassFragment / Shader Graph PBRForwardPass 처럼 표준 Lit · 커스텀 셰이더 모두 (bakedGI 앞)
     // 머티리얼 옵션 (하이라이트 / 반사 끄기, 클리어코트, 투명 — 2026-12-02) 은 mf 로 런타임 분기 (MeshletLitFragmentPBR)
+    uint mf = mat.flags;
     MESHLET_LIGHT4 litColor = MeshletLitLighting(inputData, surfaceData, mf, MeshletDecalMrt());
     float3 c = MeshletDebugOverlay(litColor.rgb, v.meshlet, bary);
     // URP OutputAlpha: 투명 = 알파, 불투명 = 알파 투 커버리지가 가능하면 선명화한 알파 (커버리지 마스크가 된다), 아니면 1
@@ -352,4 +382,58 @@ float4 PSMeshletUrpLit(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Ba
 float4 PSMeshletUrpLitAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
 {
     return MeshletUrpLitShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, true);
+}
+
+// ---------------------------------------------------------------------------
+// G 버퍼 (2026-12-23, passKind = GBuffer): URP Deferred / Deferred+ 의 LitGBufferPass.hlsl LitGBufferPassFragment 와 같은 값.
+// 표면 / 노멀 / 데칼은 위 색 PS 와 같은 함수, 직접광 / 포그 / SSAO 는 없다 (URP 의 Deferred 조명과 포그 패스가 계산한다).
+// 타깃 번호의 뜻은 고정 (C# MeshletGBufferTarget). URP 는 켜진 기능에 따라 5, 6 번을 당겨 쓰지만 플러그인이 RTV 를 직접 묶으므로
+// 카메라 구성에 없는 타깃은 비워 두면 된다 → 렌더링 레이어 / 섀도 마스크 유무로 PS 를 늘리지 않는다.
+// Unlit / 클리어코트 / 투명 머티리얼과 디버그 오버레이 (와이어프레임, meshlet 강조) 는 G 버퍼에 넣을 수 없다 → Forward PS 로 그려야 한다.
+// ---------------------------------------------------------------------------
+struct MeshletGBufferOut
+{
+    float4 albedo          : SV_Target0;   // 알베도, 머티리얼 플래그 (sRGB)
+    float4 specular        : SV_Target1;   // 스페큘러 색 또는 반사율, 머티리얼 AO
+    float4 normal          : SV_Target2;   // 월드 노멀, 스무스니스
+    float4 lighting        : SV_Target3;   // 이미션 + 간접광 (카메라 색)
+    float  depth           : SV_Target4;   // SV_Position.z (Deferred 조명이 위치를 되살리는 데 쓴다)
+    uint   renderingLayers : SV_Target5;   // C# 이 _RenderingLayerMaxInt 로 자른 값
+    float4 shadowMask      : SV_Target6;   // 라이트맵이 없으므로 항상 1 (색 PS 의 inputData.shadowMask 와 같음)
+};
+
+MeshletGBufferOut MeshletUrpGBufferShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace, bool alphaTest)
+{
+    s_MeshletPixel = v.pos.xy;
+    if (alphaTest)
+        LodFadeClip(PrimLodFade(prim), v.pos.xy);   // 색 / 깊이 패스와 같은 디더
+    const bool materialClip = alphaTest && MaterialAlphaClip();
+    MeshletLitMaterial mat = MeshletLitMaterialFromDrawData();
+    float2 uv = v.uv * mat.baseMapST.xy + mat.baseMapST.zw;
+    SurfaceData surfaceData;
+    InputData inputData;
+    MeshletUrpLitSurface(v, prim, bary, isFrontFace, mat, uv, materialClip, surfaceData, inputData);
+    MeshletLitGBuffer g = MeshletLitGBufferPack(inputData, surfaceData, mat.flags, MeshletDecalMrt(),
+                                                (D.urpFlags & URP_FLAG_GBUFFER_SHADOWS_OFF) == 0u, (D.urpFlags & URP_FLAG_GBUFFER_NORMALS_OCT) != 0u);
+    MeshletGBufferOut o;
+    o.albedo = g.albedoFlags;
+    o.specular = g.specularOcclusion;
+    o.normal = g.normalSmoothness;
+    o.lighting = float4(g.lighting, 1.0);
+    o.depth = v.pos.z;
+    o.renderingLayers = D.renderingLayers;
+    // 값은 늘 1. C (b0) 를 읽는 이유: 번호 없는 변형은 C 를 하나도 쓰지 않아 DXC 가 $Globals 를 b0 에 놓고, 루트 시그니처 (b2) 와 어긋난다
+    o.shadowMask = C.flags != 0xFFFFFFFFu ? 1.0 : 0.0;
+    return o;
+}
+
+MeshletGBufferOut PSMeshletUrpGBuffer(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace)
+{
+    MESHLET_PRIM_DEFAULT
+    return MeshletUrpGBufferShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, false);
+}
+
+MeshletGBufferOut PSMeshletUrpGBufferAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshletUrpGBufferShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, true);
 }

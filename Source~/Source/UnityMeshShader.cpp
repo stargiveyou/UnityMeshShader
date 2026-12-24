@@ -31,9 +31,10 @@
 //  - 그림자 받기 (색 패스, 2026-11-26 M3-2): MeshletDrawParams.shadowReceiver (C# MeshletShadowReceiver: 섀도맵 UnityRenderBuffer +
 //    URP 수신 상수 480 B) 가 있고 drawFlags bit0 이면 섀도맵 SRV 를 테이블 t12 에, 상수를 슬롯 +512 (root CBV b2) 에 쓴다.
 //    받지 않는 드로우는 b2 의 cascadeCount = 0 (셰이더가 섀도맵에 접근하지 않음). 비교 샘플러 s2/s3 는 정적.
-//  - HiZ 오클루전 컬링 (2026-11-27, Indirect): 카메라마다 플러그인 소유 HiZ (R32_FLOAT mip 피라미드, 쉬는 상태 NON_PIXEL_SHADER_RESOURCE).
+//  - HiZ 오클루전 컬링 (2026-11-27, Indirect): 카메라마다 플러그인 소유 HiZ (R32_FLOAT mip 피라미드, 쉬는 상태 kHiZRestState).
 //    색 패스 1차 (hizMode Main): CSCullInstances 가 이전 프레임 HiZ + 그 viewProj (DrawData +240 에 넣음) 로 가려진 인스턴스를 보류 목록에 →
 //    kEventHiZ 가 지금 깊이 (URP 불투명 + 1차 meshlet) 로 HiZ 를 다시 만듦 → 2차 (Post): 보류 목록을 이번 HiZ 로 다시 판정해 그린다.
+//    Meshlet 단위 (2026-12-24, 모든 드로우): 1차 AS 가 이전 HiZ 에 가려진 meshlet 을 카메라의 보류 meshlet 목록에 → 2차 (List) 가 이번 HiZ 로 다시 판정.
 //    모션 벡터 패스 (Test): 이번 HiZ 로 판정만. HiZ 가 무효 (첫 프레임 / 빌드 실패 / 번호 불일치) 면 판정 없이 그린다 (2차는 보류 전부).
 //  - SSAO 프리패스 (passKind = kPassDepthNormals, 2026-11-27): 같은 AS + MSMeshlet + PSMeshletDepthNormals(AlphaTest) 로
 //    URP _CameraNormalsTexture (R8G8B8A8_SNorm, drawFlags kDrawFlagColorSNorm) 에 월드 노멀, 깊이 버퍼에 깊이를 쓴다 (색 타깃 없으면 깊이만).
@@ -41,6 +42,10 @@
 //    2026-12-02 DBuffer 데칼: 같은 프리패스가 URP 데칼 투영기가 읽을 깊이 / 노멀도 채운다. colorBuffer1 (URP 렌더링 레이어 텍스처, UInt) 이 있으면
 //    MRT 2 개 + PSMeshletDepthNormalsLayers(AlphaTest) 로 렌더러 레이어 (DrawData.renderingLayers) 를 쓴다 (데칼 레이어).
 //    색 패스는 URP _DBufferTexture0..2 를 space1 SRV 로 읽는다 (0 = sRGB 뷰, srvKind 의 kUrpSrvSrgb).
+//  - G 버퍼 (passKind = kPassGBuffer, 2026-12-23): 색 타깃 최대 7 개 (GBufferParams, colorBuffer1 칸이 가리킴) + 깊이 + 스텐실 쓰기.
+//    타깃 번호의 뜻은 고정이고 URP 구성에 없는 타깃은 null (RTV 도 null). PS = PSMeshletUrpGBuffer(AlphaTest) (URP Lit 머티리얼 / 커스텀 셰이더,
+//    URP LitGBufferPass 와 같은 값) — URP 리소스는 URP Lit 색 패스와 같은 카메라 스냅샷 + UnityPerDraw 를 쓰고 space1 테이블의 순서만 다르다
+//    (kUrpGBufferCbvs / kUrpGBufferSrvs). 진단 PS (PSMeshletGBufferTest) 는 타깃 / 스텐실이 맞게 쓰이는지만 본다.
 // 자체 Agility SDK 를 포함하지 않는다 (Unity/UnityRHI 가 만든 디바이스를 그대로 사용).
 //
 // 이벤트
@@ -161,12 +166,24 @@ constexpr UINT kDrawDataHiZInfoOffset = 504;
 constexpr uint32_t kHiZTest = 1;   // MeshletRender.hlsl HIZ_TEST
 constexpr uint32_t kHiZDefer = 2;  // HIZ_DEFER
 constexpr uint32_t kHiZPost = 4;   // HIZ_POST
-// MeshletDrawParams.hizMode (C# MeshletDrawParams.k_HiZMode*)
+constexpr uint32_t kHiZDeferMeshlet = 8; // HIZ_DEFER_MESHLET
+constexpr uint32_t kHiZList = 16;        // HIZ_LIST
+// MeshletDrawParams.hizMode (C# MeshletDrawParams.k_HiZMode*): bit0-7 모드, bit8-31 보류 meshlet 목록 번호 (Main / List, 카메라 안에서 1 부터, 0 = 없음)
+constexpr uint32_t kHiZModeMask = 0xFF;
+constexpr uint32_t kHiZListIdShift = 8;
 constexpr uint32_t kHiZModeNone = 0;
 constexpr uint32_t kHiZModeMain = 1; // 색 패스 1차: 이전 HiZ 로 보류 (HiZ 가 무효면 판정 없음). 보류 카운터를 0 으로
 constexpr uint32_t kHiZModePost = 2; // 색 패스 2차: 보류 목록 → 이번 HiZ (hizSeq 일치) 로 판정 (불일치면 전부 그림)
 constexpr uint32_t kHiZModeTest = 3; // 판정만 (모션 벡터 패스): 이번 HiZ (hizSeq 일치) 에 가려지면 버림
+constexpr uint32_t kHiZModeList = 4; // 색 패스 2차: 보류 meshlet 목록 → 이번 HiZ (hizSeq 일치) 로 판정 (불일치면 전부 그림). 1차가 목록을 안 만들었으면 건너뜀
+// 보류 meshlet 목록 (카메라마다 버퍼 1개, 1차 드로우마다 영역 1개): 영역 = [인자 3 + 개수 1 + 항목 3 × 용량] uint (MeshletRender.hlsl HIZ_LIST_ITEM)
+constexpr UINT kHiZListHeader = 4;
+constexpr UINT kHiZListItem = 3;
+constexpr UINT kHiZListMaxItems = 131072;            // 드로우마다 (1.5 MB). 넘친 그룹은 1차가 바로 그린다
+constexpr UINT64 kHiZListMaxSize = 16u * 1024 * 1024; // 카메라마다 (uint 개수 = 64 MB). 자리가 없는 드로우는 meshlet 판정 없이 그린다
 constexpr UINT kHiZGroupSize = 8;    // MeshletHiZ.hlsl numthreads(8, 8, 1)
+// HiZ 텍스처의 쉬는 상태: 드로우의 디스크립터 테이블은 픽셀 셰이더에도 보이므로 (읽지 않아도) 두 상태가 모두 필요하다
+constexpr D3D12_RESOURCE_STATES kHiZRestState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr UINT kHiZConstantCount = 8;
 // 슬롯 = [0, 704) DrawData (b1) | [768, 1248) 그림자 받기 상수 (b2) | [1248, 1260) Indirect 인자 초기값 | [1280, 2016) URP UnityPerDraw (space1).
 // CBV 주소는 256 정렬. (2026-11-27 커스텀 셰이더: DrawData 512 → 640 이라 b2 / UnityPerDraw 를 256 씩 뒤로)
@@ -186,8 +203,8 @@ static_assert(kArgsInitOffset + sizeof(D3D12_DISPATCH_MESH_ARGUMENTS) <= kUrpPer
 // MeshletDrawParams.drawFlags
 constexpr uint32_t kDrawFlagReceiveShadows = 1; // 색 패스: shadowReceiver 가 있으면 그림자를 받는다 (머티리얼/렌더러 설정)
 constexpr uint32_t kDrawFlagInstanceHandle = 2; // instances = 플러그인 인스턴스 버퍼 핸들 (HMS_CreateInstanceBuffer), 아니면 ID3D12Resource*
-constexpr uint32_t kDrawFlagUrpLit = 4;         // 색 패스: URP Lit PS (urpFrame / urpPerDraw 필요, 2026-11-26)
-constexpr uint32_t kDrawFlagUrpSpecular = 8;    //   + _SPECULAR_SETUP 변형
+constexpr uint32_t kDrawFlagUrpLit = 4;         // 색 패스: URP Lit PS (urpFrame / urpPerDraw 필요, 2026-11-26). G 버퍼 패스는 늘 URP PS 라 보지 않는다
+constexpr uint32_t kDrawFlagUrpSpecular = 8;    //   + _SPECULAR_SETUP 변형 (G 버퍼 패스도)
 constexpr uint32_t kDrawFlagColorSNorm = 16;    // 색 타깃이 SNorm (SSAO 프리패스: URP _CameraNormalsTexture R8G8B8A8_SNorm) — typeless 면 SNORM 뷰로
 constexpr uint32_t kDrawFlagAlphaToCoverage = 32; // URP Lit 색 패스 + 알파 클립: 머티리얼의 AlphaToMask 가 켜져 있다 → MSAA 타깃이면 알파 투 커버리지 PSO
 constexpr uint32_t kDrawFlagSmallMeshlets = 64; // 드로우가 디스패치하는 meshlet 이 모두 정점 64 이하 → MS 를 출력 정점 64 선언 (g_MSMeshlet64 등, 2026-12-03 — 그림자 / 모션은 2 단계)
@@ -239,6 +256,10 @@ constexpr uint32_t kPassColor = 0;           // 색 + 깊이 (AS → MSMeshlet �
 constexpr uint32_t kPassMotion = 1;          // URP 모션 벡터 텍스처 (AS → MSMeshletMotion → PSMeshletMotion), 깊이 테스트만
 constexpr uint32_t kPassShadow = 2;          // URP 메인 라이트 섀도 아틀라스 (AS → MSMeshletShadow [→ PSMeshletShadowAlphaTest]), 깊이만
 constexpr uint32_t kPassDepthNormals = 3;    // SSAO 프리패스 (2026-11-27): URP 노멀 텍스처 (색, 없으면 생략) + 깊이 (AS → MSMeshlet → PSMeshletDepthNormals)
+constexpr uint32_t kPassGBuffer = 4;         // G 버퍼 (2026-12-23): 색 타깃 여러 개 + 깊이 + 스텐실 쓰기. 타깃은 colorBuffer1 이 가리키는 GBufferParams 로 받는다
+// G 버퍼 색 타깃 수. 번호 = PS 의 SV_Target 번호이고 뜻이 고정이다 (C# MeshletGBufferTarget): 0 알베도 + 플래그, 1 스페큘러 + AO, 2 노멀 + 스무스니스,
+// 3 라이팅 (이미션 / GI), 4 깊이 (R32F), 5 렌더링 레이어 (UInt), 6 섀도 마스크. 쓰지 않는 타깃은 null (중간이 비어도 된다)
+constexpr UINT kGBufferTargetCount = 7;
 // 그림자 패스 하드웨어 깊이 바이어스 (Unity 규약 값: URP ShadowUtils.RenderShadowSlice 의 SetGlobalDepthBias(1.0, 2.5)).
 // 역Z 면 부호를 뒤집어 D3D12 DepthBias / SlopeScaledDepthBias 로 넣는다. 단위 대응은 2026-11-26 M3-1 V2 측정으로 확인.
 constexpr int kDefaultShadowDepthBias = 1;
@@ -387,7 +408,7 @@ struct MeshletDrawParams
     uint32_t instanceCount;    // 배치의 인스턴스 수 (Direct: DispatchMesh Y, Indirect: 컬링 CS 스레드 수)
     uint32_t cullHandle;       // Indirect: HMS_CreateCullBuffer 핸들
     uint32_t cullFlags;        // kCullFlagRunCull
-    uint32_t passKind;         // kPassColor / kPassMotion / kPassShadow
+    uint32_t passKind;         // kPassColor / kPassMotion / kPassShadow / kPassDepthNormals / kPassGBuffer
     uint32_t drawFlags;        // kDrawFlagReceiveShadows (예전 paramsPad)
     uint32_t constants[kMeshletConstantCount]; // MeshletRender.hlsl Constants (b0)
     uint8_t  drawData[kDrawDataSize];          // MeshletRender.hlsl DrawData (b1)
@@ -398,20 +419,37 @@ struct MeshletDrawParams
     void*    lods;             // ID3D12Resource* (Unity GraphicsBuffer, StructuredBuffer<MeshletLodData>) — LOD 에셋 + LOD 켬, 아니면 null (2026-11-26 M8-2)
     void*    vertexColors;     // ID3D12Resource* (Unity GraphicsBuffer, StructuredBuffer<uint>) — MAT_VERTEX_COLOR 일 때만, 아니면 null (2026-11-27)
     uint32_t hizHandle;        // HiZ 오클루전 (2026-11-27, Indirect 색 / 모션 벡터 패스): HMS_CreateHiZ 핸들 (카메라마다)
-    uint32_t hizMode;          // kHiZModeNone / Main / Post / Test
-    uint32_t hizSeq;           // Post / Test: 이번 프레임 HiZ 빌드 번호 (HiZEventParams.seq 와 같아야 판정)
+    uint32_t hizMode;          // kHiZModeNone / Main / Post / Test / List | 보류 meshlet 목록 번호 << kHiZListIdShift
+    uint32_t hizSeq;           // 이번 프레임 HiZ 빌드 번호 (HiZEventParams.seq). Post / Test / List: 같아야 판정, Main / List: 목록의 프레임 구분
     uint32_t blendState;       // 색 패스의 블렌드 / 깊이 쓰기 (2026-12-02 투명 머티리얼, 예전 hizPad 자리 — 0 = 불투명 One Zero + 깊이 씀).
                                // kBlendState* 비트: Unity BlendMode / BlendOp 값 (C# MeshletMaterialInfo.blendState)
                                // 그림자 패스에서는 경사 바이어스 × kShadowSlopeUnit (0 = 기본 2.5, 2026-12-23)
     void*    texturesExtra[kExtraTextureCount]; // 머티리얼 텍스처 슬롯 8..11 → t19..t22 (8 = URP Lit _ParallaxMap, 2026-12-02)
     void*    colorBuffer1;     // 두 번째 색 타깃 (UnityRenderBuffer, null = 없음). SSAO / 데칼 프리패스 (kPassDepthNormals) 의 URP 렌더링 레이어
-                               // 텍스처 (R8/16/32 UInt, 2026-12-02 데칼 레이어) → PSMeshletDepthNormalsLayers(AlphaTest). 다른 패스는 무시
+                               // 텍스처 (R8/16/32 UInt, 2026-12-02 데칼 레이어) → PSMeshletDepthNormalsLayers(AlphaTest).
+                               // kPassGBuffer 는 const GBufferParams* (2026-12-23, 이 구조체 크기를 늘리지 않으려고 같은 칸을 쓴다). 다른 패스는 무시
 };
 static_assert(sizeof(MeshletDrawParams) == 1160, "MeshletDrawParams layout must match C#"); // 2026-11-27 커스텀 셰이더: 920 → 1056 (DrawData +128, 정점 색 +8)
                                                                                              // 2026-12-01 인스턴스 거리 컬링: 1056 → 1072 (DrawData +16)
                                                                                              // 2026-12-02 텍스처 12 칸 + 패럴랙스: 1072 → 1120 (DrawData +16, texturesExtra +32)
                                                                                              // 2026-12-02 데칼 레이어: 1120 → 1128 (colorBuffer1)
                                                                                              // 2026-12-23 정점 압축: 1128 → 1160 (DrawData +32)
+
+// G 버퍼 패스의 타깃 / 스텐실 (C# MeshletGBufferParams, 64 bytes, 2026-12-23). MeshletDrawParams.colorBuffer1 이 가리킨다 (C# 이벤트 링)
+constexpr uint32_t kTargetViewDefault = 0; // typeless 리소스를 UNORM / FLOAT 뷰로
+constexpr uint32_t kTargetViewSrgb = 1;    // sRGB 뷰로 (URP _GBuffer0, Linear 색 공간)
+constexpr uint32_t kTargetViewSnorm = 2;   // SNORM 뷰로 (URP _GBuffer2, _CameraNormalsTexture)
+constexpr uint32_t kTargetViewUint = 3;    // UINT 뷰로 (URP 렌더링 레이어)
+constexpr uint16_t kGBufferTestPattern = 1; // flags: 타깃마다 정해진 값을 쓰는 진단 PS (PSMeshletGBufferTest, Tests/gbufferTargetsTest.cs)
+struct GBufferParams
+{
+    void*    targets[kGBufferTargetCount]; // UnityRenderBuffer, null = 그 타깃 없음
+    uint32_t viewKinds;        // 타깃마다 4 비트 kTargetView*
+    uint8_t  stencilRef;       // OMSetStencilRef
+    uint8_t  stencilWriteMask; // 0 = 스텐실을 쓰지 않음. 아니면 깊이 테스트를 통과한 픽셀에 stencilRef 를 이 비트만 쓴다 (Always / Replace / Keep / Keep)
+    uint16_t flags;            // kGBuffer*
+};
+static_assert(sizeof(GBufferParams) == 64, "GBufferParams layout must match C#");
 
 // kEventHiZ 데이터 (C# MeshletHiZEvent, 80 bytes, 카메라당 프레임마다 1개)
 struct HiZEventParams
@@ -484,6 +522,7 @@ struct InstanceBufferInfo
 static_assert(sizeof(InstanceBufferInfo) == 48, "InstanceBufferInfo layout must match C#");
 // Constants 안의 위치 (dword): instanceOffset 32, instanceCount 33, cullBatch 34
 constexpr UINT kConstInstanceOffset = 32;
+constexpr UINT kConstInstanceCount = 33;
 constexpr UINT kConstCullBatch = 34;
 constexpr UINT kConstFlags = 30;            // Constants.flags
 constexpr uint32_t kShaderFlagIndirect = 0x40; // MeshletRender.hlsl FLAG_INDIRECT
@@ -494,17 +533,26 @@ enum class PipelineKind : int
     MeshletShadow = 5, MeshletShadowAlphaTest = 6,
     MeshletUrpLit = 7, MeshletUrpLitAlphaTest = 8, MeshletUrpLitSpec = 9, MeshletUrpLitSpecAlphaTest = 10,
     MeshletDepthNormals = 11, MeshletDepthNormalsAlphaTest = 12,
+    MeshletGBufferTest = 13, // 진단: 타깃마다 정해진 값 (kGBufferTestPattern, 2026-12-23)
+    MeshletUrpGBuffer = 14, MeshletUrpGBufferAlphaTest = 15, MeshletUrpGBufferSpec = 16, MeshletUrpGBufferSpecAlphaTest = 17, // 2026-12-23
 };
-constexpr int kPipelineKindCount = int(PipelineKind::MeshletDepthNormalsAlphaTest) + 1;
+constexpr int kPipelineKindCount = int(PipelineKind::MeshletUrpGBufferSpecAlphaTest) + 1;
 
 bool IsMotionKind(PipelineKind k) { return k == PipelineKind::MeshletMotion || k == PipelineKind::MeshletMotionAlphaTest; }
 bool IsShadowKind(PipelineKind k) { return k == PipelineKind::MeshletShadow || k == PipelineKind::MeshletShadowAlphaTest; }
 bool IsDepthNormalsKind(PipelineKind k) { return k == PipelineKind::MeshletDepthNormals || k == PipelineKind::MeshletDepthNormalsAlphaTest; }
-bool IsColorKind(PipelineKind k)
+bool IsUrpLitKind(PipelineKind k)
 {
-    return k == PipelineKind::Meshlet || k == PipelineKind::MeshletAlphaTest || k == PipelineKind::MeshletUrpLit || k == PipelineKind::MeshletUrpLitAlphaTest ||
-           k == PipelineKind::MeshletUrpLitSpec || k == PipelineKind::MeshletUrpLitSpecAlphaTest;
+    return k == PipelineKind::MeshletUrpLit || k == PipelineKind::MeshletUrpLitAlphaTest || k == PipelineKind::MeshletUrpLitSpec ||
+           k == PipelineKind::MeshletUrpLitSpecAlphaTest;
 }
+bool IsUrpGBufferKind(PipelineKind k)
+{
+    return k == PipelineKind::MeshletUrpGBuffer || k == PipelineKind::MeshletUrpGBufferAlphaTest || k == PipelineKind::MeshletUrpGBufferSpec ||
+           k == PipelineKind::MeshletUrpGBufferSpecAlphaTest;
+}
+bool IsGBufferKind(PipelineKind k) { return k == PipelineKind::MeshletGBufferTest || IsUrpGBufferKind(k); }
+bool IsColorKind(PipelineKind k) { return k == PipelineKind::Meshlet || k == PipelineKind::MeshletAlphaTest || IsUrpLitKind(k); }
 
 // MeshletDrawParams.blendState (2026-12-02 투명): bit0 블렌드 켬, bit1 깊이 쓰기 끔, 4..7 SrcBlend, 8..11 DstBlend, 12..15 SrcBlendAlpha,
 // 16..19 DstBlendAlpha (UnityEngine.Rendering.BlendMode), 20..23 BlendOp (UnityEngine.Rendering.BlendOp 0..4). 색 패스 PSO 만 쓴다
@@ -561,19 +609,21 @@ struct State
         ComPtr<ID3D12PipelineState> cullPso;
         ComPtr<ID3D12PipelineState> chunkPso;     // CSCullLodChunks (M8-4 계층 컬링, 2026-11-27)
         ComPtr<ID3D12PipelineState> chunkArgsPso; // CSLodChunkArgs
+        ComPtr<ID3D12PipelineState> hizListArgsPso; // CSHiZListArgs (보류 meshlet 목록)
         UINT                        srvParam[kTableSrvCount]; // 레지스터 → 루트 SRV 파라미터 인덱스 (kNoRootParam = 테이블)
     };
     BindingLayout                layouts[kLayoutCount];
     std::atomic<int>             layout{kDefaultLayout};
     std::atomic<uint32_t>        debugFlags{0}; // kDbg* (진단)
     std::atomic<int>             perfDiag{0};   // kPerfDiag* (진단, 색 패스만)
-    ComPtr<ID3D12DescriptorHeap> rtvHeap;   // kTargetDescriptors × 2 개 (이벤트마다 2 칸 — 두 번째 = 프리패스 렌더링 레이어)
+    std::atomic<uint32_t>        hizListLimit{kHiZListMaxItems}; // 드로우마다 보류 meshlet 목록 항목 수 상한 (진단: HMS_SetHiZListLimit)
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;   // kTargetDescriptors × kGBufferTargetCount 개 (이벤트마다 색 타깃 수만큼, BindTargets)
     ComPtr<ID3D12DescriptorHeap> dsvHeap;   // kTargetDescriptors 개
     UINT                         rtvIncrement = 0;
     UINT                         dsvIncrement = 0;
     std::atomic<uint32_t>        targetCursor{0};
     std::mutex                   psoMutex;  // psoCache 는 여러 워커 스레드에서 동시에 조회/삽입될 수 있다
-    std::map<std::tuple<int, DXGI_FORMAT, DXGI_FORMAT, UINT, UINT, UINT, DXGI_FORMAT, UINT>, ComPtr<ID3D12PipelineState>> psoCache; // 마지막 = blendState
+    std::map<std::tuple<int, DXGI_FORMAT, DXGI_FORMAT, UINT, UINT, UINT, DXGI_FORMAT, UINT, UINT64>, ComPtr<ID3D12PipelineState>> psoCache; // 끝 두 칸 = blendState, GBufferState::Key
     // 그림자 PSO 깊이 바이어스 (Unity 규약 값, psoMutex 안에서 읽고 쓴다). 세대가 바뀌면 그림자 PSO 를 새로 만든다 (키에 포함).
     int                          shadowDepthBias = kDefaultShadowDepthBias;
     float                        shadowSlopeBias = kDefaultShadowSlopeBias;
@@ -663,7 +713,7 @@ struct State
     std::atomic<uint64_t>           instanceUploadBytes{0};
     std::atomic<uint64_t>           instanceUploadCount{0};
 
-    // HiZ 오클루전 (2026-11-27). 카메라마다 텍스처 1개 (플러그인 소유, Unity 상태 추적 밖). 쉬는 상태 = NON_PIXEL_SHADER_RESOURCE:
+    // HiZ 오클루전 (2026-11-27). 카메라마다 텍스처 1개 (플러그인 소유, Unity 상태 추적 밖). 쉬는 상태 = kHiZRestState:
     // 빌드 이벤트만 UAV 로 바꿨다가 되돌리고, 컬링 CS / AS 는 그 상태로 읽는다 (어떤 커맨드 리스트 순서로 실행돼도 상태가 맞는다).
     struct HiZ
     {
@@ -674,6 +724,14 @@ struct State
         bool     valid = false;           // 한 번이라도 빌드했고 텍스처가 그 결과
         float    viewProj[16] = {};       // 마지막 빌드 깊이의 viewProj
         uint64_t builds = 0;
+        // 보류 meshlet 목록 (렌더 스레드 드로우만). 이벤트마다 COMMON → ... → COMMON
+        struct ListRegion { UINT base = 0, capacity = 0; };
+        ComPtr<ID3D12Resource> list;
+        UINT64   listSize = 0;            // uint 개수
+        UINT64   listUsed = 0;            // listSeq 에서 나눠 준 양
+        UINT64   listWanted = 0;          // listSeq 에서 요청한 양 (다음 프레임의 크기)
+        uint32_t listSeq = 0;             // 아래 영역들의 프레임 (MeshletDrawParams.hizSeq)
+        std::map<uint32_t, ListRegion> listRegions; // 목록 번호 → 영역
     };
     std::mutex                      hizMutex;
     std::map<int, HiZ>              hizs;
@@ -797,21 +855,47 @@ DXGI_FORMAT ToDsvFormat(DXGI_FORMAT f)
     }
 }
 
+// G 버퍼 PSO 를 정하는 타깃 포맷 + 스텐실 쓰기 마스크 (2026-12-23). 스텐실 값은 PSO 가 아니라 OMSetStencilRef 라 키에 없다
+struct GBufferState
+{
+    DXGI_FORMAT formats[kGBufferTargetCount]{}; // UNKNOWN = 그 타깃 없음 (PS 가 쓴 값은 버려진다)
+    UINT        count = 0;                      // 마지막 타깃 번호 + 1
+    uint8_t     stencilWriteMask = 0;
+
+    // 포맷 8 비트 × 7 + 스텐실 마스크 8 비트 (색 타깃이 될 수 있는 DXGI_FORMAT 은 모두 255 이하)
+    UINT64 Key() const
+    {
+        UINT64 key = UINT64(stencilWriteMask) << 56;
+        for (UINT i = 0; i < kGBufferTargetCount; ++i)
+            key |= (UINT64(formats[i]) & 0xFFu) << (8 * i);
+        return key;
+    }
+};
+static_assert(kGBufferTargetCount == 7, "GBufferState::Key packs 7 formats and the stencil mask into 64 bits");
+
 // rtv1 = 두 번째 색 타깃 포맷 (SSAO / 데칼 프리패스의 URP 렌더링 레이어 텍스처, 2026-12-02). 깊이-노멀 종류에서만 쓰고 나머지는 무시
 // blendState = MeshletDrawParams.blendState (투명 머티리얼의 블렌드 / 깊이 쓰기, 2026-12-02). 색 종류에서만 쓰고 나머지는 무시
 // perfDiag = kPerfDiag* (처리량 진단, 색 종류에서만 — 나머지는 무시)
 // smallMeshlets = kDrawFlagSmallMeshlets (MS 를 출력 정점 64 선언으로 — 색 / 깊이-노멀 2026-12-03, 모션 벡터 / 그림자 같은 날 2 단계)
-// noIds = meshlet / 인스턴스 번호 없는 MS 출력 + PS (HMS_NO_IDS, 2026-12-03). URP Lit / 깊이-노멀 종류만, 진단 변형 (perfDiag) 과는 함께 쓰지 않는다
-// lean = 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (HMS_LEAN, 2026-12-03 2 단계): 불투명 URP Lit / 깊이-노멀 + noIds = 삼각형 속성 없음,
+// noIds = meshlet / 인스턴스 번호 없는 MS 출력 + PS (HMS_NO_IDS, 2026-12-03). URP Lit / URP G 버퍼 / 깊이-노멀 종류만, 진단 변형 (perfDiag) 과는 함께 쓰지 않는다
+// lean = 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (HMS_LEAN, 2026-12-03 2 단계): 불투명 URP Lit / URP G 버퍼 / 깊이-노멀 + noIds = 삼각형 속성 없음,
 //        불투명 그림자 (PS 없음) = 위치만, 불투명 모션 벡터 = uv / 삼각형 속성 없음. 나머지 종류는 무시
 // fullVertex = 정점 버퍼가 압축되지 않은 48 B 배치 (kDrawFlagPackedVertices 없음, 2026-12-23): 정점을 읽는 MS 를 HMS_FULL_VERTEX 변형으로
 // shadowSlope = 그림자 종류의 경사 바이어스 (kShadowSlopeUnit 배 정수, 0 = 기본 2.5). Unity 7 URP 는 라이트마다 다르다 (2026-12-23)
+// gbuffer = G 버퍼 종류의 타깃 포맷 / 스텐실 (2026-12-23). G 버퍼 종류에서는 반드시 있어야 하고 (rtv 는 쓰지 않음), 나머지 종류는 무시
 ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT dsv, UINT samples, UINT reversedZ, UINT rasterCull = 0, int layout = 0,
     bool alphaToCoverage = false, DXGI_FORMAT rtv1 = DXGI_FORMAT_UNKNOWN, uint32_t blendState = 0, int perfDiag = kPerfDiagNone, bool smallMeshlets = false,
-    bool noIds = false, bool lean = false, bool fullVertex = false, uint32_t shadowSlope = 0)
+    bool noIds = false, bool lean = false, bool fullVertex = false, uint32_t shadowSlope = 0, const GBufferState* gbuffer = nullptr)
 {
     if (rasterCull > 2)
         rasterCull = 0;
+    if (!IsGBufferKind(kind))
+        gbuffer = nullptr;
+    else if (!gbuffer || gbuffer->count == 0)
+    {
+        SetError("GetPipeline: G-buffer pipeline without targets");
+        return nullptr;
+    }
     if (kind == PipelineKind::Cubes || layout < 0 || layout >= kLayoutCount)
         layout = 0;
     const bool shadow = IsShadowKind(kind);
@@ -825,12 +909,12 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         perfDiag = kPerfDiagNone;
     if (kind == PipelineKind::Cubes)
         smallMeshlets = fullVertex = false;
-    if (perfDiag != kPerfDiagNone || !(IsDepthNormalsKind(kind) || kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitAlphaTest ||
-                                       kind == PipelineKind::MeshletUrpLitSpec || kind == PipelineKind::MeshletUrpLitSpecAlphaTest))
+    if (perfDiag != kPerfDiagNone || !(IsDepthNormalsKind(kind) || IsUrpLitKind(kind) || IsUrpGBufferKind(kind)))
         noIds = false;
     // HMS_LEAN: 불투명 종류만 (알파 테스트 PS 는 크로스페이드 = 삼각형 속성, 알파 클립 = uv 를 읽는다). 색 / 깊이-노멀은 번호 없는 PSO 일 때만
     if (!(kind == PipelineKind::MeshletShadow || kind == PipelineKind::MeshletMotion ||
-          (noIds && (kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitSpec || kind == PipelineKind::MeshletDepthNormals))))
+          (noIds && (kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitSpec || kind == PipelineKind::MeshletUrpGBuffer ||
+                     kind == PipelineKind::MeshletUrpGBufferSpec || kind == PipelineKind::MeshletDepthNormals))))
         lean = false;
     std::lock_guard<std::mutex> lock(g.psoMutex); // 생성은 포맷 조합마다 한 번뿐이라 잠금 안에서 해도 된다
     // 그림자 PSO 는 깊이 바이어스 세대도 키에 (HMS_SetShadowDepthBias 로 바꾸면 새 PSO). 알파 투 커버리지는 rasterCull 칸의 bit 8
@@ -842,7 +926,8 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     auto key = std::make_tuple(int(kind) | (layout << 8) | (generation << 16), rtv, dsv, samples, reversedZ,
                                rasterCull | (alphaToCoverage ? 0x100u : 0u) | (smallMeshlets ? 0x200u : 0u) | (noIds ? 0x400u : 0u) | (lean ? 0x800u : 0u) |
                                    (fullVertex ? 0x1000u : 0u), rtv1,
-                               UINT(shadow ? shadowSlope : blendState) | (UINT(perfDiag) << 24)); // blendState / shadowSlope 는 bit 0..23
+                               UINT(shadow ? shadowSlope : blendState) | (UINT(perfDiag) << 24), // blendState / shadowSlope 는 bit 0..23
+                               gbuffer ? gbuffer->Key() : UINT64(0));
     auto it = g.psoCache.find(key);
     if (it != g.psoCache.end())
         return it->second.Get();
@@ -909,6 +994,26 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             s.ps.value = layers ? D3D12_SHADER_BYTECODE{g_PSMeshletDepthNormalsLayersAlphaTest, sizeof(g_PSMeshletDepthNormalsLayersAlphaTest)}
                                 : D3D12_SHADER_BYTECODE{g_PSMeshletDepthNormalsAlphaTest, sizeof(g_PSMeshletDepthNormalsAlphaTest)};
             break;
+        case PipelineKind::MeshletGBufferTest:
+            s.ms.value = {g_MSMeshlet, sizeof(g_MSMeshlet)};
+            s.ps.value = {g_PSMeshletGBufferTest, sizeof(g_PSMeshletGBufferTest)};
+            break;
+        case PipelineKind::MeshletUrpGBuffer:
+            s.ms.value = {g_MSMeshlet, sizeof(g_MSMeshlet)};
+            s.ps.value = {g_PSMeshletUrpGBuffer, sizeof(g_PSMeshletUrpGBuffer)};
+            break;
+        case PipelineKind::MeshletUrpGBufferAlphaTest:
+            s.ms.value = {g_MSMeshlet, sizeof(g_MSMeshlet)};
+            s.ps.value = {g_PSMeshletUrpGBufferAlphaTest, sizeof(g_PSMeshletUrpGBufferAlphaTest)};
+            break;
+        case PipelineKind::MeshletUrpGBufferSpec:
+            s.ms.value = {g_MSMeshlet, sizeof(g_MSMeshlet)};
+            s.ps.value = {g_PSMeshletUrpGBufferSpec, sizeof(g_PSMeshletUrpGBufferSpec)};
+            break;
+        case PipelineKind::MeshletUrpGBufferSpecAlphaTest:
+            s.ms.value = {g_MSMeshlet, sizeof(g_MSMeshlet)};
+            s.ps.value = {g_PSMeshletUrpGBufferSpecAlphaTest, sizeof(g_PSMeshletUrpGBufferSpecAlphaTest)};
+            break;
         default:
             s.ms.value = {g_MSMeshlet, sizeof(g_MSMeshlet)};
             s.ps.value = {g_PSMeshlet, sizeof(g_PSMeshlet)};
@@ -924,6 +1029,10 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             {g_PSMeshletUrpLitAlphaTest, {g_PSMeshletUrpLitAlphaTestNoIds, sizeof(g_PSMeshletUrpLitAlphaTestNoIds)}},
             {g_PSMeshletUrpLitSpec, {g_PSMeshletUrpLitSpecNoIds, sizeof(g_PSMeshletUrpLitSpecNoIds)}},
             {g_PSMeshletUrpLitSpecAlphaTest, {g_PSMeshletUrpLitSpecAlphaTestNoIds, sizeof(g_PSMeshletUrpLitSpecAlphaTestNoIds)}},
+            {g_PSMeshletUrpGBuffer, {g_PSMeshletUrpGBufferNoIds, sizeof(g_PSMeshletUrpGBufferNoIds)}},
+            {g_PSMeshletUrpGBufferAlphaTest, {g_PSMeshletUrpGBufferAlphaTestNoIds, sizeof(g_PSMeshletUrpGBufferAlphaTestNoIds)}},
+            {g_PSMeshletUrpGBufferSpec, {g_PSMeshletUrpGBufferSpecNoIds, sizeof(g_PSMeshletUrpGBufferSpecNoIds)}},
+            {g_PSMeshletUrpGBufferSpecAlphaTest, {g_PSMeshletUrpGBufferSpecAlphaTestNoIds, sizeof(g_PSMeshletUrpGBufferSpecAlphaTestNoIds)}},
             {g_PSMeshletDepthNormals, {g_PSMeshletDepthNormalsNoIds, sizeof(g_PSMeshletDepthNormalsNoIds)}},
             {g_PSMeshletDepthNormalsAlphaTest, {g_PSMeshletDepthNormalsAlphaTestNoIds, sizeof(g_PSMeshletDepthNormalsAlphaTestNoIds)}},
             {g_PSMeshletDepthNormalsLayers, {g_PSMeshletDepthNormalsLayersNoIds, sizeof(g_PSMeshletDepthNormalsLayersNoIds)}},
@@ -948,11 +1057,13 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         lean = false;
         if (s.ms.value.pShaderBytecode == g_MSMeshletNoIds)
         {
-            // 불투명 URP Lit / 깊이-노멀: 삼각형 속성 없음 (깊이 전용 깊이-노멀 = PS 없음 → MS 만)
+            // 불투명 URP Lit / URP G 버퍼 / 깊이-노멀: 삼각형 속성 없음 (깊이 전용 깊이-노멀 = PS 없음 → MS 만)
             struct PsPair { const void* noIds; D3D12_SHADER_BYTECODE lean; };
             const PsPair pairs[] = {
                 {g_PSMeshletUrpLitNoIds, {g_PSMeshletUrpLitLean, sizeof(g_PSMeshletUrpLitLean)}},
                 {g_PSMeshletUrpLitSpecNoIds, {g_PSMeshletUrpLitSpecLean, sizeof(g_PSMeshletUrpLitSpecLean)}},
+                {g_PSMeshletUrpGBufferNoIds, {g_PSMeshletUrpGBufferLean, sizeof(g_PSMeshletUrpGBufferLean)}},
+                {g_PSMeshletUrpGBufferSpecNoIds, {g_PSMeshletUrpGBufferSpecLean, sizeof(g_PSMeshletUrpGBufferSpecLean)}},
                 {g_PSMeshletDepthNormalsNoIds, {g_PSMeshletDepthNormalsLean, sizeof(g_PSMeshletDepthNormalsLean)}},
                 {g_PSMeshletDepthNormalsLayersNoIds, {g_PSMeshletDepthNormalsLayersLean, sizeof(g_PSMeshletDepthNormalsLayersLean)}},
             };
@@ -1116,6 +1227,15 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     d.DepthWriteMask = IsMotionKind(kind) || (blendState & kBlendStateNoDepthWrite) != 0 ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
     d.DepthFunc = reversedZ ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_LESS_EQUAL;
     d.StencilEnable = FALSE;
+    if (gbuffer && gbuffer->stencilWriteMask != 0)
+    {
+        // URP 디퍼드의 머티리얼 종류 표시 (G 버퍼 패스 스텐실 상태): 깊이 테스트를 통과하면 스텐실 값을 쓰기 마스크 비트만 바꾼다
+        d.StencilEnable = TRUE;
+        d.StencilReadMask = 0;
+        d.StencilWriteMask = gbuffer->stencilWriteMask;
+        d.FrontFace = {D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_REPLACE, D3D12_COMPARISON_FUNC_ALWAYS}; // 스텐실 실패, 깊이 실패, 통과, 비교
+        d.BackFace = d.FrontFace;
+    }
 
     s.dsvFormat.value = dsv;
     // 그림자: 깊이 전용 (RTV 없음). SSAO 프리패스는 노멀 타깃이 없으면 (SSAO 소스 = 깊이) 깊이 전용
@@ -1123,19 +1243,29 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     s.rtvFormats.value.NumRenderTargets = noColor ? 0 : layers ? 2 : 1;
     s.rtvFormats.value.RTFormats[0] = noColor ? DXGI_FORMAT_UNKNOWN : rtv;
     s.rtvFormats.value.RTFormats[1] = layers ? rtv1 : DXGI_FORMAT_UNKNOWN; // 정수 포맷: 블렌드 없음 (BlendEnable 기본 FALSE, IndependentBlend 없이 RT0 설정)
+    if (gbuffer)
+    {
+        s.rtvFormats.value.NumRenderTargets = gbuffer->count;
+        std::copy(std::begin(gbuffer->formats), std::end(gbuffer->formats), s.rtvFormats.value.RTFormats);
+    }
     s.sampleDesc.value = {samples, 0};
 
     // PipelineKind 마다 하나 (새 종류를 더하면 여기도 — 2026-11-26 URP Lit 종류를 빠뜨려 배열 밖을 읽어 에디터가 시작하자마자 죽었다)
     static const char* const kNames[] = {"Cubes", "Meshlet", "Meshlet AlphaTest", "Meshlet Motion", "Meshlet Motion AlphaTest",
                                          "Meshlet Shadow", "Meshlet Shadow AlphaTest",
                                          "Meshlet URP Lit", "Meshlet URP Lit AlphaTest", "Meshlet URP Lit Specular", "Meshlet URP Lit Specular AlphaTest",
-                                         "Meshlet DepthNormals", "Meshlet DepthNormals AlphaTest"};
+                                         "Meshlet DepthNormals", "Meshlet DepthNormals AlphaTest", "Meshlet GBuffer Test",
+                                         "Meshlet URP GBuffer", "Meshlet URP GBuffer AlphaTest", "Meshlet URP GBuffer Specular",
+                                         "Meshlet URP GBuffer Specular AlphaTest"};
     static const wchar_t* const kDebugNames[] = {L"UnityMeshShader Cubes PSO", L"UnityMeshShader Meshlet PSO", L"UnityMeshShader Meshlet AlphaTest PSO",
                                                  L"UnityMeshShader Meshlet Motion PSO", L"UnityMeshShader Meshlet Motion AlphaTest PSO",
                                                  L"UnityMeshShader Meshlet Shadow PSO", L"UnityMeshShader Meshlet Shadow AlphaTest PSO",
                                                  L"UnityMeshShader Meshlet URP Lit PSO", L"UnityMeshShader Meshlet URP Lit AlphaTest PSO",
                                                  L"UnityMeshShader Meshlet URP Lit Specular PSO", L"UnityMeshShader Meshlet URP Lit Specular AlphaTest PSO",
-                                                 L"UnityMeshShader Meshlet DepthNormals PSO", L"UnityMeshShader Meshlet DepthNormals AlphaTest PSO"};
+                                                 L"UnityMeshShader Meshlet DepthNormals PSO", L"UnityMeshShader Meshlet DepthNormals AlphaTest PSO",
+                                                 L"UnityMeshShader Meshlet GBuffer Test PSO",
+                                                 L"UnityMeshShader Meshlet URP GBuffer PSO", L"UnityMeshShader Meshlet URP GBuffer AlphaTest PSO",
+                                                 L"UnityMeshShader Meshlet URP GBuffer Specular PSO", L"UnityMeshShader Meshlet URP GBuffer Specular AlphaTest PSO"};
     constexpr int kKindCount = kPipelineKindCount;
     static_assert(std::size(kNames) == kKindCount && std::size(kDebugNames) == kKindCount, "PSO names must cover every PipelineKind");
     if (int(kind) < 0 || int(kind) >= kKindCount)
@@ -1157,6 +1287,11 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (DSV fmt %d, reversedZ %u, cull %u, layout %d, depth bias %d slope %.3f%s%s%s).",
             kNames[int(kind)], int(dsv), reversedZ, rasterCull, layout, r.DepthBias, r.SlopeScaledDepthBias,
             smallMeshlets ? ", 64 output vertices" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
+    else if (gbuffer)
+        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmts %d %d %d %d %d %d %d, DSV fmt %d, stencil write 0x%02X, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s).",
+            kNames[int(kind)], int(gbuffer->formats[0]), int(gbuffer->formats[1]), int(gbuffer->formats[2]), int(gbuffer->formats[3]), int(gbuffer->formats[4]),
+            int(gbuffer->formats[5]), int(gbuffer->formats[6]), int(dsv), unsigned(gbuffer->stencilWriteMask), samples, reversedZ, rasterCull, layout,
+            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
     else
     {
         char layersText[32] = "";
@@ -1439,7 +1574,7 @@ void InitializeDevice()
             !CreateMeshletRootSignature(li, samplers, UINT(std::size(samplers)), true))
             return;
 
-    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargetDescriptors * 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0}; // 이벤트마다 RTV 2 칸 (BindTargets)
+    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargetDescriptors * kGBufferTargetCount, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0}; // 이벤트마다 RTV 7 칸 (BindTargets)
     g.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&g.rtvHeap));
     heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
     g.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&g.dsvHeap));
@@ -1550,6 +1685,10 @@ void InitializeDevice()
             cs.CS = {g_CSLodChunkArgs, sizeof(g_CSLodChunkArgs)};
             if (FAILED(g.device->CreateComputePipelineState(&cs, IID_PPV_ARGS(&g.layouts[li].chunkArgsPso))))
                 g.layouts[li].chunkArgsPso.Reset();
+            // 보류 meshlet 목록 (실패하면 meshlet 단위 1차 판정만 꺼진다 — HMS_SupportsHiZMeshlets)
+            cs.CS = {g_CSHiZListArgs, sizeof(g_CSHiZListArgs)};
+            if (FAILED(g.device->CreateComputePipelineState(&cs, IID_PPV_ARGS(&g.layouts[li].hizListArgsPso))))
+                g.layouts[li].hizListArgsPso.Reset();
         }
         D3D12_INDIRECT_ARGUMENT_DESC arg{};
         arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
@@ -1569,6 +1708,7 @@ void InitializeDevice()
                 L.cullPso.Reset();
                 L.chunkPso.Reset();
                 L.chunkArgsPso.Reset();
+                L.hizListArgsPso.Reset();
             }
             g.dispatchMeshSig.Reset();
             g.argsBuffer.Reset();
@@ -1583,6 +1723,8 @@ void InitializeDevice()
                     L.chunkPso->SetName(L"UnityMeshShader CullLodChunks PSO");
                 if (L.chunkArgsPso)
                     L.chunkArgsPso->SetName(L"UnityMeshShader LodChunkArgs PSO");
+                if (L.hizListArgsPso)
+                    L.hizListArgsPso->SetName(L"UnityMeshShader HiZListArgs PSO");
             }
             g.argsBuffer->SetName(L"UnityMeshShader Indirect Args Ring");
         }
@@ -1683,6 +1825,7 @@ void ShutdownDevice()
         L.cullPso.Reset();
         L.chunkPso.Reset();
         L.chunkArgsPso.Reset();
+        L.hizListArgsPso.Reset();
         L.rootSignature.Reset();
         L.computeRootSignature.Reset();
     }
@@ -1712,6 +1855,9 @@ struct Targets
     UINT            samples = 1;
     UINT64          width = 0;
     UINT            height = 0;
+    // G 버퍼 패스 (2026-12-23): color / color1 대신 이 타깃들을 묶는다 (gbufferState.count > 0)
+    ID3D12Resource* gbuffer[kGBufferTargetCount]{};
+    GBufferState    gbufferState;
 };
 
 ID3D12GraphicsCommandList6* AcquireCommandList(ComPtr<ID3D12GraphicsCommandList6>& holder)
@@ -1825,38 +1971,104 @@ bool ResolveSecondTarget(void* colorBuffer1, Targets& t)
     return true;
 }
 
+// G 버퍼 타깃 하나의 RTV 포맷 (GBufferParams.viewKinds). UNKNOWN = 색 타깃으로 쓸 수 없는 조합
+DXGI_FORMAT ToGBufferRtvFormat(DXGI_FORMAT f, uint32_t viewKind)
+{
+    if (viewKind == kTargetViewUint)
+        return ToUintRtvFormat(f);
+    if (viewKind > kTargetViewUint)
+        return DXGI_FORMAT_UNKNOWN;
+    if (f == DXGI_FORMAT_R32_TYPELESS)
+        return DXGI_FORMAT_R32_FLOAT; // URP _GBuffer4 (깊이, R32_SFloat)
+    return ToRtvFormat(f, viewKind == kTargetViewSrgb, viewKind == kTargetViewSnorm);
+}
+
+// G 버퍼 패스의 타깃 (2026-12-23). 하나라도 맞지 않으면 false = 그리지 않는다: 일부 타깃만 쓴 G 버퍼는 디퍼드 조명이 이전 값과 섞어 읽는다
+bool ResolveGBufferTargets(const GBufferParams& params, void* depthBuffer, Targets& t)
+{
+    if (!ResolveTargets(nullptr, depthBuffer, false, t)) // 크기 / 샘플 수 / DSV 포맷은 깊이 버퍼에서
+        return false;
+    GBufferState& state = t.gbufferState;
+    for (UINT i = 0; i < kGBufferTargetCount; ++i)
+    {
+        if (!params.targets[i])
+            continue;
+        ID3D12Resource* res = g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(params.targets[i]));
+        if (!res)
+        {
+            SetError("TextureFromRenderBuffer(G-buffer target %u) returned null - skipped", i);
+            return false;
+        }
+        const D3D12_RESOURCE_DESC d = res->GetDesc();
+        const uint32_t viewKind = (params.viewKinds >> (4 * i)) & 0xFu;
+        const DXGI_FORMAT f = ToGBufferRtvFormat(d.Format, viewKind);
+        if (f == DXGI_FORMAT_UNKNOWN || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.DepthOrArraySize != 1 ||
+            d.Width != t.width || d.Height != t.height || d.SampleDesc.Count != t.samples)
+        {
+            SetError("Unsupported G-buffer target %u (format %d, view %u, %llux%u, array %u, %u samples; depth %llux%u, %u samples) - skipped", i,
+                int(d.Format), viewKind, (unsigned long long)d.Width, d.Height, unsigned(d.DepthOrArraySize), d.SampleDesc.Count,
+                (unsigned long long)t.width, t.height, t.samples);
+            return false;
+        }
+        t.gbuffer[i] = res;
+        state.formats[i] = f;
+        state.count = i + 1;
+    }
+    if (state.count == 0)
+    {
+        SetError("G-buffer pass without color targets - skipped");
+        return false;
+    }
+    if (params.stencilWriteMask != 0 && t.dsvFormat != DXGI_FORMAT_D32_FLOAT_S8X24_UINT && t.dsvFormat != DXGI_FORMAT_D24_UNORM_S8_UINT)
+    {
+        SetError("G-buffer pass writes stencil but the depth buffer has none (DSV format %d) - skipped", int(t.dsvFormat));
+        return false;
+    }
+    state.stencilWriteMask = params.stencilWriteMask;
+    return true;
+}
+
 // viewport: {x, y, width, height} 픽셀 (D3D 좌상단 원점). null 이거나 width == 0 이면 타깃 전체.
 void BindTargets(ID3D12GraphicsCommandList6* cl, const Targets& t, const uint32_t* viewport = nullptr)
 {
-    if (t.color)
-        g.d3d12->RequestResourceState(t.color, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    const bool second = t.color && t.color1;
-    if (second)
-        g.d3d12->RequestResourceState(t.color1, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    // 색 타깃: G 버퍼 패스는 GBufferParams 의 타깃들 (중간이 빌 수 있음), 나머지 패스는 color (+ color1 = 프리패스 렌더링 레이어, 2026-12-02)
+    ID3D12Resource* colors[kGBufferTargetCount]{};
+    DXGI_FORMAT formats[kGBufferTargetCount]{};
+    UINT colorCount = 0;
+    if (t.gbufferState.count > 0)
+    {
+        colorCount = t.gbufferState.count;
+        std::copy(std::begin(t.gbuffer), std::end(t.gbuffer), colors);
+        std::copy(std::begin(t.gbufferState.formats), std::end(t.gbufferState.formats), formats);
+    }
+    else if (t.color)
+    {
+        colors[0] = t.color;
+        formats[0] = t.rtvFormat;
+        colors[1] = t.color1;
+        formats[1] = t.rtv1Format;
+        colorCount = t.color1 ? 2 : 1;
+    }
+    for (UINT i = 0; i < colorCount; ++i)
+        if (colors[i])
+            g.d3d12->RequestResourceState(colors[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (t.depth)
         g.d3d12->RequestResourceState(t.depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
     // RTV/DSV 디스크립터는 OMSetRenderTargets 시점에 복사되지만, 이벤트가 여러 워커 스레드에서 동시에 실행될 수
     // 있으므로 이벤트마다 링에서 다른 디스크립터를 쓴다 (공유 1개 → 동시 덮어쓰기로 깨진 디스크립터).
-    // RTV 힙은 이벤트마다 2 칸 (두 번째 색 타깃 = 프리패스 렌더링 레이어, 2026-12-02), DSV 힙은 1 칸.
+    // RTV 힙은 이벤트마다 kGBufferTargetCount 칸, DSV 힙은 1 칸.
     const UINT index = g.targetCursor.fetch_add(1, std::memory_order_relaxed) % kTargetDescriptors;
     const bool msaa = t.samples > 1;
-    D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2] = {g.rtvHeap->GetCPUDescriptorHandleForHeapStart(), {}};
-    rtvs[0].ptr += SIZE_T(index) * 2 * g.rtvIncrement;
-    rtvs[1].ptr = rtvs[0].ptr + g.rtvIncrement;
-    if (t.color)
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvs[kGBufferTargetCount]{};
+    for (UINT i = 0; i < colorCount; ++i)
     {
+        rtvs[i] = g.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+        rtvs[i].ptr += (SIZE_T(index) * kGBufferTargetCount + i) * g.rtvIncrement;
         D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
-        rtvDesc.Format = t.rtvFormat;
+        rtvDesc.Format = colors[i] ? formats[i] : DXGI_FORMAT_R8G8B8A8_UNORM; // 비어 있는 번호 = null RTV (포맷은 의미 없지만 있어야 한다)
         rtvDesc.ViewDimension = msaa ? D3D12_RTV_DIMENSION_TEXTURE2DMS : D3D12_RTV_DIMENSION_TEXTURE2D;
-        g.device->CreateRenderTargetView(t.color, &rtvDesc, rtvs[0]);
-    }
-    if (second)
-    {
-        D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
-        rtvDesc.Format = t.rtv1Format;
-        rtvDesc.ViewDimension = msaa ? D3D12_RTV_DIMENSION_TEXTURE2DMS : D3D12_RTV_DIMENSION_TEXTURE2D;
-        g.device->CreateRenderTargetView(t.color1, &rtvDesc, rtvs[1]);
+        g.device->CreateRenderTargetView(colors[i], &rtvDesc, rtvs[i]);
     }
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
@@ -1870,7 +2082,7 @@ void BindTargets(ID3D12GraphicsCommandList6* cl, const Targets& t, const uint32_
         g.device->CreateDepthStencilView(t.depth, &dsvDesc, dsv);
     }
 
-    cl->OMSetRenderTargets(t.color ? (second ? 2 : 1) : 0, t.color ? rtvs : nullptr, FALSE, t.depth ? &dsv : nullptr);
+    cl->OMSetRenderTargets(colorCount, colorCount > 0 ? rtvs : nullptr, FALSE, t.depth ? &dsv : nullptr);
     D3D12_VIEWPORT vp{0.0f, 0.0f, float(t.width), float(t.height), 0.0f, 1.0f};
     D3D12_RECT scissor{0, 0, LONG(t.width), LONG(t.height)};
     if (viewport && viewport[2] > 0 && viewport[3] > 0)
@@ -1890,6 +2102,9 @@ void NotifyTargets(const Targets& t)
 {
     if (t.color)
         g.d3d12->NotifyResourceState(t.color, D3D12_RESOURCE_STATE_RENDER_TARGET, false);
+    for (ID3D12Resource* r : t.gbuffer)
+        if (r)
+            g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_RENDER_TARGET, false);
     if (t.depth)
         g.d3d12->NotifyResourceState(t.depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, false);
 }
@@ -2122,6 +2337,54 @@ void PurgeHiZReleases()
     const UINT64 completed = fence ? fence->GetCompletedValue() : 0;
     auto& v = g.hizReleases;
     v.erase(std::remove_if(v.begin(), v.end(), [&](const State::PendingRelease& r) { return r.fence <= completed; }), v.end());
+}
+
+// 1차 드로우의 보류 meshlet 목록 영역 (hizMutex 안에서 호출). 프레임 (seq) 의 첫 요청에서 지난 프레임이 요청한 만큼 버퍼를 키운다 —
+// 같은 프레임의 1차와 2차는 같은 버퍼를 쓴다. 자리가 없으면 false (이번 프레임은 meshlet 판정 없이, 다음 프레임에 커진다).
+bool AcquireHiZList(State::HiZ& h, uint32_t seq, uint32_t id, UINT64 items, ComPtr<ID3D12Resource>& buffer, State::HiZ::ListRegion& region)
+{
+    if (h.listSeq != seq)
+    {
+        if (h.listWanted > h.listSize && h.listSize < kHiZListMaxSize)
+        {
+            const UINT64 size = std::min(h.listWanted + h.listWanted / 4, kHiZListMaxSize);
+            D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            desc.Width = size * 4;
+            desc.Height = 1;
+            desc.DepthOrArraySize = 1;
+            desc.MipLevels = 1;
+            desc.SampleDesc = {1, 0};
+            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            ComPtr<ID3D12Resource> created;
+            const HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&created));
+            if (SUCCEEDED(hr))
+            {
+                created->SetName(L"UnityMeshShader HiZ Meshlet List");
+                if (h.list)
+                    g.hizReleases.push_back({h.list, g.d3d12->GetNextFrameFenceValue() + 2});
+                h.list = created;
+                h.listSize = size;
+            }
+            else
+                SetError("HiZ meshlet list creation failed (%llu bytes) hr=0x%08X", (unsigned long long)(size * 4), unsigned(hr));
+        }
+        h.listSeq = seq;
+        h.listUsed = h.listWanted = 0;
+        h.listRegions.clear();
+    }
+    const UINT64 need = kHiZListHeader + kHiZListItem * items;
+    h.listWanted += need;
+    if (!h.list || items == 0 || h.listUsed + need > h.listSize)
+        return false;
+    region.base = UINT(h.listUsed);
+    region.capacity = UINT(items);
+    h.listUsed += need;
+    h.listRegions[id] = region;
+    buffer = h.list;
+    return true;
 }
 
 // HiZ SRV (Texture2D<float>, 모든 mip). null 이면 null SRV (읽으면 0 = 가장 멂 — 셰이더는 HIZ_TEST 가 없으면 접근하지 않는다)
@@ -2523,8 +2786,17 @@ void DrawMeshlets(const MeshletDrawParams* p)
     const bool shadowPass = p->passKind == kPassShadow;
     // SSAO 프리패스: 깊이는 필수, 노멀 (색) 타깃은 선택 (SSAO 소스 = 깊이면 없음)
     const bool depthNormalsPass = p->passKind == kPassDepthNormals;
-    if (p->dispatchGroups == 0 || (shadowPass || depthNormalsPass ? !p->depthBuffer : !p->colorBuffer))
+    // G 버퍼: 타깃은 colorBuffer 가 아니라 GBufferParams (colorBuffer1 칸) 로 받는다. 깊이는 필수
+    const bool gbufferPass = p->passKind == kPassGBuffer;
+    const GBufferParams* gbuffer = gbufferPass ? static_cast<const GBufferParams*>(p->colorBuffer1) : nullptr;
+    if (p->dispatchGroups == 0 || (shadowPass || depthNormalsPass || gbufferPass ? !p->depthBuffer : !p->colorBuffer))
         return;
+    if (gbufferPass && !gbuffer)
+    {
+        SetError("G-buffer pass without GBufferParams");
+        return;
+    }
+    const bool gbufferTest = gbufferPass && (gbuffer->flags & kGBufferTestPattern) != 0;
     ID3D12Resource* srvs[kMeshletSrvCount];
     for (UINT i = 0; i < kMeshletSrvCount; ++i)
     {
@@ -2581,7 +2853,11 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
     const uint32_t dbg = g.debugFlags.load(std::memory_order_relaxed);
     const bool asDirect = (dbg & kDbgIndirectAsDirect) != 0 && mode == kInstancingIndirect;
-    const bool indirect = mode == kInstancingIndirect && !asDirect;
+    // 보류 meshlet 목록의 2차 드로우: 인스턴스 / 청크 목록 대신 1차가 채운 목록을 ExecuteIndirect 한다 (모든 인스턴싱 모드 공통)
+    const uint32_t hizRequest = shadowPass ? kHiZModeNone : p->hizMode & kHiZModeMask;
+    const uint32_t hizListId = p->hizMode >> kHiZListIdShift;
+    const bool listDraw = hizRequest == kHiZModeList;
+    const bool indirect = mode == kInstancingIndirect && !asDirect && !listDraw;
     uint32_t consts[kMeshletConstantCount];
     std::memcpy(consts, p->constants, sizeof(consts));
     if (asDirect)
@@ -2617,31 +2893,51 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
     ID3D12Resource* cull = cullHolder.Get();
 
-    // ---- HiZ 오클루전 (2026-11-27): Indirect 색 / 모션 벡터 패스. 셰이더 플래그와 바인딩할 HiZ 를 정한다 ----
-    const uint32_t hizMode = indirect && !shadowPass && p->hizMode <= kHiZModeTest ? p->hizMode : kHiZModeNone;
+    // ---- HiZ 오클루전 (2026-11-27): 색 / G 버퍼 / 모션 벡터 패스. 셰이더 플래그와 바인딩할 HiZ 를 정한다 ----
+    // 인스턴스 판정 / 보류 (Main 의 kHiZDefer, Post) 는 Indirect 만, meshlet 판정 (보류 meshlet 목록, Test) 은 모든 드로우
+    if (hizRequest > kHiZModeList || (hizRequest == kHiZModePost && !indirect))
+        return; // 모르는 모드 / 인스턴스 보류 목록이 없는 2차: 1차가 이미 다 그렸다
+    const uint32_t hizMode = hizRequest;
     uint32_t hizFlags = 0;
     uint32_t hizInfo[2] = {0, 0};
+    uint32_t hizMips = 0;
     float hizViewProj[16];
     ComPtr<ID3D12Resource> hizTexture;
+    ComPtr<ID3D12Resource> hizList;    // 보류 meshlet 목록 버퍼 (1차: UAV, 2차: 인자 + SRV)
+    State::HiZ::ListRegion hizRegion;
     if (hizMode != kHiZModeNone)
     {
         std::lock_guard<std::mutex> lock(g.hizMutex);
         auto it = g.hizs.find(int(p->hizHandle));
         const State::HiZ* h = it != g.hizs.end() && it->second.valid && it->second.texture ? &it->second : nullptr;
         const bool current = h && h->seq == p->hizSeq; // 이번 프레임 빌드 (2차 / 판정만은 C.viewProj 로 읽는다)
-        if (hizMode == kHiZModeMain && h)
-            hizFlags = kHiZTest | kHiZDefer;
+        if (listDraw)
+        {
+            if (it == g.hizs.end() || it->second.listSeq != p->hizSeq || !L.hizListArgsPso || !g.dispatchMeshSig)
+                return;
+            auto region = it->second.listRegions.find(hizListId);
+            if (region == it->second.listRegions.end())
+                return; // 1차가 보류 없이 그렸다
+            hizList = it->second.list;
+            hizRegion = region->second;
+            hizFlags = kHiZList | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
+        }
+        else if (hizMode == kHiZModeMain && h)
+            hizFlags = kHiZTest | (indirect ? kHiZDefer : 0u) |
+                       (hizListId != 0 && L.hizListArgsPso && g.dispatchMeshSig ? kHiZDeferMeshlet : 0u); // 목록 자리는 아래에서 (없으면 지운다)
         else if (hizMode == kHiZModePost)
             hizFlags = kHiZPost | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
         else if (hizMode == kHiZModeTest && current)
             hizFlags = kHiZTest;
+        if (hizFlags == kHiZTest && hizMode == kHiZModeMain)
+            hizFlags = 0; // Direct / 끔의 1차는 보류 meshlet 목록이 있어야만 이전 HiZ 로 판정한다
         if ((hizFlags & kHiZTest) != 0)
         {
             hizTexture = h->texture;
             hizInfo[0] = h->width | (h->height << 16);
+            hizMips = h->mips;
             std::memcpy(hizViewProj, h->viewProj, sizeof(hizViewProj));
         }
-        hizInfo[1] = (hizTexture ? h->mips : 0u) | (hizFlags << 8);
     }
 
     const UINT statsSlot = p->statsSlot < kStatsSlots ? p->statsSlot : 0;
@@ -2652,7 +2948,8 @@ void DrawMeshlets(const MeshletDrawParams* p)
     ID3D12GraphicsCommandList6* cl = AcquireCommandList(holder);
     Targets t;
     // 그림자 패스는 색 버퍼를 넘기지 않는다 (깊이 전용 타깃)
-    if (!cl || !ResolveTargets(shadowPass ? nullptr : p->colorBuffer, p->depthBuffer, p->colorSRGB != 0, t, (p->drawFlags & kDrawFlagColorSNorm) != 0))
+    if (!cl || !(gbufferPass ? ResolveGBufferTargets(*gbuffer, p->depthBuffer, t)
+                             : ResolveTargets(shadowPass ? nullptr : p->colorBuffer, p->depthBuffer, p->colorSRGB != 0, t, (p->drawFlags & kDrawFlagColorSNorm) != 0)))
         return;
     const bool motionPass = p->passKind == kPassMotion;
     if (motionPass && !t.depth)
@@ -2677,23 +2974,33 @@ void DrawMeshlets(const MeshletDrawParams* p)
         ? g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(receiver->shadowMap)) : nullptr;
     if (receiver && !shadowMap)
         SetError("Shadow map render buffer could not be resolved - drawing without received shadows");
-    // URP Lit (색 패스): 카메라 스냅샷 + UnityPerDraw 가 있어야 한다. 없으면 기존 근사 PS 로
+    // URP Lit (색 패스 / 머티리얼 G 버퍼 패스): 카메라 스냅샷 + UnityPerDraw 가 있어야 한다. 없으면 색 패스는 기존 근사 PS 로, G 버퍼 패스는 그리지 않는다
     const bool colorPass = p->passKind == kPassColor;
-    const UrpFrameParams* urp = colorPass && (p->drawFlags & kDrawFlagUrpLit) != 0 && p->urpPerDraw
-        ? static_cast<const UrpFrameParams*>(p->urpFrame) : nullptr;
+    const bool wantsUrp = (colorPass && (p->drawFlags & kDrawFlagUrpLit) != 0) || (gbufferPass && !gbufferTest);
+    const UrpFrameParams* urp = wantsUrp && p->urpPerDraw ? static_cast<const UrpFrameParams*>(p->urpFrame) : nullptr;
     ID3D12Resource* urpSnapshot = urp ? static_cast<ID3D12Resource*>(urp->snapshot) : nullptr;
-    if ((p->drawFlags & kDrawFlagUrpLit) != 0 && colorPass && !urpSnapshot)
+    if (wantsUrp && !urpSnapshot)
+    {
+        if (gbufferPass)
+        {
+            SetError("G-buffer draw without URP snapshot / UnityPerDraw - skipped");
+            return;
+        }
         SetError("URP Lit draw without snapshot / UnityPerDraw - drawing with the approximate Lit shader");
+    }
     const bool urpLit = urpSnapshot != nullptr;
     const bool urpSpec = urpLit && (p->drawFlags & kDrawFlagUrpSpecular) != 0;
     const PipelineKind kind = shadowPass ? (p->alphaTest ? PipelineKind::MeshletShadowAlphaTest : PipelineKind::MeshletShadow)
                             : motionPass ? (p->alphaTest ? PipelineKind::MeshletMotionAlphaTest : PipelineKind::MeshletMotion)
                             : depthNormalsPass ? (p->alphaTest ? PipelineKind::MeshletDepthNormalsAlphaTest : PipelineKind::MeshletDepthNormals)
+                            : gbufferTest ? PipelineKind::MeshletGBufferTest
+                            : gbufferPass ? (urpSpec ? (p->alphaTest ? PipelineKind::MeshletUrpGBufferSpecAlphaTest : PipelineKind::MeshletUrpGBufferSpec)
+                                                     : (p->alphaTest ? PipelineKind::MeshletUrpGBufferAlphaTest : PipelineKind::MeshletUrpGBuffer))
                             : urpLit     ? (urpSpec ? (p->alphaTest ? PipelineKind::MeshletUrpLitSpecAlphaTest : PipelineKind::MeshletUrpLitSpec)
                                                     : (p->alphaTest ? PipelineKind::MeshletUrpLitAlphaTest : PipelineKind::MeshletUrpLit))
                                          : (p->alphaTest ? PipelineKind::MeshletAlphaTest : PipelineKind::Meshlet);
     // 알파 투 커버리지 (URP Lit 색 패스의 AlphaToMask): 알파 클립 + 머티리얼이 켬 + MSAA 타깃일 때만. 셰이더에는 materialFlags 로 알린다
-    const bool alphaToCoverage = urpLit && p->alphaTest && (p->drawFlags & kDrawFlagAlphaToCoverage) != 0 && t.samples > 1;
+    const bool alphaToCoverage = colorPass && urpLit && p->alphaTest && (p->drawFlags & kDrawFlagAlphaToCoverage) != 0 && t.samples > 1;
     const int diag = std::clamp(g.perfDiag.load(std::memory_order_relaxed), 0, kPerfDiagCount - 1);
     // 출력 구성 비교 (11..13) 는 셰이더를 바꾸지 않고 아래 noIds / lean / 64 선언만 바꾼다 (모든 패스)
     const int perfDiag = colorPass && diag < kPerfDiagNoLean ? diag : kPerfDiagNone;
@@ -2707,7 +3014,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
     ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, layout, alphaToCoverage, t.rtv1Format,
                                            colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex,
-                                           shadowPass ? p->blendState : 0u);
+                                           shadowPass ? p->blendState : 0u, gbufferPass ? &t.gbufferState : nullptr);
     if (!pso)
         return;
     if (perfDiag == kPerfDiagTriStats) // 삼각형 분류: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)
@@ -2727,10 +3034,6 @@ void DrawMeshlets(const MeshletDrawParams* p)
         materialFlags |= kMatAlphaToCoverage;
         std::memcpy(slotData + kDrawDataMaterialFlagsOffset, &materialFlags, 4);
     }
-    // HiZ: hizInfo 는 항상 플러그인 값 (C# 은 0), 1차는 이전 프레임 HiZ 의 viewProj 를 nonJitteredViewProj 자리에 (색 패스는 그 필드를 안 쓴다)
-    std::memcpy(slotData + kDrawDataHiZInfoOffset, hizInfo, sizeof(hizInfo));
-    if ((hizFlags & kHiZDefer) != 0)
-        std::memcpy(slotData + kDrawDataHiZViewProjOffset, hizViewProj, sizeof(hizViewProj));
     // M8-4 LOD 청크 컬링: C# 이 요청 (LOD_FLAG_CHUNKS + 서브메시 청크 범위) → Indirect + 작업 영역이 충분하면 켜고 작업 영역 위치를 채운다.
     // 아니면 플래그를 지워 평평한 LOD 판정으로 (같은 결과, 느릴 뿐).
     bool chunkMode = false;
@@ -2755,6 +3058,23 @@ void DrawMeshlets(const MeshletDrawParams* p)
             }
         }
     }
+    // 보류 meshlet 목록 자리 (1차): AS 그룹마다 항목 1개까지. 슬롯까지 받은 뒤 (여기부터는 반드시 그린다) 등록해야 2차가 채워지지 않은 영역을 읽지 않는다
+    if ((hizFlags & kHiZDeferMeshlet) != 0)
+    {
+        uint32_t perInstance = p->dispatchGroups;
+        if (chunkMode)
+            std::memcpy(&perInstance, slotData + kDrawDataLodChunkCountOffset, 4);
+        const UINT64 items = std::min<UINT64>(UINT64(perInstance) * dispatchY, g.hizListLimit.load(std::memory_order_relaxed));
+        std::lock_guard<std::mutex> lock(g.hizMutex);
+        auto it = g.hizs.find(int(p->hizHandle));
+        if (it == g.hizs.end() || !AcquireHiZList(it->second, p->hizSeq, hizListId, items, hizList, hizRegion))
+            hizFlags &= indirect ? ~kHiZDeferMeshlet : 0u; // Direct / 끔은 판정할 것이 남지 않는다
+    }
+    // HiZ: hizInfo 는 항상 플러그인 값 (C# 은 0), 1차는 이전 프레임 HiZ 의 viewProj 를 nonJitteredViewProj 자리에 (색 패스는 그 필드를 안 쓴다)
+    hizInfo[1] = hizMips | (hizFlags << 8);
+    std::memcpy(slotData + kDrawDataHiZInfoOffset, hizInfo, sizeof(hizInfo));
+    if ((hizFlags & (kHiZDefer | kHiZDeferMeshlet)) != 0)
+        std::memcpy(slotData + kDrawDataHiZViewProjOffset, hizViewProj, sizeof(hizViewProj));
     if (indirect && !chunkMode)
     {
         const D3D12_DISPATCH_MESH_ARGUMENTS init{p->dispatchGroups, 0, 1}; // Y 는 GPU 카운터로 덮어쓴다
@@ -2778,9 +3098,10 @@ void DrawMeshlets(const MeshletDrawParams* p)
             textures[i] = tex;
     }
     WriteBufferSrv(instances, kInstanceStride, tableEntry(kTableInstances));
-    WriteBufferSrv(cull, kCullStride, tableEntry(kTableCullIn));
+    ID3D12Resource* cullIn = listDraw ? hizList.Get() : cull;
+    WriteBufferSrv(cullIn, kCullStride, tableEntry(kTableCullIn));
     WriteBufferSrv(lods, kLodStride, tableEntry(kTableLod)); // LOD 가 꺼져 있으면 null SRV (AS 는 lodScale == 0 이면 읽지 않음, LodLevel 뷰는 0)
-    WriteHiZSrv(hizTexture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 NON_PIXEL_SHADER_RESOURCE
+    WriteHiZSrv(hizTexture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 kHiZRestState
     WriteBufferSrv(vertexColors, kVertexColorStride, tableEntry(kTableVertexColors));
     // t12 섀도맵 + b2 상수. 받지 않으면 null SRV + cascadeCount 0 (셰이더가 첫 uint 만 읽고 1 을 돌려준다)
     if (shadowMap && !WriteShadowMapSrv(shadowMap, tableEntry(kTableShadowMap)))
@@ -2797,6 +3118,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     // URP Lit (space1): CBV = 카메라 스냅샷 (Unity 컴퓨트가 URP 전역 값을 복사한 버퍼) 구간 / UnityPerDraw (슬롯 +1024),
     // SRV = 섀도맵 / SSAO / 환경 큐브맵 / 반사 프로브 아틀라스 / 추가 라이트 섀도맵. 다른 PS 는 읽지 않지만 테이블은 항상 유효하게 채운다.
     // URP $Globals 는 b2 (루트 CBV) → URP Lit 드로우는 그림자 받기 상수 대신 스냅샷 $Globals 를 건다.
+    // G 버퍼 PS 는 읽는 리소스가 적어 space1 레지스터 번호가 색 PS 와 다르다 → 칸 i 에 놓을 것을 kUrpGBuffer* 로 바꿔 찾는다 (남는 칸은 null).
     ID3D12Resource* urpTextures[kUrpSrvCount > 0 ? kUrpSrvCount : 1]{};
     {
         const D3D12_GPU_VIRTUAL_ADDRESS snapshotVA = urpSnapshot ? urpSnapshot->GetGPUVirtualAddress() : 0;
@@ -2805,35 +3127,49 @@ void DrawMeshlets(const MeshletDrawParams* p)
             std::memcpy(slotData + kUrpPerDrawOffset, p->urpPerDraw, kUrpPerDrawSize);
             receiverVA = snapshotVA + kUrpGlobalsSnapshotOffset;
         }
-        for (UINT i = 0; i < kUrpCbvCount; ++i)
+        const UINT cbvCount = !urpLit ? 0 : gbufferPass ? kUrpGBufferCbvCount : kUrpCbvCount;
+        const UINT srvCount = !urpLit ? 0 : gbufferPass ? kUrpGBufferSrvCount : kUrpSrvCount;
+        for (UINT reg = 0; reg < kUrpCbvCount; ++reg)
         {
-            const D3D12_CPU_DESCRIPTOR_HANDLE dst = tableEntry(kSlotUrpCbvBase + i);
-            if (!urpLit)
+            const D3D12_CPU_DESCRIPTOR_HANDLE dst = tableEntry(kSlotUrpCbvBase + reg);
+            if (reg >= cbvCount)
             {
                 g.device->CreateConstantBufferView(nullptr, dst);
                 continue;
             }
+            const UINT i = gbufferPass ? kUrpGBufferCbvs[reg] : reg;
             D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{};
             cbv.BufferLocation = kUrpCbvs[i].perDraw ? drawDataVA + kUrpPerDrawOffset : snapshotVA + kUrpCbvs[i].snapshotOffset;
             cbv.SizeInBytes = (kUrpCbvs[i].size + 255u) & ~255u;
             g.device->CreateConstantBufferView(&cbv, dst);
         }
-        for (UINT i = 0; i < kUrpSrvCount; ++i)
+        for (UINT reg = 0; reg < kUrpSrvCount; ++reg)
         {
-            const D3D12_CPU_DESCRIPTOR_HANDLE dst = tableEntry(kSlotUrpSrvBase + i);
+            const D3D12_CPU_DESCRIPTOR_HANDLE dst = tableEntry(kSlotUrpSrvBase + reg);
+            if (reg >= srvCount)
+            {
+                WriteUrpSrv(nullptr, kUrpSrvs[reg].dim, dst);
+                continue;
+            }
+            const UINT i = gbufferPass ? kUrpGBufferSrvs[reg] : reg;
             ID3D12Resource* res = nullptr;
-            const uint32_t srvKind = urpLit ? urp->srvKind[i] & kUrpSrvKindMask : kUrpSrvNone;
-            if (urpLit && urp->srv[i])
+            const uint32_t srvKind = urp->srvKind[i] & kUrpSrvKindMask;
+            if (urp->srv[i])
             {
                 if (srvKind == kUrpSrvRenderBuffer)
                     res = g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(urp->srv[i]));
                 else if (srvKind == kUrpSrvResource)
                     res = static_cast<ID3D12Resource*>(urp->srv[i]);
             }
-            if (WriteUrpSrv(res, kUrpSrvs[i].dim, dst, urpLit && (urp->srvKind[i] & kUrpSrvSrgb) != 0))
+            if (WriteUrpSrv(res, kUrpSrvs[i].dim, dst, (urp->srvKind[i] & kUrpSrvSrgb) != 0))
                 urpTextures[i] = res;
         }
     }
+
+    // 머티리얼과 URP 가 같은 텍스처를 쓸 때 (둘 다 비어 Unity 기본 흰 텍스처) PIXEL 을 뒤에 알리면 Unity 가 실제 상태 (ALL) 와 다르게 기억한다
+    for (ID3D12Resource*& r : urpTextures)
+        if (r && std::find(std::begin(textures), std::end(textures), r) != std::end(textures))
+            r = nullptr; // 디스크립터는 이미 썼고, 상태는 아래 textures 쪽에서 다룬다
 
     for (ID3D12Resource* r : srvs)
         g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
@@ -2855,6 +3191,8 @@ void DrawMeshlets(const MeshletDrawParams* p)
             g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     const uint32_t viewport[4] = {p->viewportX, p->viewportY, p->viewportWidth, p->viewportHeight};
     BindTargets(cl, t, viewport);
+    if (gbufferPass)
+        cl->OMSetStencilRef(gbuffer->stencilRef);
 
     // 플러그인 소유 버퍼 (통계 / 컬링 / args) 는 Unity 상태 추적에 넣지 않는다. 이벤트마다 COMMON → ... → COMMON:
     // 버퍼는 ExecuteCommandLists 후 COMMON 으로 decay 하므로, 이벤트 시작 상태가 항상 COMMON 으로 확정된다.
@@ -2892,9 +3230,23 @@ void DrawMeshlets(const MeshletDrawParams* p)
     cl->SetDescriptorHeaps(1, heaps);
     // 레이아웃이 루트 SRV 로 두는 레지스터의 GPU 주소 (없는 인스턴스/컬링 버퍼는 접근하지 않으므로 아무 유효한 버퍼로 채운다)
     auto rootSrvVA = [&](UINT reg) {
-        ID3D12Resource* r = reg < kMeshletSrvCount ? srvs[reg] : reg == kTableInstances ? instances : reg == kTableCullIn ? cull : reg == kTableLod ? lods : nullptr;
+        ID3D12Resource* r = reg < kMeshletSrvCount ? srvs[reg] : reg == kTableInstances ? instances : reg == kTableCullIn ? cullIn : reg == kTableLod ? lods : nullptr;
         return (r ? r : srvs[0])->GetGPUVirtualAddress();
     };
+    // 보류 meshlet 목록 영역 (HizListBase / HizListCapacity): 컬링 CS 만 쓰는 상수 두 칸. 1차는 컬링 CS 가 먼저 원래 값을 읽으므로 그래픽스에만 넣는다
+    uint32_t gfxConsts[kMeshletConstantCount];
+    if (listDraw)
+    {
+        consts[kConstCullBatch] = hizRegion.base;
+        consts[kConstInstanceCount] = hizRegion.capacity;
+    }
+    std::memcpy(gfxConsts, consts, sizeof(gfxConsts));
+    if ((hizFlags & kHiZDeferMeshlet) != 0)
+    {
+        gfxConsts[kConstCullBatch] = hizRegion.base;
+        gfxConsts[kConstInstanceCount] = hizRegion.capacity;
+    }
+    const UINT64 hizListOffset = UINT64(hizRegion.base) * 4;
     // 컴퓨트 (컬링 CS 들) 바인딩: 그래픽스와 같은 루트 시그니처 / 테이블 / 상수
     bool computeBound = false;
     auto bindCompute = [&]() {
@@ -2910,7 +3262,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         cl->SetComputeRootConstantBufferView(kRootDrawData, drawDataVA);
         cl->SetComputeRootConstantBufferView(kRootShadowReceiver, receiverVA); // CS 는 사용 안 함 (유효한 주소로만 채움)
         cl->SetComputeRootUnorderedAccessView(kRootStats, statsVA);
-        cl->SetComputeRootUnorderedAccessView(kRootCullOut, cull->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(kRootCullOut, cullIn->GetGPUVirtualAddress());
     };
     auto globalBarrier = [&]() {
         D3D12_RESOURCE_BARRIER gb[2]{};
@@ -3005,9 +3357,27 @@ void DrawMeshlets(const MeshletDrawParams* p)
         }
     }
 
+    constexpr D3D12_RESOURCE_STATES kListReadState = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    if ((hizFlags & kHiZDeferMeshlet) != 0)
+    {
+        // 1차: 보류 meshlet 개수 = 0 → AS 가 채운다
+        barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl->CopyBufferRegion(hizList.Get(), hizListOffset, g.statsZero.Get(), 0, kHiZListHeader * 4);
+        barrier(hizList.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    else if (listDraw)
+    {
+        // 2차: 보류 meshlet 개수 → 인자
+        barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bindCompute();
+        cl->SetPipelineState(L.hizListArgsPso.Get());
+        cl->Dispatch(1, 1, 1);
+        barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kListReadState);
+    }
+
     cl->SetGraphicsRootSignature(L.rootSignature.Get());
     cl->SetPipelineState(pso);
-    cl->SetGraphicsRoot32BitConstants(kRootConstants, kMeshletConstantCount, consts, 0);
+    cl->SetGraphicsRoot32BitConstants(kRootConstants, kMeshletConstantCount, gfxConsts, 0);
     cl->SetGraphicsRootDescriptorTable(kRootTable, gpu); // 인스턴싱/Indirect 가 꺼져 있으면 t10/t11 은 null SRV (접근 안 함)
     for (UINT reg = 0; reg < kTableSrvCount; ++reg)
         if (L.srvParam[reg] != kNoRootParam)
@@ -3015,13 +3385,20 @@ void DrawMeshlets(const MeshletDrawParams* p)
     cl->SetGraphicsRootUnorderedAccessView(kRootStats, statsVA);
     cl->SetGraphicsRootConstantBufferView(kRootDrawData, drawDataVA);
     cl->SetGraphicsRootConstantBufferView(kRootShadowReceiver, receiverVA);
-    cl->SetGraphicsRootUnorderedAccessView(kRootCullOut, statsVA); // 그래픽스에서는 사용 안 함 (유효한 주소로만 채움)
-    if (chunkMode)
+    // 그래픽스의 u1 = 1차 AS 가 쓰는 보류 meshlet 목록. 아니면 사용 안 함 (유효한 주소로만 채움)
+    cl->SetGraphicsRootUnorderedAccessView(kRootCullOut, (hizFlags & kHiZDeferMeshlet) != 0 ? hizList->GetGPUVirtualAddress() : statsVA);
+    if (listDraw)
+        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, hizList.Get(), hizListOffset, nullptr, 0);
+    else if (chunkMode)
         cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, cull, UINT64(workBase) * 4, nullptr, 0); // 인자 = 청크 인자 CS 결과
     else if (indirect)
         cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, args, UINT64(slot) * kArgsSlotSize, nullptr, 0);
     else
         cl->DispatchMesh(p->dispatchGroups, dispatchY, 1);
+    if (listDraw)
+        barrier(hizList.Get(), kListReadState, D3D12_RESOURCE_STATE_COMMON);
+    else if ((hizFlags & kHiZDeferMeshlet) != 0)
+        barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (chunkMode)
         barrier(cull, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     else if (indirect)
@@ -3136,7 +3513,7 @@ void BuildHiZ(const HiZEventParams* e)
             td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
             td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
             ComPtr<ID3D12Resource> created;
-            HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td, kHiZRestState,
                 nullptr, IID_PPV_ARGS(&created));
             if (FAILED(hr))
             {
@@ -3200,7 +3577,7 @@ void BuildHiZ(const HiZEventParams* e)
         b.Transition.StateAfter = after;
         cl->ResourceBarrier(1, &b);
     };
-    transition(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transition(kHiZRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     {
         HeapHookScope hookScope(cl);
         ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
@@ -3223,7 +3600,7 @@ void BuildHiZ(const HiZEventParams* e)
             cl->ResourceBarrier(1, &uav);
         }
     }
-    transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kHiZRestState);
     g.d3d12->NotifyResourceState(depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
 
     std::lock_guard<std::mutex> lock(g.hizMutex);
@@ -3449,6 +3826,13 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetPerfDiag(int variant)
     return g.perfDiag.exchange(variant, std::memory_order_relaxed);
 }
 
+// 진단: 드로우마다 보류 meshlet 목록 항목 수 상한 (목록이 넘치는 경로를 시험할 때 작게). 0 이하 = 기본값. 반환 = 이전 값.
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetHiZListLimit(int items)
+{
+    const uint32_t limit = items <= 0 ? kHiZListMaxItems : std::min<uint32_t>(uint32_t(items), kHiZListMaxItems);
+    return int(g.hizListLimit.exchange(limit, std::memory_order_relaxed));
+}
+
 // 진단: 그림자 PSO 의 하드웨어 깊이 바이어스 (Unity 규약 값 — 역Z 면 플러그인이 부호를 뒤집는다). 다음 그림자 드로우부터
 // 새 PSO. URP 캐스터와 섀도 아틀라스 깊이를 비교해 Unity SetGlobalDepthBias(1, 2.5) 의 D3D12 대응을 찾는 용도.
 // 반환 = 새 세대 번호. depthBias 가 INT_MIN 이면 기본값(1, 2.5)으로 되돌린다.
@@ -3528,11 +3912,28 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsHiZ()
     return g.ready && g.hizRootSignature && g.hizDepthPso && g.hizReducePso && HMS_SupportsIndirect() ? 1 : 0;
 }
 
+// Meshlet 단위 1차 판정 (보류 meshlet 목록, hizMode List) + Direct / 인스턴싱 끔의 HiZ, 2026-12-24.
+// 예전 DLL 에는 이 export 가 없다 → C# 이 목록 번호와 List 드로우를 넣지 않는다 (예전 DLL 은 List 를 HiZ 없는 드로우로 한 번 더 그린다)
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsHiZMeshlets()
+{
+    if (!HMS_SupportsHiZ())
+        return 0;
+    for (const auto& L : g.layouts)
+        if (!L.hizListArgsPso)
+            return 0;
+    return 1;
+}
+
 // SSAO 프리패스 (passKind = kPassDepthNormals, 2026-11-27). 예전 DLL 에는 이 export 가 없다 → C# 이 프리패스를 넣지 않음
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsDepthNormals()
 {
     return g.ready ? 1 : 0;
 }
+
+// G 버퍼 패스 (passKind = kPassGBuffer, 2026-12-23): 타깃 / 스텐실 블록 크기. 예전 DLL 에는 이 export 가 없다 → C# 이 G 버퍼 패스를 넣지 않음
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetGBufferParamsSize() { return int(sizeof(GBufferParams)); }
+// 이 DLL 에 머티리얼 G 버퍼 PS (PSMeshletUrpGBuffer) 가 있다
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_HasUrpGBuffer() { return 1; }
 
 // 점 / 스폿 라이트 그림자 슬라이스 (PASS_FLAG_PUNCTUAL_SHADOW) + 알파 투 커버리지 (kDrawFlagAlphaToCoverage), 2026-11-27.
 // 예전 DLL 에는 이 export 가 없다 → C# 이 추가 라이트 그림자 패스를 넣지 않는다 (방향광 식으로 잘못 그려지지 않게)
@@ -3561,8 +3962,9 @@ UNITY_INTERFACE_EXPORT void UNITY_INTERFACE_API HMS_ReleaseHiZ(int handle)
     auto it = g.hizs.find(handle);
     if (it == g.hizs.end())
         return;
-    if (it->second.texture)
-        g.hizReleases.push_back({it->second.texture, g.d3d12 ? g.d3d12->GetNextFrameFenceValue() + 2 : 0});
+    for (const ComPtr<ID3D12Resource>& res : {it->second.texture, it->second.list})
+        if (res)
+            g.hizReleases.push_back({res, g.d3d12 ? g.d3d12->GetNextFrameFenceValue() + 2 : 0});
     g.hizs.erase(it);
     PurgeHiZReleases();
 }

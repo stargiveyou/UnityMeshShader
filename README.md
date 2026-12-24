@@ -4,7 +4,7 @@ Unity 6, 7에서 테스트용으로 사용할 DirectX12 MeshShader. Claude로 �
 
 D3D12 메시 셰이더 (Amplification Shader + Mesh Shader) 로 Mesh 를 meshlet (기본 정점 64 개 / 삼각형 124 개 이하 묶음) 단위로 그리는 URP 렌더러입니다.
 Unity 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (`Plugins/x86_64/` 의 DLL) 이 Unity 의 D3D12 커맨드 리스트에
-`DispatchMesh` 를 직접 기록합니다. 변경 기록은 [CHANGELOG.md](CHANGELOG.md).
+`DispatchMesh` 를 직접 기록합니다. 설치부터 설정까지의 사용법은 [USAGE.md](USAGE.md), 변경 기록은 [CHANGELOG.md](CHANGELOG.md).
 
 ## 요구 사항
 

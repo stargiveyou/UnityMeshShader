@@ -36,12 +36,12 @@ void MSDiagPosFull(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                    out indices uint3 tris[MAX_PRIMS])
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     SetMeshOutputCounts(ml.vertexCount, ml.triangleCount);
     if (gtid < ml.vertexCount)
     {
         Xform x = LoadXform(p.instance);
-        Vertex v = Vertices[MeshletVertices[ml.vertexOffset + gtid]];
+        Vertex v = LoadVertex(ml, gtid);
         float3 n = ToWorldNormal(x, v.normal);
         float len = length(n);
         float3 t = ToWorldDir(x, v.tangent.xyz);
@@ -68,12 +68,12 @@ void MSDiagPosMin(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                   out indices uint3 tris[MAX_PRIMS])
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     SetMeshOutputCounts(ml.vertexCount, ml.triangleCount);
     if (gtid < ml.vertexCount)
     {
         Xform x = LoadXform(p.instance);
-        float3 position = Vertices[MeshletVertices[ml.vertexOffset + gtid]].position;
+        float3 position = LoadVertex(ml, gtid).position;
         DiagPosOut o;
         o.pos = RasterPosition(x, position);
         verts[gtid] = o;
@@ -82,7 +82,7 @@ void MSDiagPosMin(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
         tris[gtid] = DiagTriangle(ml, gtid);
 }
 
-// 4: 그룹만 띄우고 출력 0 (meshlet 정점 수는 128 이하라 조건은 항상 거짓 — 읽기를 지우지 못하게)
+// 4: 그룹만 띄우고 출력 0 (정점 번호 시작이 0xFFFFFFFF 일 수 없어 조건은 항상 거짓 — 헤더 읽기를 지우지 못하게)
 [outputtopology("triangle")]
 [numthreads(MS_GROUP_SIZE, 1, 1)]
 void MSDiagEmpty(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
@@ -91,8 +91,8 @@ void MSDiagEmpty(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                  out indices uint3 tris[MAX_PRIMS])
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
-    uint nv = ml.vertexCount > 4096u ? 3u : 0u;
+    Meshlet ml = LoadMeshlet(m);
+    uint nv = ml.vertexOffset == 0xFFFFFFFFu ? 3u : 0u;
     uint nt = nv > 0 ? 1u : 0u;
     SetMeshOutputCounts(nv, nt);
     if (gtid < nv)
@@ -118,14 +118,14 @@ void MSDiagTriStats(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                     out primitives PrimitiveOut prims[MAX_PRIMS])
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     SetMeshOutputCounts(ml.vertexCount, ml.triangleCount);
     if (gtid < 4)
         s_DiagCount[gtid] = 0;
 
     if (gtid < ml.vertexCount)
     {
-        MeshletVaryings o = MeshletVertexVaryings(LoadXform(p.instance), Vertices[MeshletVertices[ml.vertexOffset + gtid]]);
+        MeshletVaryings o = MeshletVertexVaryings(LoadXform(p.instance), LoadVertex(ml, gtid));
         verts[gtid] = o;
         s_DiagClip[gtid] = o.pos;
     }
@@ -224,12 +224,12 @@ void MSDiagLegacy(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                   out primitives LegacyPrimitiveOut prims[MAX_PRIMS])
 {
     uint m = p.meshlets[gid];
-    Meshlet ml = Meshlets[m];
+    Meshlet ml = LoadMeshlet(m);
     SetMeshOutputCounts(ml.vertexCount, ml.triangleCount);
     if (gtid < ml.vertexCount)
     {
         Xform x = LoadXform(p.instance);
-        Vertex v = Vertices[MeshletVertices[ml.vertexOffset + gtid]];
+        Vertex v = LoadVertex(ml, gtid);
         float3 n = ToWorldNormal(x, v.normal);
         float len = length(n);
         float3 t = ToWorldDir(x, v.tangent.xyz);

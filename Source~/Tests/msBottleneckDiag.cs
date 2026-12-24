@@ -18,6 +18,9 @@
 //   upper=saved,v0t0,... (2026-12-03 상위 LOD 64 정점, lod=1 일 때): 에셋 변형 목록 — 같은 반복 안에서 번갈아 잰다.
 //     saved = 저장된 LOD 에셋 (구는 기본 설정 메모리 빌드), off = 같은 에셋 LOD 끔 (화질 기준), 그 밖 = 메모리 빌드 토큰
 //     v<N> upperLevelMaxVertices, t<N> upperLevelMaxTriangles (0 = 레벨 0 과 같음), g<N> groupSize. 화면 8×8 PSNR 은 off 대비
+//   variants 200 + n (2026-12-23 정점 압축): 정점 압축을 끄고 (MeshletVertexPacking.enabled = false, 48 B 정점 + 32 비트 번호) 변형 n. 같은 반복 안에서 번갈아 잰다.
+//     예: variants=0,200 → 압축 전후 GPU 시간, 에셋 GPU 버퍼 크기, 화면 차이 (다른 픽셀 수 / 최대 채널 차 / PSNR). 압축을 끈 쪽도 meshlet 헤더는 새 배치라
+//     1.1.0 DLL 과 완전히 같은 셰이더는 아니다 → 1.1.0 과 비교하려면 이 하네스를 1.1.0 에서도 variants=0 으로 돌린다
 //   contents 2 = 숲 14,400 (CherryTree LOD 에셋, 10 m 간격) — BRG 는 lod=0 일 때만 의미 있음
 // 출력 %TEMP%/hms-msdiag/diag_<tag>.txt (+ .json), 첫 반복 평소 / BRG 화면 img_<tag>_c<내용>_v<시점>_<res>_<변형>.png
 using UnityEngine;
@@ -110,6 +113,8 @@ string[] variantNames = { "0 평소", "1 PS 싸게", "2 출력 위치만", "3 �
                           "7 예전 출력 (PS 싸게)", "8 새 출력 128 (PS 싸게)", "9 번호 없음 128 (PS 싸게)", "10 번호 강제", // 7..10: 2026-12-03 정점 출력 줄이기
                           "11 LEAN 끔", "12 그림자·모션 128", "13 그림자·모션 1단계" }; // 11..13: 2026-12-03 2 단계
 const int kBrg = 100;
+const int kUnpacked = 200; // 변형 번호 + 200 = 정점 압축 끔 (2026-12-23)
+bool origPacking = MeshletVertexPacking.enabled;
 
 var urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
 var bf = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -131,6 +136,7 @@ var statsField = typeof(MeshletRenderer).GetField("m_StatsValues", bf);
 void RestoreConfig()
 {
     try { HmsPerfDiag.Set(0); } catch { }
+    MeshletVertexPacking.enabled = origPacking;
     if (rendererData.depthPrimingMode != origPriming) rendererData.depthPrimingMode = origPriming;
     foreach (var (f, a) in origFeatures) if (f.isActive != a) f.SetActive(a);
     MeshletHiZ.enabled = origHiZ;
@@ -341,6 +347,9 @@ for (int c = 0; c < contents.Count; c++)
 var results = new List<(int c, int v, int res, int r, int m, int a, double pass, double passMed, double camGpu, int n, double passP10)>();
 var triStats = new Dictionary<(int c, int v, int res, int a), uint[]>();
 var images = new Dictionary<(int c, int v, int res, int a), Color32[]>();
+var unpackedImages = new Dictionary<(int c, int v, int res, int a), Color32[]>();
+var gpuSizes = new Dictionary<(int c, int a, bool packed), long>();
+bool packingRun = variants.Contains(0) && variants.Contains(kUnpacked);
 var passRecs = new Dictionary<string, UnityEngine.Profiling.Recorder>();
 UnityEngine.Profiling.Recorder camRec = null;
 string camSampler = "UniversalRenderPipeline.RenderSingleCameraInternal: " + cam.name;
@@ -350,7 +359,7 @@ int step = 0, frames = 0, lastFrame = Time.frameCount, compileWaits = 0;
 var t0 = DateTime.Now;
 string PassName(int c, int m, int a) => m == kBrg ? (shadowRun ? "Draw Main Light Shadowmap" : "DrawOpaqueObjects")
                                                   : "Meshlet " + contents[c].ms[a].gameObject.name + (shadowRun ? " Shadows" : motionRun ? " MotionVectors" : "");
-string Label(int m, int a) => m == kBrg ? "BRG (VS 경로)" : (upperSpecs.Length > 1 ? $"[{upperSpecs[a]}] " : "") + variantNames[m];
+string Label(int m, int a) => m == kBrg ? "BRG (VS 경로)" : (upperSpecs.Length > 1 ? $"[{upperSpecs[a]}] " : "") + variantNames[m % kUnpacked] + (m >= kUnpacked ? " (압축 끔)" : "");
 
 void Apply()
 {
@@ -366,7 +375,8 @@ void Apply()
         if (contents[i].brg.gameObject.activeSelf != brgOn) contents[i].brg.gameObject.SetActive(brgOn);
     }
     contents[c].ms[a].collectStats = r < 0;
-    HmsPerfDiag.Set(m == kBrg ? 0 : m);
+    HmsPerfDiag.Set(m == kBrg ? 0 : m % kUnpacked);
+    if (m != kBrg) MeshletVertexPacking.enabled = m < kUnpacked; // 바뀌면 다음 렌더링에서 에셋 버퍼를 다시 올린다 (warmup 프레임 안)
     cam.targetTexture = rts[ri];
     cam.transform.position = contents[c].views[v].pos;
     cam.transform.LookAt(contents[c].views[v].look);
@@ -400,6 +410,21 @@ double BoxPsnr(Color32[] x, Color32[] y, int W, int H)
         }
     double mse = se / n;
     return mse <= 0 ? 99 : 10 * Math.Log10(255.0 * 255.0 / mse);
+}
+// 정점 압축 켬 / 끔 화면의 픽셀 단위 차이 (RGB)
+string PixelDiff(Color32[] x, Color32[] y)
+{
+    int changed = 0, max = 0; double se = 0;
+    for (int i = 0; i < x.Length; i++)
+    {
+        int dr = Math.Abs(x[i].r - y[i].r), dg = Math.Abs(x[i].g - y[i].g), db = Math.Abs(x[i].b - y[i].b);
+        int d = Math.Max(dr, Math.Max(dg, db));
+        if (d > 0) changed++;
+        max = Math.Max(max, d);
+        se += dr * dr + dg * dg + db * db;
+    }
+    double mse = se / (3.0 * x.Length);
+    return $"다른 픽셀 {changed:N0} / {x.Length:N0} ({(100.0 * changed / x.Length).ToString("0.000", inv)} %), 최대 채널 차 {max}, PSNR {(mse <= 0 ? "같음" : (10 * Math.Log10(255.0 * 255.0 / mse)).ToString("0.0", inv) + " dB")}";
 }
 void Report()
 {
@@ -440,6 +465,14 @@ void Report()
                     else if (mean.ContainsKey(0) && mean.ContainsKey(1))
                         log.AppendLine($"   차이 (ms): PS {F(D(0, 1))} | 정점 출력 {F(D(1, 2))} | 페치+노멀/탄젠트 {F(D(2, 3))} | 위치만 래스터 {F(D(3, 4))} | MS 그룹 띄우기 {F(D(4, 5))} | AS+컬링 {F(mean.TryGetValue(5, out var as5) ? as5 : double.NaN)}" +
                                        (mean.ContainsKey(kBrg) ? $" | 평소 / BRG = {F(mean[0] / mean[kBrg])}" : ""));
+                    if (packingRun && mean.ContainsKey(0) && mean.ContainsKey(kUnpacked))
+                    {
+                        log.AppendLine($"   정점 압축 ({(robust ? "p10" : "평균")}): 끔 {F(mean[kUnpacked])} → 켬 {F(mean[0])} ms (켬 / 끔 = {F(mean[0] / mean[kUnpacked])})" +
+                                       (gpuSizes.TryGetValue((c, a, false), out long full) && gpuSizes.TryGetValue((c, a, true), out long packed)
+                                           ? $", 에셋 GPU 버퍼 {full:N0} → {packed:N0} bytes ({(100.0 * (packed - full) / full).ToString("0.0", inv)} %)" : ""));
+                        if (images.TryGetValue((c, v, ri, a), out var on) && unpackedImages.TryGetValue((c, v, ri, a), out var off))
+                            log.AppendLine("   정점 압축 화면 차이: " + PixelDiff(on, off));
+                    }
                     if (triStats.TryGetValue((c, v, ri, a), out var s))
                     {
                         uint total = s[4];
@@ -498,15 +531,26 @@ tick = () =>
             var sorted = passList.OrderBy(x => x).ToList();
             results.Add((c, v, ri, r, m, a, Mean(passList), sorted.Count > 0 ? sorted[sorted.Count / 2] : double.NaN, Mean(camList), passList.Count,
                          sorted.Count > 0 ? sorted[sorted.Count / 10] : double.NaN));
-            if (r == 0 && (m == 0 || m == kBrg))
+            if (m != kBrg && !gpuSizes.ContainsKey((c, a, m < kUnpacked)))
+            {
+                object gpuAsset = typeof(MeshletRenderer).GetField("m_Gpu", bf).GetValue(contents[c].ms[a]); // MeshletGpuAsset (internal)
+                if (gpuAsset != null)
+                {
+                    bool packed = (bool)gpuAsset.GetType().GetProperty("isPacked").GetValue(gpuAsset);
+                    if (packed != m < kUnpacked) log.AppendLine($"   주의: {contents[c].name} 변형 {m} 의 isPacked = {packed} (압축할 수 없는 에셋이거나 다시 올리지 않았다)");
+                    gpuSizes[(c, a, m < kUnpacked)] = (long)gpuAsset.GetType().GetProperty("gpuBytes").GetValue(gpuAsset);
+                }
+            }
+            if (r == 0 && (m == 0 || m == kUnpacked || m == kBrg))
             {
                 var prev = RenderTexture.active; RenderTexture.active = rts[ri];
                 var tex = new Texture2D(resList[ri].w, resList[ri].h, TextureFormat.RGB24, false);
                 tex.ReadPixels(new Rect(0, 0, resList[ri].w, resList[ri].h), 0, 0); tex.Apply();
                 RenderTexture.active = prev;
-                string which = m == kBrg ? "brg" : upperSpecs.Length > 1 ? "ms_" + upperSpecs[a] : "ms";
+                string which = m == kBrg ? "brg" : (upperSpecs.Length > 1 ? "ms_" + upperSpecs[a] : "ms") + (m == kUnpacked ? "_unpacked" : "");
                 File.WriteAllBytes(outDir + $"img_{tag}_c{contentSel[c]}_v{v}_{resList[ri].w}x{resList[ri].h}_{which}.png", tex.EncodeToPNG());
-                if (m != kBrg && upperSpecs.Length > 1) images[(c, v, ri, a)] = tex.GetPixels32();
+                if (m == 0 && (upperSpecs.Length > 1 || packingRun)) images[(c, v, ri, a)] = tex.GetPixels32();
+                if (m == kUnpacked) unpackedImages[(c, v, ri, a)] = tex.GetPixels32();
                 Object.DestroyImmediate(tex);
             }
             File.WriteAllText(outDir + "progress.txt", $"{step + 1}/{steps.Count} {contents[c].name} {viewNames[v]} {resList[ri].w}x{resList[ri].h} r{r} m{m} a{a} pass {F(results[results.Count - 1].pass)} ({passList.Count} f) {(DateTime.Now - t0).TotalSeconds:0} s");

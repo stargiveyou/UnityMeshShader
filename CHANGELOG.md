@@ -10,6 +10,37 @@
 - 새 버전 = 맨 위에 항목 추가 → Source~/build_release.bat → python -I Source~/Tools/make_package.py --release-build Source~/Build/release --force [--zip]
 -->
 
+## [1.2.0] - 작업 중
+
+정점 데이터 압축: GPU 에 올리는 에셋 버퍼 크기 약 절반. GPU 시간은 거의 그대로다 (Unity 7000.0.0b2 / 6000.7.1f1, RTX 4080: 이전의 0.96 ~ 1.01 배). 6000.7 용 (`U67`, 6000.7.1f1) 과 Unity 7 용 (`U7`, 7000.0.0b2) DLL 을 새로 빌드해 넣었다.
+
+### 변경
+- **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
+  - 정점 48 → 20 bytes: 위치 21 비트 × 3 + 탄젠트 부호, 노멀 팔면체 14 비트 × 2, 탄젠트 팔면체 12 비트 × 2, UV 22 비트 × 2.
+  - meshlet 정점 번호 4 → 2 bytes (meshlet 안의 번호 차이가 65,535 를 넘으면 그 meshlet 만 4 bytes). meshlet 헤더 (16 bytes) 와 삼각형 (4 bytes) 크기는 그대로.
+  - 정밀도 한계: 위치 오차 ≤ 간격 / 2 (간격 ≤ 가장 긴 축 / 2^20), 노멀 약 0.015°, 탄젠트 약 0.06°. UV 범위는 서브메시마다 따로 잡는다.
+    간격이 2 의 거듭제곱이라 푼 위치가 정확히 표현된다 → 같은 위치의 정점은 어느 meshlet / LOD / 패스에서도 같은 값.
+  - 한 서브메시의 UV 범위가 256 을 넘거나 유한하지 않은 값이 있는 에셋은 압축하지 않고 48 bytes 로 올린다 (`HMS_FULL_VERTEX` MS 변형, `MeshletDrawParams.k_DrawFlagPackedVertices` 없음).
+  - 계산한 에셋 GPU 버퍼 크기 (정점 색 제외): 예제 LOD 에셋 Cherry 5,149 → 2,591 KB, Cliff 692 → 399 KB, Gate 1,360 → 717 KB, Hull 1,793 → 901 KB (−42 ~ −50 %).
+  - 레이트레이싱 그림자를 켜면 압축 에셋은 위치만 담은 버퍼 (정점당 12 bytes) 를 따로 올린다 (가속 구조가 압축 정점을 읽지 못한다).
+- C# ↔ DLL 배치 변경: `MeshletDrawData` 672 → 704 bytes, `MeshletDrawParams` 1128 → 1160 bytes. C# 과 DLL 을 함께 바꿔야 한다.
+- `make_package.py`: 패키지 최소 버전을 6000.7 / URP 17.7.0 으로 올리고, 6000.6 용 DLL 이 없는 릴리스 빌드로도 패키지를 만든다.
+
+### 추가
+- `MeshletVertexPacking.enabled` (기본 켬): 실행 중에 끄면 예전 48 bytes 정점으로 다시 올린다 (비교 / 진단용).
+- `Source~/Tests/msBottleneckDiag.cs`: 변형 번호 + 200 = 압축 끔. `variants=0,200` 이면 같은 세션에서 GPU 시간, 버퍼 크기, 화면 차이를 비교한다.
+
+### 검증
+- Unity 7000.0.0b2 와 6000.7.1f1, RTX 4080 (621.47), D3D12, Forward+, 1920x1080, 에디터 Play 모드. PR 2 만 있는 빌드와 PR 1 을 합친 빌드의 p10 비교 (표는 PR 1):
+  LOD 켬 (Forest) 색 / 그림자 −1 ~ −4 %, 색 LOD 끔 0 ~ −4 %, 그림자 LOD 끔 0 ~ +1 %, 모션 벡터 LOD 끔 +0.2 ~ +1 %, LOD 켬 0 ~ −1 %.
+- 올라간 버퍼 크기 (LOD 에셋): Gate 1,394,672 → 736,708, Cherry 5,615,636 → 2,996,412, Cliff 745,708 → 445,648, Hull 1,952,924 → 1,040,016 bytes.
+- 압축을 끄면 19 장면이 이전 빌드와 픽셀까지 같다. 켜면 Cherry 근접 43.3 dB (7000.0.0b2) / 40.7 dB (6000.7.1f1), 나머지는 52 dB 이상. 레이트레이싱 그림자 정상 (7000.0.0b2).
+- SSAO 볼륨 강도가 0 이거나 렌더러가 깊이 제한 너머면 프리패스가 빠진다 (두 버전, 프레임당 meshlet 드로우 8 → 4).
+
+### 알려진 문제
+- 6000.7.1f1 에서 데칼, 반사 프로브, HiZ, 플레이어는 확인하지 않았고 Unlit 은 URP 와 비교하지 않았다.
+- Unity 6 은 6000.7.1f1 에 맞춘다. 6000.6 용 DLL 은 다시 빌드하지 않아 6000.6 이하에서는 그리지 않는다 (C# 과 DLL 의 크기 검사에서 거부). 6000.6 프로젝트는 1.1.0 을 쓴다.
+
 ## [Unreleased]
 
 Unity 7 (7000.0.0b2, URP 17.7) 대응.

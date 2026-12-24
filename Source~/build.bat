@@ -121,6 +121,26 @@ rem   vertex output reduction comparison (2026-12-03): 1.0.1 output layout, new 
 %DXC% -nologo -T ms_6_5 -E MSDiagLegacy -O3 -Qstrip_debug -Fo "%BUILD%\ms_diag_legacy.cso" "%PERFDIAG%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSDiagCheapLegacy -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap_legacy.cso" "%PERFDIAG%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSDiagCheapNoIds -O3 -Qstrip_debug -Fo "%BUILD%\ps_diag_cheap_noids.cso" "%PERFDIAG%" || goto :fail
+rem uncompressed vertices (HMS_FULL_VERTEX, 2026-12-23): every mesh shader that reads vertices again with the 48 byte layout -
+rem   assets that cannot be packed and MeshletVertexPacking.enabled = false (same-session A/B). kDrawFlagPackedVertices selects
+call :fullvertex ms_meshlet MSMeshlet "%MESHLET%" "" || goto :fail
+call :fullvertex ms_meshlet64 MSMeshlet "%MESHLET%" "-D MAX_VERTS=64" || goto :fail
+call :fullvertex ms_meshlet_noids MSMeshlet "%MESHLET%" "-D HMS_NO_IDS=1" || goto :fail
+call :fullvertex ms_meshlet64_noids MSMeshlet "%MESHLET%" "-D MAX_VERTS=64 -D HMS_NO_IDS=1" || goto :fail
+call :fullvertex ms_meshlet_lean MSMeshlet "%MESHLET%" "-D HMS_LEAN=1" || goto :fail
+call :fullvertex ms_meshlet64_lean MSMeshlet "%MESHLET%" "-D MAX_VERTS=64 -D HMS_LEAN=1" || goto :fail
+call :fullvertex ms_meshlet_motion MSMeshletMotion "%MESHLET%" "" || goto :fail
+call :fullvertex ms_meshlet_motion64 MSMeshletMotion "%MESHLET%" "-D MAX_VERTS=64" || goto :fail
+call :fullvertex ms_meshlet_motion_lean MSMeshletMotion "%MESHLET%" "-D HMS_LEAN=1" || goto :fail
+call :fullvertex ms_meshlet_motion64_lean MSMeshletMotion "%MESHLET%" "-D MAX_VERTS=64 -D HMS_LEAN=1" || goto :fail
+call :fullvertex ms_meshlet_shadow MSMeshletShadow "%MESHLET%" "" || goto :fail
+call :fullvertex ms_meshlet_shadow64 MSMeshletShadow "%MESHLET%" "-D MAX_VERTS=64" || goto :fail
+call :fullvertex ms_meshlet_shadow_lean MSMeshletShadow "%MESHLET%" "-D HMS_LEAN=1" || goto :fail
+call :fullvertex ms_meshlet_shadow64_lean MSMeshletShadow "%MESHLET%" "-D MAX_VERTS=64 -D HMS_LEAN=1" || goto :fail
+call :fullvertex ms_diag_posfull MSDiagPosFull "%PERFDIAG%" "" || goto :fail
+call :fullvertex ms_diag_posmin MSDiagPosMin "%PERFDIAG%" "" || goto :fail
+call :fullvertex ms_diag_tristats MSDiagTriStats "%PERFDIAG%" "" || goto :fail
+call :fullvertex ms_diag_legacy MSDiagLegacy "%PERFDIAG%" "" || goto :fail
 rem HiZ occlusion culling (2026-11-27): depth -> R32F mip pyramid (single-sample / MSAA depth, then 2x2 reduce)
 set HIZ=%ROOT%Shaders\MeshletHiZ.hlsl
 %DXC% -nologo -T cs_6_5 -E CSHiZDepth -O3 -Qstrip_debug -Fo "%BUILD%\cs_hiz_depth.cso" "%HIZ%" || goto :fail
@@ -183,6 +203,14 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersGenerated.h" ^
   g_PSDiagConst="ps_diag_const.cso" g_PSDiagCheap="ps_diag_cheap.cso" ^
   g_MSDiagLegacy="ms_diag_legacy.cso" g_PSDiagCheapLegacy="ps_diag_cheap_legacy.cso" ^
   g_PSDiagCheapNoIds="ps_diag_cheap_noids.cso" || goto :fail
+rem second header: one embed_shaders.py command for everything would pass the cmd 8191 character line limit
+python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersFullVertexGenerated.h" ^
+  g_MSMeshletFull="ms_meshlet_full.cso" g_MSMeshlet64Full="ms_meshlet64_full.cso" g_MSMeshletNoIdsFull="ms_meshlet_noids_full.cso" ^
+  g_MSMeshlet64NoIdsFull="ms_meshlet64_noids_full.cso" g_MSMeshletLeanFull="ms_meshlet_lean_full.cso" g_MSMeshlet64LeanFull="ms_meshlet64_lean_full.cso" ^
+  g_MSMeshletMotionFull="ms_meshlet_motion_full.cso" g_MSMeshletMotion64Full="ms_meshlet_motion64_full.cso" g_MSMeshletMotionLeanFull="ms_meshlet_motion_lean_full.cso" ^
+  g_MSMeshletMotion64LeanFull="ms_meshlet_motion64_lean_full.cso" g_MSMeshletShadowFull="ms_meshlet_shadow_full.cso" g_MSMeshletShadow64Full="ms_meshlet_shadow64_full.cso" ^
+  g_MSMeshletShadowLeanFull="ms_meshlet_shadow_lean_full.cso" g_MSMeshletShadow64LeanFull="ms_meshlet_shadow64_lean_full.cso" g_MSDiagPosFullFull="ms_diag_posfull_full.cso" ^
+  g_MSDiagPosMinFull="ms_diag_posmin_full.cso" g_MSDiagTriStatsFull="ms_diag_tristats_full.cso" g_MSDiagLegacyFull="ms_diag_legacy_full.cso" || goto :fail
 popd
 
 call %VCVARS% >nul 2>nul
@@ -232,3 +260,8 @@ exit /b 0
 :fail
 echo BUILD FAILED
 exit /b 1
+
+rem :fullvertex <cso base name> <entry> <hlsl> <extra defines> - ms_6_5 with the 48 byte vertex layout -> <name>_full.cso
+:fullvertex
+%DXC% -nologo -T ms_6_5 -E %2 %~4 -D HMS_FULL_VERTEX=1 -O3 -Qstrip_debug -Fo "%BUILD%\%1_full.cso" %3
+exit /b %ERRORLEVEL%

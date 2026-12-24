@@ -38,6 +38,49 @@
 ### 알려진 문제
 - Unity 6000.6 에서는 빌드하거나 실행하지 않았다.
 
+## [Unreleased]
+
+Unity 7 (7000.0.0b2, URP 17.7) 대응.
+
+### 수정
+- **추가 라이트 (점 / 스폿) 그림자 드리우기**: URP 17.7 이 섀도 패스를 `UniversalShadowData.shadowPassGroup` 으로 옮기고 필드 이름을 바꿔
+  (`m_ShadowPassMode`, `m_RenderTargetWidth/Height`) meshlet 그림자가 경고 없이 꺼지던 것.
+- **SSAO 프리패스**: URP 17.7 은 렌더러 기능의 설정 대신 볼륨 (`ScreenSpaceAmbientOcclusionVolumeOverride`) 만 본다. 켜짐 / 깊이 제한을 볼륨에서 읽는다
+  (GTAO 는 깊이 제한 없음).
+- **URP Lit PS**: URP 17.7 헤더로 컴파일되지 않던 것. 17.7 부터는 옮겨 적은 식 대신 URP `UniversalFragmentPBR` 를 직접 불러 1/PI 정규화처럼 URP 가 바꾼 식을 따른다.
+  수신 노멀 바이어스 (Unity 7 새 프로젝트의 기본값) 도 적용. 17.6 으로 컴파일한 결과는 그대로.
+- 스냅샷 컴퓨트가 Unity 6.7 에서 `VertexPositionInputs` 로 실패하던 것.
+
+### 추가
+- URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
+- Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
+  Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.
+- Unity 7 의 **Slope-Scale 깊이 바이어스**: meshlet 그림자 캐스터가 고정값 2.5 대신 URP 가 라이트마다 구한 경사 바이어스를 쓴다. 17.6 이하는 2.5 그대로.
+
+### 변경
+- **한 저장소로 Unity 6 과 7 을 함께 지원**: 빌드 결과를 세대별로 나눈다 — 6000.6 이하 (이름 그대로), 6000.7 (`U67`), Unity 7 (`U7`).
+  예를 들어 Unity 7 프로젝트에서 빌드하면 `UnityMeshShaderU7.dll`, `MeshShaderNativeNameU7.cs`, `MeshletUrpLayoutU7.cs`,
+  `MeshletUrpSnapshotU7.compute` 를 쓰고 다른 세대의 파일은 그대로 둔다. 6000.7 과 Unity 7 은 URP 버전이 둘 다 17.7.0 이지만
+  cbuffer 순서, 직접광 식 (1/PI), 그림자 함수가 달라 따로 빌드한다. 그 세대의 DLL 을 빌드하기 전에는 6000.6 용 DLL 을 쓴다.
+- `build.bat`: 에디터 버전을 `ProjectVersion.txt` 에서, `dxc` / Visual Studio 는 설치된 것에서 찾는다 (`Tools/build_env.py`). 6000.6.9f1 고정 경로 제거.
+- 새 DLL 의 `.meta` 를 `build.bat` 이 Editor + Win64 설정으로 만든다. Unity 6000.7 / 7 은 DLL 을 임포트할 때 `OnPreprocessAsset` 을 부르지 않아 `MeshShaderPluginImporter` 가 동작하지 않으므로 지웠다.
+- `Shaders/Custom/VegetationSSS.hlsl` 이 쓰는 프로젝트 파일이 없어도 DLL 을 빌드할 수 있다. 그때는 이 셰이더의 추가 라이트 산란만 빠진다.
+
+### 검증
+- DXC 로 URP Lit PS 와 스냅샷 컴퓨트를 Graphics 저장소의 6000.6 / 6000.7 / master 헤더로 컴파일: 에러 0. 6000.6 의 알파 테스트 PS 는 수정 전과 같은 DXIL.
+- 리플렉션 멤버는 7000.0.0b2 에 내장된 URP 소스와 하나씩 대조.
+- Unity 7000.0.0b2 (RTX 4080, D3D12, Forward+) 에서 DLL 을 빌드하고 같은 물체를 MeshRenderer / MeshletRenderer 로 비교 (LOD 끔).
+  물체 영역에서 2/255 넘게 다른 픽셀: 방향광, SSAO, GTAO, 앰비언트, 반사 프로브, Unlit, 포그 0 %, 점 / 스폿 그림자 0.001 %, 데칼 0.007 %, 방향광 그림자 (Caster 바이어스) 0.028 %.
+  Use Exposure 를 켜도 같다 (최대 0.032 %). Play 모드와 Windows x64 플레이어에서도 표시되고 네이티브 오류 0.
+- Unity 6000.7.1f1: 방향광 0 %, 그림자 0.029 %, SSAO / GTAO 0.028 % 이하. Unlit, 데칼, 프로브, LOD, HiZ, 플레이어는 확인하지 않았다.
+- 레이트레이싱, 모션 벡터 / TAA, MSAA 는 두 버전 모두 확인하지 않았고, 이번 변경 뒤의 6000.6 실행도 확인하지 않았다.
+
+### 알려진 문제
+- 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.
+- URP 에셋의 Rendering Layers 가 꺼져 있으면 (URP 기본값) meshlet 이 직접광을 받지 못한다: URP 는 이때 라이트의 레이어 마스크를 0 으로 두는데 URP Lit PS 는 `_LIGHT_LAYERS` 를 늘 켜고 컴파일한다.
+  Rendering Layers 를 켜면 나온다. 1.1.0 에도 있는 문제이고 다음 변경에서 고친다.
+- Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+
 ## [1.1.0] - 2026-12-03
 
 메시 셰이더 처리량: 정점 출력 줄이기 (1 ~ 3단계, 그림 그대로) — 색 / 그림자 / 모션 벡터 패스 시간 단축. 밉 스트리밍 텍스처 캐시 수정.

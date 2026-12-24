@@ -227,7 +227,7 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             class PassData
             {
-                public TextureHandle color, depth, shadowMap, ssao, additionalShadowMap, rtShadow;
+                public TextureHandle color, depth, shadowMap, ssao, additionalShadowMap, rtShadow, exposure;
                 public readonly TextureHandle[] dbuffer = new TextureHandle[3]; // URP DBuffer 데칼 (2026-12-02) — 1차 패스가 드로우의 urpFlags 에 텍스처 수를 넣었다
                 public readonly List<PostRecord> records = new List<PostRecord>();
             }
@@ -271,6 +271,10 @@ namespace HuskyLibs.Rendering.MeshShader
                         else
                             builder.UseTexture(passData.dbuffer[i], AccessFlags.Read);
                     }
+                    // 노출 (2026-12-23): 1차 패스가 드로우에 플래그를 켰다 (urpFlags)
+                    passData.exposure = urp ? MeshletUrpLighting.GetExposureTexture(resourceData) : TextureHandle.nullHandle;
+                    if (passData.exposure.IsValid())
+                        builder.UseTexture(passData.exposure, AccessFlags.Read);
                     passData.records.Clear();
                     passData.records.AddRange(s_Records);
                     s_Records.Clear();
@@ -296,7 +300,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
                 foreach (var r in data.records)
                     MeshletRenderer.IssueDraws(cmd, colorBuffer, depthBuffer, srgb, r.draws, r.receive, r.receiver, r.shadowWidth, r.shadowHeight,
-                        data.shadowMap, r.urp, r.urpPerDraw, r.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer);
+                        data.shadowMap, r.urp, r.urpPerDraw, r.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure);
                 data.records.Clear();
             }
         }

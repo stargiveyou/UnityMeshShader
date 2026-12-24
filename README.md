@@ -10,7 +10,7 @@ Unity 6.6 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (
 
 | 항목 | 값 |
 |---|---|
-| Unity | 6000.6.9f1 에서 검증. Unity 7 은 URP 17.7 헤더로 셰이더 컴파일만 확인했고 실제 에디터에서는 아직 확인하지 않았습니다 |
+| Unity | 6000.6.9f1 에서 검증. Unity 6000.7 과 Unity 7 은 URP 17.7 헤더로 셰이더 컴파일만 확인했고 실제 에디터에서는 아직 확인하지 않았습니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 / Unity 7) 로 따로 두며, Unity 7 에서는 `Source~/build.bat` 으로 DLL 을 다시 빌드해야 URP Lit 과 밝기가 맞습니다 (직접광에 1/PI 가 추가됨) |
 | URP | 17.6 (Forward+) |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |
@@ -88,15 +88,15 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 
 DLL 안에 셰이더가 컴파일돼 있으므로, 커스텀 셰이더를 추가하거나 URP 라이트 수가 다른 프로젝트에서는 DLL 을 다시 빌드합니다.
 
-- 필요: Visual Studio 2022 (MSVC), Windows SDK 10.0.26100 (`dxc.exe`), Unity 6000.6.9f1 (PluginAPI), Python 3.
-  도구 경로는 `Source~/build.bat` 맨 위에 고정돼 있으니 다르면 고칩니다. 프로젝트 / 모듈 경로는 bat 파일 위치에서 찾습니다.
+- 필요: Visual Studio (C++ x64 도구), Windows SDK (`dxc.exe`), 프로젝트와 같은 버전의 Unity 에디터 (PluginAPI), Python 3. 경로는 `Source~/Tools/build_env.py` 가 찾고, `HMS_UNITY_DATA` / `HMS_DXC` / `HMS_VCVARS` 환경 변수로 바꿀 수 있습니다.
+  프로젝트 / 모듈 경로는 bat 파일 위치에서 찾습니다.
 - `Source~/build.bat [DLL 이름]`: 셰이더 (DXC) → DLL (MSVC) → `Plugins/x86_64/` 와 `Runtime/` 의 생성 C# 에 씁니다.
   에디터가 DLL 을 잠그므로 에디터를 켠 채로는 새 이름으로 빌드하고 (`build.bat UnityMeshShader_2`), 에디터를 다시 시작한 뒤 기본 이름으로 다시 빌드합니다.
 - `Source~/build_release.bat`: URP 기본 설정으로 `Source~/Build/release` 에만 빌드 (이 저장소의 DLL 이 이것).
 - 구성: `Shaders/` (AS / MS / PS / CS HLSL, 커스텀 셰이더), `Source/UnityMeshShader.cpp`, `Tools/` (셰이더 임베드, URP 바인딩 생성, 패키징),
   `ThirdParty/meshoptimizer`, `Meshopt/` (`HuskyMeshopt.dll` 소스), `Tests/` (Unity CLI `script eval` 로 돌리는 검증 스크립트 — 개발 프로젝트의 씬 / 에셋 경로를 씁니다).
-- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 을 include 합니다.
-  그 파일이 없는 프로젝트에서는 빌드가 실패하므로, 같은 경로에 두거나 `Shaders/MeshletShaders.hlsl` 목록과 `Runtime/CustomShaders/VegetationSSS.cs` 에서 뺍니다.
+- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있으면 include 합니다.
+  없는 프로젝트에서도 빌드되며, 이 셰이더의 추가 라이트 산란만 빠집니다.
 
 ## URP 라이트 수
 
@@ -108,7 +108,7 @@ DLL 의 URP Lit 셰이더는 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` (이 저장소 = 
 
 - Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 / G 버퍼 데칼은 지원하지 않습니다.
 - 투명은 렌더러 단위로 정렬합니다 (URP 투명 물체와 섞지 않고 meshlet 이 먼저, 한 렌더러 안의 인스턴스는 정렬 없음).
-- URP 내부 필드를 리플렉션으로 읽는 기능이 있어 URP 17.6 에 맞춰져 있습니다 (다른 버전에서는 일부 기능이 꺼질 수 있음).
+- URP 내부 필드를 리플렉션으로 읽는 기능이 있습니다. URP 17.6 과 Unity 7000.0.0b2 의 URP 17.7 에 맞춰져 있고, 다른 버전에서 멤버가 없으면 콘솔에 어떤 기능이 꺼지는지 경고합니다.
 - 검증한 GPU 는 RTX 3070 Ti 한 대입니다.
 
 ## 문제 해결

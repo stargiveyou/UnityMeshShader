@@ -115,7 +115,7 @@ constexpr UINT kTableSrvCount = kTableExtraTextures + kExtraTextureCount; // 23 
 // 슬롯 = space0 SRV t0..t22 | space1 URP CBV (b0..) | space1 URP SRV (t0..). URP 쪽은 URP Lit PS 만 읽는다 (Tools/urp_bindings.py)
 constexpr UINT kSlotUrpCbvBase = kTableSrvCount;
 constexpr UINT kSlotUrpSrvBase = kSlotUrpCbvBase + kUrpCbvCount;
-constexpr UINT kSlotDescriptors = 40;        // 슬롯당 디스크립터 간격 (2026-12-02: 32 → 40, 텍스처 4 칸 추가로 23 + URP 13 = 36)
+constexpr UINT kSlotDescriptors = 48;        // 슬롯당 디스크립터 간격 (2026-12-23: 40 → 48, URP 17.7 은 노출 텍스처까지 41 칸)
 constexpr uint32_t kTextureRegisterMask = 0x3E0u | (1u << kTableShadowMap) | (7u << kTableDetail) | (1u << kTableHiZ) |
                                           (0xFu << kTableExtraTextures); // 루트 SRV 가 될 수 없는 레지스터 (텍스처)
 // 머티리얼 텍스처 슬롯 i (C# MeshletTextureSlot, MeshletLitDefines.hlsl TEX_*) → space0 레지스터
@@ -243,6 +243,7 @@ constexpr uint32_t kPassDepthNormals = 3;    // SSAO 프리패스 (2026-11-27): 
 // 역Z 면 부호를 뒤집어 D3D12 DepthBias / SlopeScaledDepthBias 로 넣는다. 단위 대응은 2026-11-26 M3-1 V2 측정으로 확인.
 constexpr int kDefaultShadowDepthBias = 1;
 constexpr float kDefaultShadowSlopeBias = 2.5f;
+constexpr float kShadowSlopeUnit = 64.0f;    // MeshletDrawParams.blendState (그림자 패스) = 경사 바이어스 × 64 (C# k_ShadowSlopeUnit)
 constexpr UINT kCullBatches = 256;           // 배치 카운터 수 (MeshletRender.hlsl CULL_BATCHES = C# k_MaxBatches)
 // 컬링 버퍼 앞부분 uint 개수 (MeshletRender.hlsl CULL_HEADER): 보이는 수 [0, 256) + HiZ 보류 수 [256, 512) (2026-11-27: 256 → 512).
 // 그 뒤 인스턴스마다 2 칸 (배치의 보이는 목록 + 보류 목록), 그 뒤 LOD 청크 작업 영역.
@@ -401,6 +402,7 @@ struct MeshletDrawParams
     uint32_t hizSeq;           // Post / Test: 이번 프레임 HiZ 빌드 번호 (HiZEventParams.seq 와 같아야 판정)
     uint32_t blendState;       // 색 패스의 블렌드 / 깊이 쓰기 (2026-12-02 투명 머티리얼, 예전 hizPad 자리 — 0 = 불투명 One Zero + 깊이 씀).
                                // kBlendState* 비트: Unity BlendMode / BlendOp 값 (C# MeshletMaterialInfo.blendState)
+                               // 그림자 패스에서는 경사 바이어스 × kShadowSlopeUnit (0 = 기본 2.5, 2026-12-23)
     void*    texturesExtra[kExtraTextureCount]; // 머티리얼 텍스처 슬롯 8..11 → t19..t22 (8 = URP Lit _ParallaxMap, 2026-12-02)
     void*    colorBuffer1;     // 두 번째 색 타깃 (UnityRenderBuffer, null = 없음). SSAO / 데칼 프리패스 (kPassDepthNormals) 의 URP 렌더링 레이어
                                // 텍스처 (R8/16/32 UInt, 2026-12-02 데칼 레이어) → PSMeshletDepthNormalsLayers(AlphaTest). 다른 패스는 무시
@@ -803,9 +805,10 @@ DXGI_FORMAT ToDsvFormat(DXGI_FORMAT f)
 // lean = 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (HMS_LEAN, 2026-12-03 2 단계): 불투명 URP Lit / 깊이-노멀 + noIds = 삼각형 속성 없음,
 //        불투명 그림자 (PS 없음) = 위치만, 불투명 모션 벡터 = uv / 삼각형 속성 없음. 나머지 종류는 무시
 // fullVertex = 정점 버퍼가 압축되지 않은 48 B 배치 (kDrawFlagPackedVertices 없음, 2026-12-23): 정점을 읽는 MS 를 HMS_FULL_VERTEX 변형으로
+// shadowSlope = 그림자 종류의 경사 바이어스 (kShadowSlopeUnit 배 정수, 0 = 기본 2.5). Unity 7 URP 는 라이트마다 다르다 (2026-12-23)
 ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT dsv, UINT samples, UINT reversedZ, UINT rasterCull = 0, int layout = 0,
     bool alphaToCoverage = false, DXGI_FORMAT rtv1 = DXGI_FORMAT_UNKNOWN, uint32_t blendState = 0, int perfDiag = kPerfDiagNone, bool smallMeshlets = false,
-    bool noIds = false, bool lean = false, bool fullVertex = false)
+    bool noIds = false, bool lean = false, bool fullVertex = false, uint32_t shadowSlope = 0)
 {
     if (rasterCull > 2)
         rasterCull = 0;
@@ -832,10 +835,14 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     std::lock_guard<std::mutex> lock(g.psoMutex); // 생성은 포맷 조합마다 한 번뿐이라 잠금 안에서 해도 된다
     // 그림자 PSO 는 깊이 바이어스 세대도 키에 (HMS_SetShadowDepthBias 로 바꾸면 새 PSO). 알파 투 커버리지는 rasterCull 칸의 bit 8
     const int generation = shadow ? (g.shadowBiasGeneration & 0x7FFF) : 0;
+    // 드로우의 경사 바이어스. 진단용 HMS_SetShadowDepthBias 로 기본값을 바꿔 두었으면 그 값이 우선
+    if (!shadow || g.shadowDepthBias != kDefaultShadowDepthBias || g.shadowSlopeBias != kDefaultShadowSlopeBias)
+        shadowSlope = 0;
+    shadowSlope = std::min(shadowSlope, 0xFFFFFFu);
     auto key = std::make_tuple(int(kind) | (layout << 8) | (generation << 16), rtv, dsv, samples, reversedZ,
                                rasterCull | (alphaToCoverage ? 0x100u : 0u) | (smallMeshlets ? 0x200u : 0u) | (noIds ? 0x400u : 0u) | (lean ? 0x800u : 0u) |
                                    (fullVertex ? 0x1000u : 0u), rtv1,
-                               UINT(blendState) | (UINT(perfDiag) << 24)); // blendState 는 bit 0..23
+                               UINT(shadow ? shadowSlope : blendState) | (UINT(perfDiag) << 24)); // blendState / shadowSlope 는 bit 0..23
     auto it = g.psoCache.find(key);
     if (it != g.psoCache.end())
         return it->second.Get();
@@ -1099,7 +1106,7 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         // Unity 규약 (bias, slope) → D3D12. 역Z 에서는 "빛에서 멀어지는" 쪽이 작은 깊이라 부호를 뒤집는다.
         const float sign = reversedZ ? -1.0f : 1.0f;
         r.DepthBias = INT(sign * float(g.shadowDepthBias));
-        r.SlopeScaledDepthBias = sign * g.shadowSlopeBias;
+        r.SlopeScaledDepthBias = sign * (shadowSlope != 0 ? float(shadowSlope) / kShadowSlopeUnit : g.shadowSlopeBias);
         r.DepthBiasClamp = 0.0f;
     }
 
@@ -1932,6 +1939,7 @@ DXGI_FORMAT ToSrvFormat(DXGI_FORMAT f, bool srgb)
     case DXGI_FORMAT_R16G16_TYPELESS:       return DXGI_FORMAT_R16G16_FLOAT;
     case DXGI_FORMAT_R16_TYPELESS:          return DXGI_FORMAT_R16_UNORM;
     case DXGI_FORMAT_R32_TYPELESS:          return DXGI_FORMAT_R32_FLOAT;
+    case DXGI_FORMAT_R32G32_TYPELESS:       return DXGI_FORMAT_R32G32_FLOAT; // URP _ExposureMultiplierTexture
     default:                                return f;
     }
 }
@@ -2698,7 +2706,8 @@ void DrawMeshlets(const MeshletDrawParams* p)
                                !(shadowOrMotion && (diag == kPerfDiagShadowMotion128 || diag == kPerfDiagShadowMotionOld));
     const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
     ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, layout, alphaToCoverage, t.rtv1Format,
-                                           colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex);
+                                           colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex,
+                                           shadowPass ? p->blendState : 0u);
     if (!pso)
         return;
     if (perfDiag == kPerfDiagTriStats) // 삼각형 분류: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)

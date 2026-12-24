@@ -132,6 +132,7 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile _ _LIGHT_LAYERS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _EXPOSURE   // Unity 6.7 / 7 Use Exposure (2026-12-23, 네이티브: 고정 + 런타임 판정)
             #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3   // DBuffer 데칼 (2026-12-02, 네이티브: MRT3 고정 + 런타임 텍스처 수)
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
 

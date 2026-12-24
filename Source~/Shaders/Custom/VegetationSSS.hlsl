@@ -32,7 +32,12 @@ float3 VegetationSSS_NormalTS(MeshletPixel i)
 #elif defined(MESHLET_SHADER_SURFACE)
 
 // 그래프의 Custom Function 노드가 쓰는 파일을 그대로 include 한다 (AdditionalLightSSS_float) → 그래프와 항상 같은 식
+// 그 파일이 없는 프로젝트에서는 추가 라이트 산란 없이 (Emission = 0) 빌드한다 (2026-12-23) → 어느 프로젝트에서나 build.bat 이 돈다
+#if __has_include("Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl")
 #include "Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl"
+#else
+void AdditionalLightSSS_float(float3 positionWS, float3 normalWS, float2 screenUV, out float3 contribution) { contribution = float3(0.0, 0.0, 0.0); }
+#endif
 
 SurfaceData VegetationSSS_Surface(MeshletPixel i)
 {

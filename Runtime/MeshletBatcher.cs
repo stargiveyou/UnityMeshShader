@@ -136,6 +136,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         static void OnBeginCamera(ScriptableRenderContext context, Camera camera)
         {
+            MeshletUrpReflection.CheckOnce(); // URP 내부 멤버가 없어진 버전이면 콘솔에 한 번 알린다 (2026-12-23)
             Regroup();
             GeometryUtility.CalculateFrustumPlanes(camera, s_CameraPlanes);
             // 레이트레이싱 그림자의 URP 수신자 (2026-11-30): 키워드를 되돌리는 패스를 스냅샷 / 색 패스보다 먼저 넣는다

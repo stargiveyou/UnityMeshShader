@@ -1093,7 +1093,7 @@ namespace HuskyLibs.Rendering.MeshShader
             bool prepass = rayTraced;
             float prepassDepth = rayTraced ? float.PositiveInfinity : 0f; // 0 = 아직 이유 없음
             bool haveBounds = TryGetWorldBounds(out Bounds prepassBounds);
-            if (WantsSsaoPrepass(data.scriptableRenderer, out string ssaoReason, out float ssaoMaxDepth))
+            if (WantsSsaoPrepass(data.scriptableRenderer, camera, out string ssaoReason, out float ssaoMaxDepth))
             {
                 if (!rayTraced && haveBounds && MeshletSsao.BeyondDepth(camera, prepassBounds, ssaoMaxDepth))
                     SetSsaoStatus(camera, $"넣지 않음: 렌더러가 SSAO Falloff 너머 (깊이 > {ssaoMaxDepth:0.#} m)");
@@ -1697,6 +1697,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public TextureHandle rtShadow; // 레이트레이싱 그림자 (없으면 무효 핸들)
             public RenderTexture probeAtlas;
             public readonly TextureHandle[] dbuffer = new TextureHandle[3]; // URP DBuffer 데칼 (2026-12-02, 없으면 무효 핸들)
+            public TextureHandle exposure; // URP 노출 배율 (2026-12-23, 없으면 무효 핸들)
         }
 
         /// <summary>공용 렌더 함수: 대상 색/깊이 버퍼를 채워 드로우마다 플러그인 이벤트를 넣는다.</summary>
@@ -1743,7 +1744,7 @@ namespace HuskyLibs.Rendering.MeshShader
             CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
             MeshShaderNative.IssueInstanceUpload(cmd, data.upload.handle, data.upload.seq);
             IssueDraws(cmd, colorBuffer, depthBuffer, srgb, data.draws, data.receive, data.receiver, data.shadowWidth, data.shadowHeight, data.shadowMap,
-                data.urp, data.urpPerDraw, data.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer);
+                data.urp, data.urpPerDraw, data.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure);
         }
 
         /// <summary>
@@ -1753,7 +1754,7 @@ namespace HuskyLibs.Rendering.MeshShader
         internal static void IssueDraws(CommandBuffer cmd, IntPtr colorBuffer, IntPtr depthBuffer, uint srgb, MeshletDrawParams[] draws,
             bool receive, in MeshletShadowReceiver receiverData, int shadowWidth, int shadowHeight, TextureHandle shadowMapHandle,
             bool urp, byte[] urpPerDrawBytes, RenderTexture probeAtlas, TextureHandle ssaoHandle, TextureHandle additionalShadowHandle,
-            TextureHandle rtShadowHandle, TextureHandle[] dbufferHandles)
+            TextureHandle rtShadowHandle, TextureHandle[] dbufferHandles, TextureHandle exposureHandle)
         {
             // 그림자 받기 블록: 카메라(패스)마다 1개를 이벤트 링에 쓰고 받는 드로우들이 같이 가리킨다
             IntPtr receiver = IntPtr.Zero;
@@ -1818,6 +1819,12 @@ namespace HuskyLibs.Rendering.MeshShader
                         else textures.dbuffer2 = ptr;
                     }
                 }
+                if (exposureHandle.IsValid())
+                {
+                    RTHandle exposure = exposureHandle;
+                    if (exposure != null && exposure.rt != null)
+                        textures.exposure = NativeRenderBuffer(exposure.rt, false);
+                }
                 urpFrame = MeshletUrpLighting.WriteFrame(textures);
                 urpPerDraw = MeshletUrpLighting.WritePerDraw(urpPerDrawBytes);
             }
@@ -1840,14 +1847,14 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         /// <summary>이 카메라에 SSAO 프리패스를 넣을지 (Lit 뷰 + Auto + 전역 스위치 + 카메라 렌더러에 SSAO 기능 + 새 DLL).</summary>
-        bool WantsSsaoPrepass(ScriptableRenderer renderer, out string reason, out float maxDepth)
+        bool WantsSsaoPrepass(ScriptableRenderer renderer, Camera camera, out string reason, out float maxDepth)
         {
             maxDepth = float.PositiveInfinity;
             if (screenSpaceAmbientOcclusion == MeshletSsaoMode.Off) { reason = "Off"; return false; }
             if (!MeshletSsao.enabled) { reason = "Off (전역 스위치 MeshletSsao.enabled)"; return false; }
             if (debugMode != MeshletDebugMode.Lit) { reason = "Lit 뷰가 아님"; return false; }
             if (!MeshShaderNative.supportsDepthNormals) { reason = "플러그인 DLL 이 예전 버전 (SSAO 프리패스 없음)"; return false; }
-            return MeshletSsao.IsActive(renderer, out reason, out maxDepth);
+            return MeshletSsao.IsActive(renderer, camera, out reason, out maxDepth);
         }
 
         /// <summary>
@@ -1980,6 +1987,10 @@ namespace HuskyLibs.Rendering.MeshShader
                 // 색 패스가 DBuffer 패스 (AfterRenderingPrePasses + 1) 보다 먼저면 아직 없다 (0)
                 int dbufferCount = MeshletDecals.GetDBuffer(resourceData, o.m_DBuffer);
                 lightFlags |= (uint)dbufferCount << MeshletDrawData.k_UrpFlagDBufferShift;
+                // 노출 (Use Exposure, 2026-12-23): 이 카메라의 노출 텍스처가 있으면 셰이더가 곱한다
+                TextureHandle exposure = MeshletUrpLighting.GetExposureTexture(resourceData);
+                if (exposure.IsValid())
+                    lightFlags |= MeshletDrawData.k_UrpFlagExposure;
                 bool urp = false, urpShaded = false;   // urpShaded = Unlit 이 아닌 URP 드로우 (그림자를 받을 수 있는 것)
                 for (int i = 0; i < draws.Length; i++)
                 {
@@ -2063,6 +2074,9 @@ namespace HuskyLibs.Rendering.MeshShader
                         if (passData.dbuffer[i].IsValid())
                             builder.UseTexture(passData.dbuffer[i], AccessFlags.Read);
                     }
+                    passData.exposure = urp ? exposure : TextureHandle.nullHandle;
+                    if (passData.exposure.IsValid())
+                        builder.UseTexture(passData.exposure, AccessFlags.Read);
                     passData.receive = receive;
                     passData.receiver = receiver;
                     passData.shadowMap = receive ? resourceData.mainShadowsTexture : TextureHandle.nullHandle;
@@ -2176,6 +2190,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.rtShadow = TextureHandle.nullHandle;
                     for (int i = 0; i < passData.dbuffer.Length; i++)
                         passData.dbuffer[i] = TextureHandle.nullHandle;
+                    passData.exposure = TextureHandle.nullHandle;
 
                     builder.UseTexture(passData.color, AccessFlags.ReadWrite); // URP 가 그린 나머지 픽셀은 유지
                     builder.UseTexture(passData.depth, AccessFlags.Read);
@@ -2448,6 +2463,7 @@ namespace HuskyLibs.Rendering.MeshShader
                         p.drawData.mainLightDir = slice.punctual ? slice.lightPosition : lightDirection;
                         p.drawData.shadowDepthBias = slice.shadowBias.x;
                         p.drawData.shadowNormalBias = slice.shadowBias.y;
+                        p.blendState = (uint)Mathf.RoundToInt(slice.slopeBias * MeshletDrawParams.k_ShadowSlopeUnit);
                         p.viewportX = (uint)slice.slice.offsetX;
                         p.viewportY = (uint)slice.slice.offsetY;
                         p.viewportWidth = (uint)slice.slice.resolution;

@@ -230,6 +230,7 @@ constexpr uint32_t kInstancingIndirect = 2;  // CSCullInstances → ExecuteIndir
 constexpr uint32_t kDbgIndirectAsDirect = 1; // Indirect 드로우를 Direct 경로로 (컴퓨트 / ExecuteIndirect 없음, FLAG_INDIRECT 끔)
 constexpr uint32_t kDbgDummyCompute = 2;     // Indirect 가 아닌 드로우에서도 컴퓨트 루트 시그니처 / 인자 / 컬링 PSO 를 바인딩 (디스패치 없음)
 constexpr uint32_t kDbgGlobalBarrier = 4;    // 이벤트 앞뒤에 전역 UAV + aliasing 배리어
+constexpr uint32_t kDbgDrawBarriers = 16;    // 통계 버퍼 (통계를 안 모아도) 와 인스턴스 버퍼를 드로우마다 전환 (2026-12-24 전의 방식, 비교용 — 인스턴스 업로드가 없는 프레임에서만)
 constexpr uint32_t kDbgCullEveryDraw = 8;    // Indirect 의 모든 서브메시 드로우에서 컬링 CS 실행 (결과 재사용 없음)
 constexpr uint32_t kCullFlagRunCull = 1;     // 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행 (배치의 첫 서브메시)
 // 색 패스 처리량 진단 (HMS_SetPerfDiag, 2026-12-02, Shaders/MeshletPerfDiag.hlsl — Tests/msBottleneckDiag.cs). 색 종류 PSO 의 셰이더만 바꾼다
@@ -283,7 +284,7 @@ constexpr UINT kTargetDescriptors = 1024;
 // 통계 버퍼 (플러그인 소유). 예전에는 C# GraphicsBuffer 를 쓰고 Unity 가 같은 커맨드 버퍼에서 SetBufferData/AsyncReadback 으로
 // 함께 다뤘는데, 버퍼 생성 직후 첫 드로우에서 RequestResourceState(stats) 가 Unity D3D12Object::GetOrCreate → D3D12Core 에서
 // 죽었다 (2026-11-25, 재시작 후 첫 드로우 6/6 크래시, collectStats 를 끄면 2/2 정상). Unity 가 전혀 모르는 버퍼로 바꾼다.
-constexpr UINT kStatsSlots = 256;            // 슬롯 0 = 더미 (통계를 안 모을 때 바인딩)
+constexpr UINT kStatsSlots = 256;            // 슬롯 0 = 통계를 안 모음 (statsDummy 를 묶는다)
 constexpr UINT kStatsSlotBytes = 64;         // uint[16] (2026-11-27 HiZ: 32 → 64, [8] 가려진 인스턴스 [9] 되살린 인스턴스 [10] 가려진 meshlet,
                                              // 2026-12-01 [11] 거리 컬링된 인스턴스)
 constexpr UINT kStatsReadbackEntries = 4096; // readback 링 (복사 1회 = 엔트리 1개)
@@ -635,6 +636,7 @@ struct State
 
     // 통계 (플러그인 소유, Unity 상태 추적 밖). 이벤트마다 COMMON 에서 시작해 COMMON 으로 끝낸다.
     ComPtr<ID3D12Resource>       statsBuffer;      // DEFAULT, UAV, kStatsSlots × 32 B
+    ComPtr<ID3D12Resource>       statsDummy;       // DEFAULT, UAV, 64 B: 통계를 안 모으는 드로우의 u0 / 안 쓰는 u1. 셰이더가 읽고 쓰지 않는다 → 배리어 없음
     ComPtr<ID3D12Resource>       statsZero;        // UPLOAD, 32 B 의 0
     ComPtr<ID3D12Resource>       statsReadback;    // READBACK, kStatsReadbackEntries × 32 B (영구 매핑)
     const uint8_t*               statsReadbackMapped = nullptr;
@@ -695,6 +697,7 @@ struct State
     {
         ComPtr<ID3D12Resource>    resource;
         UINT                      capacity = 0;
+        UINT64                    usedFence = 0;          // 마지막으로 쓴 (드로우 / 업로드) 프레임의 펜스 값
         bool                      everTinted = false;     // 틴트를 한 번이라도 켰다 (HMS_SetInstanceTints) → 번호 없는 PSO 를 쓰지 않는다 (2026-12-03, 되돌리지 않음)
         std::vector<PendingUpload> pending;               // seq 오름차순
     };
@@ -752,6 +755,7 @@ struct State
     std::atomic<int>      inFlight{0};
     std::atomic<int>      maxInFlight{0};
     std::atomic<uint64_t> eventCount{0};
+    std::atomic<const void*> lastEventData{nullptr}; // 마지막으로 실행이 끝난 이벤트의 데이터 (C# NativeEventRing 이 칸을 다시 써도 되는지 본다)
     std::atomic<uint64_t> overlapCount{0};      // 다른 이벤트가 실행 중일 때 시작된 이벤트 수
     std::atomic<uint64_t> sameListOverlap{0};   // 같은 커맨드 리스트를 쓰는 이벤트가 동시에 실행된 횟수
     std::mutex            threadMutex;
@@ -1633,6 +1637,12 @@ void InitializeDevice()
     statsDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     hr = g.device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &statsDesc,
         D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g.statsBuffer));
+    if (SUCCEEDED(hr))
+    {
+        statsDesc.Width = kStatsSlotBytes;
+        hr = g.device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &statsDesc,
+            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g.statsDummy));
+    }
     D3D12_RESOURCE_DESC zeroDesc = bufferDesc;
     zeroDesc.Width = kStatsSlotBytes;
     if (SUCCEEDED(hr))
@@ -1665,12 +1675,13 @@ void InitializeDevice()
         return;
     }
     g.statsBuffer->SetName(L"UnityMeshShader Stats");
+    g.statsDummy->SetName(L"UnityMeshShader Stats Dummy");
     g.statsZero->SetName(L"UnityMeshShader Stats Zero");
     g.statsReadback->SetName(L"UnityMeshShader Stats Readback");
     {
         std::lock_guard<std::mutex> lock(g.statsMutex);
         g.statsSlotUsed.assign(kStatsSlots, 0);
-        g.statsSlotUsed[0] = 1; // 더미
+        g.statsSlotUsed[0] = 1; // 통계 없음
         g.statsHistory.assign(kStatsSlots, {});
         g.statsReadbackCursor = 0;
     }
@@ -1793,6 +1804,7 @@ void ShutdownDevice()
     g.statsReadback.Reset();
     g.statsZero.Reset();
     g.statsBuffer.Reset();
+    g.statsDummy.Reset();
     g.dispatchMeshSig.Reset();
     g.argsBuffer.Reset();
     {
@@ -2451,6 +2463,7 @@ ComPtr<ID3D12Resource> FindInstanceBuffer(int handle, UINT& capacity, bool& notU
     if (it == g.instanceGpu.end() || !it->second.resource)
         return nullptr;
     capacity = it->second.capacity;
+    it->second.usedFence = g.d3d12->GetNextFrameFenceValue();
     if (everTinted)
         *everTinted = it->second.everTinted;
     return it->second.resource;
@@ -2537,11 +2550,37 @@ bool AllocateUpload(UINT64 size, ID3D12Resource*& resource, UINT64& offset, uint
     return true;
 }
 
+ComPtr<ID3D12Resource> CreateInstanceResource(UINT capacity)
+{
+    D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = UINT64(capacity) * kInstanceStride;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc = {1, 0};
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> buffer;
+    const HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer));
+    if (FAILED(hr))
+    {
+        SetError("Instance buffer creation failed (%u instances) hr=0x%08X", capacity, unsigned(hr));
+        return nullptr;
+    }
+    buffer->SetName(L"UnityMeshShader Instance Buffer");
+    return buffer;
+}
+
 // kEventInstances: Upload = 이 번호까지의 대기 업로드를 (필요하면 버퍼를 키운 뒤) 복사 / Release = 버퍼를 펜스 후 해제
+// 드로우는 인스턴스 버퍼를 전환하지 않는다 (DrawMeshlets). 그래서 이번 프레임에 이미 쓴 버퍼는 COMMON 인지 읽기 상태인지 알 수 없고
+// (ExecuteCommandLists 가 어디서 끊겼는지 모른다), 그때는 새 버퍼에 옛 내용과 업로드를 복사해 바꿔 끼운다. 이번 프레임에 처음 쓰는 버퍼는 항상 COMMON 이다.
 void InstanceEvent(const InstanceEventParams* e)
 {
     std::vector<State::PendingUpload> work;
     ComPtr<ID3D12Resource> target;
+    UINT capacity = 0;
+    bool usedThisFrame = false;
     {
         std::lock_guard<std::mutex> lock(g.instanceGpuMutex);
         PurgeInstanceReleases();
@@ -2572,28 +2611,19 @@ void InstanceEvent(const InstanceEventParams* e)
         if (need > gpu.capacity || !gpu.resource)
         {
             // 키운다: 새 버퍼 (내용 없음 — 메인 스레드가 용량을 올릴 때 전체를 더티로 만들어 이 업로드에 전부 들어 있다)
-            D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
-            D3D12_RESOURCE_DESC desc{};
-            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            desc.Width = UINT64(std::max<UINT>(need, 1)) * kInstanceStride;
-            desc.Height = 1;
-            desc.DepthOrArraySize = 1;
-            desc.MipLevels = 1;
-            desc.SampleDesc = {1, 0};
-            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            ComPtr<ID3D12Resource> grown;
-            HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&grown));
-            if (FAILED(hr))
-            {
-                SetError("Instance buffer creation failed (%u instances) hr=0x%08X", need, unsigned(hr));
+            ComPtr<ID3D12Resource> grown = CreateInstanceResource(std::max<UINT>(need, 1));
+            if (!grown)
                 return;
-            }
-            grown->SetName(L"UnityMeshShader Instance Buffer");
             if (gpu.resource)
                 g.instanceReleases.push_back({gpu.resource, releaseFence});
             gpu.resource = grown;
             gpu.capacity = std::max<UINT>(need, 1);
+            gpu.usedFence = 0;
         }
+        const UINT64 frameFence = g.d3d12->GetNextFrameFenceValue();
+        usedThisFrame = gpu.usedFence == frameFence;
+        gpu.usedFence = frameFence;
+        capacity = gpu.capacity;
         target = gpu.resource;
     }
 
@@ -2611,6 +2641,20 @@ void InstanceEvent(const InstanceEventParams* e)
     uint8_t* dst = nullptr;
     if (!AllocateUpload(total, upload, uploadOffset, dst))
         return;
+    ComPtr<ID3D12Resource> previous; // 이어받을 옛 내용 (이번 프레임에 이미 쓴 버퍼). 읽기 상태끼리는 겹쳐 승격되므로 배리어 없이 읽는다
+    if (usedThisFrame)
+    {
+        ComPtr<ID3D12Resource> fresh = CreateInstanceResource(capacity);
+        if (!fresh)
+            return;
+        previous = target;
+        target = fresh;
+        std::lock_guard<std::mutex> lock(g.instanceGpuMutex);
+        auto it = g.instanceGpu.find(e->handle);
+        if (it != g.instanceGpu.end())
+            it->second.resource = fresh;
+        g.instanceReleases.push_back({previous, g.d3d12->GetNextFrameFenceValue() + 1});
+    }
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition.pResource = target.Get();
@@ -2618,6 +2662,8 @@ void InstanceEvent(const InstanceEventParams* e)
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
     cl->ResourceBarrier(1, &b);
+    if (previous)
+        cl->CopyBufferRegion(target.Get(), 0, previous.Get(), 0, UINT64(capacity) * kInstanceStride);
     UINT64 src = 0;
     for (const auto& w : work)
     {
@@ -2630,7 +2676,9 @@ void InstanceEvent(const InstanceEventParams* e)
         }
         src += w.bytes.size();
     }
-    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    // COMMON 으로 되돌리지 않고 읽기 상태로 둔다 (COPY_SOURCE = 같은 프레임의 다음 업로드가 옛 내용으로 읽을 때). ExecuteCommandLists 뒤 COMMON 으로 decay
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
     cl->ResourceBarrier(1, &b);
     g.instanceUploadBytes.fetch_add(total, std::memory_order_relaxed);
     g.instanceUploadCount.fetch_add(1, std::memory_order_relaxed);
@@ -3199,7 +3247,10 @@ void DrawMeshlets(const MeshletDrawParams* p)
 
     // 플러그인 소유 버퍼 (통계 / 컬링 / args) 는 Unity 상태 추적에 넣지 않는다. 이벤트마다 COMMON → ... → COMMON:
     // 버퍼는 ExecuteCommandLists 후 COMMON 으로 decay 하므로, 이벤트 시작 상태가 항상 COMMON 으로 확정된다.
-    ID3D12Resource* statsRes = g.statsBuffer.Get();
+    // 통계를 안 모으는 드로우 (기본): 셰이더가 u0 에 접근하지 않으므로 전환하지 않는 더미를 묶는다. 드로우마다 통계 버퍼를 COMMON ↔ UAV 로
+    // 바꾸면 GPU 가 앞 드로우의 셰이더가 끝나기를 기다린다 (2026-12-24). 더미는 첫 드로우에서 COMMON → UAV 로 암시적으로 승격된다
+    const bool statsBound = statsSlot != 0 || (dbg & kDbgDrawBarriers) != 0;
+    ID3D12Resource* statsRes = statsBound ? g.statsBuffer.Get() : g.statsDummy.Get();
     auto barrier = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
         D3D12_RESOURCE_BARRIER b{};
         b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -3216,10 +3267,12 @@ void DrawMeshlets(const MeshletDrawParams* p)
         cl->CopyBufferRegion(statsRes, UINT64(statsSlot) * kStatsSlotBytes, g.statsZero.Get(), 0, kStatsSlotBytes);
         transition(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
-    else
+    else if (statsBound)
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    // 플러그인 인스턴스 버퍼: 컬링 CS (컴퓨트) / AS / MS / PS(틴트) 가 읽는다
-    if (pluginInstances)
+    // 플러그인 인스턴스 버퍼: 컬링 CS (컴퓨트) / AS / MS / PS(틴트) 가 읽기만 하므로 전환하지 않는다. COMMON 에서 암시적으로 승격되거나,
+    // 이번 프레임에 업로드했으면 InstanceEvent 가 이미 읽기 상태로 바꿔 두었다. 드로우마다 전환하면 통계 버퍼와 같은 이유로 느리다 (2026-12-24)
+    const bool instanceBarriers = pluginInstances && (dbg & kDbgDrawBarriers) != 0;
+    if (instanceBarriers)
         barrier(instances, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 
     // UnityRHI HeapHook: 우리 힙 바인딩을 "플러그인 소유"로 표시 → 끝나면 Unity 힙 복원
@@ -3409,7 +3462,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         barrier(args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
         barrier(cull, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
-    if (pluginInstances)
+    if (instanceBarriers)
         barrier(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if ((dbg & kDbgGlobalBarrier) != 0)
         globalBarrier();
@@ -3440,7 +3493,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         cl->CopyBufferRegion(g.statsReadback.Get(), UINT64(entry) * kStatsSlotBytes, statsRes, UINT64(statsSlot) * kStatsSlotBytes, kStatsSlotBytes);
         transition(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
-    else
+    else if (statsBound)
         transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
     for (ID3D12Resource* r : srvs)
@@ -3651,8 +3704,13 @@ void ResolveHeapHook()
 // Unity 가 호출 (DontCare: 렌더 스레드 또는 그래픽스 잡 워커). 동시 실행/스레드/커맨드 리스트 공유를 기록한다.
 void UNITY_INTERFACE_API OnRenderEventAndData(int eventId, void* data)
 {
-    if (!data || !g.ready)
+    if (!data)
         return;
+    if (!g.ready)
+    {
+        g.lastEventData.store(data, std::memory_order_release);
+        return;
+    }
     std::call_once(g.hookOnce, ResolveHeapHook);
 
     UnityGraphicsD3D12RecordingState recording{};
@@ -3695,6 +3753,7 @@ void UNITY_INTERFACE_API OnRenderEventAndData(int eventId, void* data)
         if (it != g.activeLists.end())
             g.activeLists.erase(it);
     }
+    g.lastEventData.store(data, std::memory_order_release);
     g.inFlight.fetch_sub(1);
 }
 } // namespace
@@ -3808,6 +3867,12 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsIndirect()
 UNITY_INTERFACE_EXPORT unsigned int UNITY_INTERFACE_API HMS_SetDebugFlags(unsigned int flags)
 {
     return g.debugFlags.exchange(flags, std::memory_order_relaxed);
+}
+
+// 마지막으로 실행이 끝난 이벤트의 데이터 포인터 (C# NativeEventRing). null = 아직 없음
+UNITY_INTERFACE_EXPORT const void* UNITY_INTERFACE_API HMS_GetLastEventData()
+{
+    return g.lastEventData.load(std::memory_order_acquire);
 }
 
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetBindingLayout(int layout)

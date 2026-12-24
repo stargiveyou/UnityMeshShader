@@ -126,6 +126,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
         IEnumerator Start()
         {
             Application.runInBackground = true;
+            MeshletRenderer.collectStatsInPlayer = true; // 보고서의 통계 (Direct / Indirect 비교)
             Directory.CreateDirectory(m_OutDir);
             m_Report = new StreamWriter(Path.Combine(m_OutDir, "report.txt"), false) { AutoFlush = true };
             Application.logMessageReceived += OnLog;
@@ -589,6 +590,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
             var r = go.AddComponent<MeshletRenderer>();
             r.asset = m_SceneRenderer.asset;
             r.materials = new List<Material>(m_SceneRenderer.materials);
+            r.collectStats = true;
             r.debugMode = MeshletDebugMode.Lit;
             r.SyncSubmeshVisibility();
             configure?.Invoke(r);

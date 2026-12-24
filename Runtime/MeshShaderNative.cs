@@ -55,6 +55,7 @@ namespace HuskyLibs.Rendering.MeshShader
         [DllImport(k_Dll)] static extern int HMS_GetUrpPerDrawSize();
         [DllImport(k_Dll)] static extern int HMS_GetUrpFrameSize();
         [DllImport(k_Dll)] static extern uint HMS_SetDebugFlags(uint flags);
+        [DllImport(k_Dll)] static extern IntPtr HMS_GetLastEventData();
         [DllImport(k_Dll)] static extern int HMS_SetBindingLayout(int layout);
 
         /// <summary>진단: meshlet 바인딩 레이아웃 전환 (다음 드로우부터). 반환 = 루트 시그니처 DWORD 수, 범위 밖 / 예전 DLL 이면 -1.</summary>
@@ -73,6 +74,26 @@ namespace HuskyLibs.Rendering.MeshShader
                 return 0;
             try { return HMS_SetDebugFlags(flags); }
             catch (EntryPointNotFoundException) { return 0; }
+        }
+
+        static bool s_NoLastEventData;
+
+        /// <summary>렌더 스레드가 마지막으로 실행한 이벤트의 데이터 포인터 (NativeEventRing 이 읽힌 칸을 아는 데 쓴다). 예전 DLL 이면 false.</summary>
+        internal static bool TryGetLastEventData(out IntPtr data)
+        {
+            data = IntPtr.Zero;
+            if (!s_Loaded || s_NoLastEventData)
+                return false;
+            try
+            {
+                data = HMS_GetLastEventData();
+                return true;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                s_NoLastEventData = true;
+                return false;
+            }
         }
 
         /// <summary>

@@ -1,6 +1,7 @@
 // Meshlet 데이터/상수 타입. GPU 레이아웃은 Source~/Shaders/MeshletRender.hlsl 과 일치해야 한다.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
@@ -978,15 +979,40 @@ namespace HuskyLibs.Rendering.MeshShader
     }
 
     /// <summary>
-    /// IssuePluginEventAndData 용 비관리 메모리 링. 렌더 스레드가 몇 프레임 늦게 읽어도 유효하도록
-    /// 해제하지 않는 정적 할당을 쓴다 (도메인 리로드 시 의도적으로 누수).
+    /// IssuePluginEventAndData 용 비관리 메모리 (칸 하나 = 이벤트나 블록 하나). 렌더 스레드가 늦게 읽어도 유효하도록 쪽 단위로 돌려 쓴다:
+    /// 가장 오래된 쪽은 거기에 쓴 카메라보다 뒤 카메라의 이벤트가 실행된 뒤에만 다시 쓰고, 아직이면 쪽을 늘린다.
+    /// (2026-12-24 전에는 2,048 칸 고정이라, 카메라 하나가 그보다 많이 쓰면 렌더 스레드가 읽기 전의 값을 덮어 에디터가 죽었다.)
+    /// 해제하지 않는 정적 할당이다 (도메인 리로드 시 의도적으로 누수). 메인 스레드에서만 부른다.
     /// </summary>
     public static class NativeEventRing
     {
         const int k_SlotSize = 1280; // MeshletDrawParams 1160 bytes (2026-11-27 커스텀 셰이더: 1024 → 1280, 2026-12-01 거리 컬링 +16, 2026-12-02 텍스처 12 칸 +48, 데칼 레이어 +8, 2026-12-23 정점 압축 +32)
-        const int k_SlotCount = 2048; // 그림자 패스(캐스케이드 4 × 드로우)까지 여러 프레임 지연을 견디도록 (2.5 MB)
-        static IntPtr s_Memory;
-        static int s_Index;
+        const int k_PageSlots = 256;
+        const int k_MinPages = 8;   // 2,048 칸 (2.5 MB) 까지는 확인 없이 늘린다
+        const int k_MaxPages = 256; // 65,536 칸 (80 MB). 이벤트가 실행되지 않는 채로 계속 기록될 때의 상한
+        const ulong k_CameraMargin = 2; // 그래픽스 잡이 이벤트를 조금 다른 순서로 실행해도 되도록 두는 여유 (카메라 수)
+
+        sealed class Page
+        {
+            public IntPtr memory;
+            public readonly ulong[] cameras = new ulong[k_PageSlots]; // 칸마다 그 칸을 쓴 카메라 번호
+        }
+
+        static readonly List<Page> s_Pages = new List<Page>(); // 원형: s_Page 다음 쪽이 가장 오래됐다
+        static int s_Page = -1;
+        static int s_Slot = k_PageSlots; // s_Page 에서 다음에 쓸 칸
+        static ulong s_Camera = 1;       // 지금 기록 중인 카메라 번호 (증가만 한다)
+        static ulong s_ExecutedCamera;   // 이벤트가 실행된 것을 확인한 가장 뒤 카메라
+        static bool s_LimitLogged;
+
+        /// <summary>진단: 지금까지 나눠 준 칸 수.</summary>
+        public static ulong allocated { get; private set; }
+
+        /// <summary>진단: 잡아 둔 칸 수. 카메라가 쓰는 칸이 많으면 늘어난다.</summary>
+        public static int capacity => s_Pages.Count * k_PageSlots;
+
+        /// <summary>카메라 시작 (MeshletBatcher.OnBeginCamera): 이 뒤에 쓰는 칸은 다음 카메라의 것.</summary>
+        internal static void BeginCamera() => s_Camera++;
 
         public static IntPtr Write<T>(in T value) where T : struct
         {
@@ -1000,11 +1026,51 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>빈 슬롯 하나 (k_SlotSize 바이트). 바이트 블록을 직접 쓸 때 (UnityPerDraw / URP 카메라 블록).</summary>
         public static IntPtr Allocate()
         {
-            if (s_Memory == IntPtr.Zero)
-                s_Memory = Marshal.AllocHGlobal(k_SlotSize * k_SlotCount);
-            return s_Memory + k_SlotSize * (s_Index++ % k_SlotCount);
+            if (s_Slot >= k_PageSlots)
+                NextPage();
+            Page page = s_Pages[s_Page];
+            page.cameras[s_Slot] = s_Camera;
+            allocated++;
+            return page.memory + k_SlotSize * s_Slot++;
         }
 
-        public const int k_SlotSizeBytes = k_SlotSize;
+        static void NextPage()
+        {
+            int next = s_Pages.Count > 0 ? (s_Page + 1) % s_Pages.Count : 0;
+            if (s_Pages.Count < k_MinPages || !Reusable(s_Pages[next]))
+            {
+                if (s_Pages.Count < k_MaxPages)
+                {
+                    next = s_Page + 1;
+                    s_Pages.Insert(next, new Page { memory = Marshal.AllocHGlobal(k_SlotSize * k_PageSlots) });
+                }
+                else if (!s_LimitLogged)
+                {
+                    s_LimitLogged = true;
+                    Debug.LogError($"[UnityMeshShader] 실행되지 않은 플러그인 이벤트가 {capacity} 칸을 넘었습니다. 가장 오래된 칸을 덮어씁니다.");
+                }
+            }
+            s_Page = next;
+            s_Slot = 0;
+        }
+
+        /// <summary>다 쓴 쪽을 렌더 스레드가 다 읽었는가 (마지막 칸이 그 쪽에서 가장 뒤 카메라의 것).</summary>
+        static bool Reusable(Page page)
+        {
+            if (MeshShaderNative.TryGetLastEventData(out IntPtr last))
+            {
+                foreach (Page p in s_Pages)
+                {
+                    long offset = last.ToInt64() - p.memory.ToInt64();
+                    if (offset < 0 || offset >= k_SlotSize * k_PageSlots)
+                        continue;
+                    s_ExecutedCamera = Math.Max(s_ExecutedCamera, p.cameras[offset / k_SlotSize]);
+                    break;
+                }
+            }
+            else if (s_Camera > k_CameraMargin) // 예전 DLL: 렌더 스레드가 카메라 2 개보다 더 늦지 않다고 본다
+                s_ExecutedCamera = s_Camera - k_CameraMargin;
+            return page.cameras[k_PageSlots - 1] + k_CameraMargin <= s_ExecutedCamera;
+        }
     }
 }

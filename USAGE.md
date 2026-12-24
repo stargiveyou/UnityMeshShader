@@ -192,5 +192,6 @@ Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3
 - XR, 라이트맵 / APV, 라이트 쿠키, 스키닝
 - Unity 7 의 이차 감쇠, 볼류메트릭 / 분석 포그
 - Forward+ 의 스크린 스페이스 데칼
+- Deferred / Deferred+ 에서 `HuskyWork/Meshlet Lit` 을 쓴 MeshRenderer 의 클리어코트 (MeshletRenderer 에서는 나옵니다)
 - 투명 meshlet 과 URP 투명 물체를 거리순으로 섞어 그리기 (meshlet 이 먼저 그려집니다)
 - AMD / Intel GPU 와 레이트레이싱을 쓰는 6000.7.1f1 은 확인하지 않았습니다

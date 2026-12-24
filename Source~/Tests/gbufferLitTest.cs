@@ -5,7 +5,10 @@
 //   V3 the shader variants of one material (default, with ids, without lean) write identical bytes
 //   V4 the same materials in a Forward+ camera: MeshRenderer against meshlets drawn forward (Rendering Layers off except in the last case)
 //   V5 a Forward+ camera has no G-buffer: shadingPath = GBuffer draws the same image as Forward, the plugin reports no failure
-// Cases: metallic / specular setup x opaque / alpha test, highlights + reflections off, receive shadows off, Accurate G-buffer Normals, rendering layers.
+//   V6 the same material with only its shader changed to HuskyWork/Meshlet Lit (2026-12-24): MeshRenderer against MeshRenderer with URP Lit in both cameras
+//      (every target and the final image), meshlets write the same bytes as with URP Lit
+// Cases: metallic / specular setup x opaque / alpha test, highlights + reflections off, receive shadows off, parallax + detail, Accurate G-buffer Normals,
+// rendering layers. V6 only: transparent.
 // Lights: directional + point light with shadows, box projected reflection probe over half of the object, sky ambient. SSAO / decals: gbufferPassTest.cs.
 // Uses temporary copies of the active URP asset and its renderer (QualitySettings.renderPipeline is set while it runs and restored at the end).
 // Output: report (returned + %TEMP%/hms-gbufferlit/report.txt), final images and x16 differences alongside.
@@ -84,6 +87,8 @@ const int W = 640, H = 360;
 const int ForceIds = 10, NoLean = 11;       // kPerfDiag* (UnityMeshShader.cpp)
 const double MaxBadPixels = 1.0;            // % — 실루엣 / 텍스처 경계에서 래스터가 한 픽셀 어긋나는 몫
 const double MinFinalPsnr = 60.0;           // dB, 물체 픽셀 (Forward 경로의 MeshRenderer 비교가 약 65)
+const double MinParallaxPsnr = 55.0;        // dB, 패럴랙스: meshlet 은 뷰 방향을 픽셀에서, URP Lit 은 정점에서 구해 보간한다 (0.6.0 의 parallaxTest 도 52 ~ 59 dB)
+const double MinShaderPsnr = 70.0;          // dB, 두 셰이더의 MeshRenderer 끼리 (래스터가 같다)
 const uint Layers = 5;
 
 if (!MeshShaderNative.TryInitialize(out string reason))
@@ -412,6 +417,16 @@ try
         Object.DestroyImmediate(t);
     }
 
+    // 셰이더만 바꾼 사본: 같은 이름의 프로퍼티 / 키워드 / 렌더 큐가 그대로 남는다
+    Shader meshletLit = Shader.Find("HuskyWork/Meshlet Lit");
+    Material ToMeshletLit(Material source)
+    {
+        var m = Temp(new Material(source) { shader = meshletLit });
+        m.shaderKeywords = source.shaderKeywords;
+        m.renderQueue = source.renderQueue;
+        return m;
+    }
+
     var forwardCases = new List<(string label, Material material, List<int> pixels)>();
     void Case(string label, Material material, bool clip, int expectedTargets)
     {
@@ -441,7 +456,7 @@ try
             Check(bad <= MaxBadPixels, $"{label}: target {i} {(i < 5 ? names[i] : "layers / mask")} {formats[i]} differs in {bad:0.000} % of the pixels, PSNR {psnr:0.0} dB");
         }
         double final = FinalPsnr(a.final, b.final, pixels, out int max);
-        Check(final >= MinFinalPsnr, $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
+        Check(final >= (label.StartsWith("parallax") ? MinParallaxPsnr : MinFinalPsnr), $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
         forwardCases.Add((label, material, pixels));
         foreach (int diag in clip ? new[] { ForceIds } : new[] { ForceIds, NoLean })
         {
@@ -450,6 +465,21 @@ try
             for (int i = 0; same && i < v.targets.Length; i++) same = v.targets[i].AsSpan().SequenceEqual(b.targets[i]);
             Check(same, $"{label}: shader variant {(diag == ForceIds ? "with ids" : "without lean")} writes the same bytes");
         }
+        Material own = ToMeshletLit(material);
+        mrA.sharedMaterial = own;
+        mrB.materials = new List<Material> { own };
+        var c = Shot(true, false, false);
+        for (int i = 0; i < a.targets.Length; i++)
+        {
+            double bad = Compare(i, a.targets[i], c.targets[i], pixels, out double psnr);
+            Check(bad <= MaxBadPixels, $"{label}: Meshlet Lit MeshRenderer, target {i} {(i < 5 ? names[i] : "layers / mask")} differs in {bad:0.000} % of the pixels, PSNR {psnr:0.0} dB");
+        }
+        double shaders = FinalPsnr(a.final, c.final, pixels, out int maxShaders);
+        Check(shaders >= MinShaderPsnr, $"{label}: Meshlet Lit MeshRenderer, final image PSNR {shaders:0.0} dB (max {maxShaders}/255)");
+        var e = Shot(false, true, true);
+        bool sameBytes = e.targets.Length == b.targets.Length;
+        for (int i = 0; sameBytes && i < e.targets.Length; i++) sameBytes = e.targets[i].AsSpan().SequenceEqual(b.targets[i]);
+        Check(sameBytes, $"{label}: Meshlet Lit meshlets write the same bytes as URP Lit meshlets");
         Check(MeshShaderNative.failCount == fails, $"{label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
         string tag = label.Replace(' ', '_');
         var diff = new Color32[W * H];
@@ -459,7 +489,7 @@ try
             byte g = (byte)Math.Min(255, d * 16);
             diff[i] = new Color32(g, g, g, 255);
         }
-        Save(tag + "_A_MeshRenderer", a.final); Save(tag + "_B_meshlet", b.final); Save(tag + "_diff_x16", diff);
+        Save(tag + "_A_MeshRenderer", a.final); Save(tag + "_B_meshlet", b.final); Save(tag + "_C_MeshletLit", c.final); Save(tag + "_diff_x16", diff);
     }
 
     log.AppendLine($"Unity {Application.unityVersion}, {MeshShaderNative.dllName}, {SystemInfo.graphicsDeviceName}, {asset.meshletCount} meshlets");
@@ -473,6 +503,11 @@ try
     noShadows.SetFloat("_ReceiveShadows", 0f);
     noShadows.SetFloat("_SpecularHighlights", 0f);
     Case("receive shadows off", noShadows, false, 5);
+    Material layered = Lit("parallax detail", false, false, "_PARALLAXMAP", "_DETAIL_SCALED");
+    layered.SetTexture("_ParallaxMap", occlusion); layered.SetFloat("_Parallax", 0.03f);
+    layered.SetTexture("_DetailAlbedoMap", specularGloss); layered.SetFloat("_DetailAlbedoMapScale", 0.7f);
+    layered.SetTexture("_DetailNormalMap", normal); layered.SetTextureScale("_DetailAlbedoMap", new Vector2(3f, 3f));
+    Case("parallax and detail", layered, false, 5);
     UsePipeline(RenderingMode.DeferredPlus, true, false);
     Case("accurate normals", Lit("oct", false, false), false, 5);
     UsePipeline(RenderingMode.DeferredPlus, false, true);
@@ -486,7 +521,35 @@ try
         mrA.sharedMaterial = material;
         mrB.materials = new List<Material> { material };
         double psnr = FinalPsnr(Shot(true, false, false).final, Shot(false, true, false).final, pixels, out int max);
-        Check(psnr >= MinFinalPsnr, $"{label}: Forward+ camera, drawn forward: final image PSNR {psnr:0.0} dB (max {max}/255)");
+        Check(psnr >= (label.StartsWith("parallax") ? MinParallaxPsnr : MinFinalPsnr), $"{label}: Forward+ camera, drawn forward: final image PSNR {psnr:0.0} dB (max {max}/255)");
+        Color32[] urpLit = Shot(true, false, false).final;
+        mrA.sharedMaterial = ToMeshletLit(material);
+        psnr = FinalPsnr(urpLit, Shot(true, false, false).final, pixels, out max);
+        Check(psnr >= MinShaderPsnr, $"{label}: Forward+ camera, Meshlet Lit MeshRenderer: final image PSNR {psnr:0.0} dB (max {max}/255)");
+    }
+
+    // 투명은 Deferred 카메라에서도 Forward 패스로 그린다 → G 버퍼 패스가 끼어들면 안 된다.
+    // 셰이더를 바꾸면 Unity 가 MeshletLitShaderGUI.ValidateMaterial 을 불러 블렌드 값을 _Surface / _BlendModePreserveSpecular 에서 다시 정한다
+    // → 원본 재질도 URP 에디터가 만드는 값 그대로 둔다 (Preserve Specular 끔: SrcAlpha, 켬: One + _ALPHAPREMULTIPLY_ON)
+    UsePipeline(RenderingMode.DeferredPlus, false, false);
+    foreach (bool preserveSpecular in new[] { false, true })
+    {
+        Material transparent = Lit("transparent", false, false, "_SURFACE_TYPE_TRANSPARENT");
+        transparent.SetFloat("_Surface", 1f); transparent.SetFloat("_ZWrite", 0f); transparent.SetColor("_BaseColor", new Color(0.9f, 0.95f, 1f, 0.6f));
+        transparent.SetFloat("_BlendModePreserveSpecular", preserveSpecular ? 1f : 0f);
+        if (preserveSpecular) transparent.EnableKeyword("_ALPHAPREMULTIPLY_ON");
+        transparent.SetFloat("_SrcBlend", (float)(preserveSpecular ? BlendMode.One : BlendMode.SrcAlpha)); transparent.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+        transparent.SetFloat("_SrcBlendAlpha", (float)BlendMode.One); transparent.SetFloat("_DstBlendAlpha", (float)BlendMode.OneMinusSrcAlpha);
+        transparent.SetOverrideTag("RenderType", "Transparent"); transparent.renderQueue = (int)RenderQueue.Transparent;
+        mrA.sharedMaterial = transparent;
+        Color32[] transparentUrp = Shot(true, false, false).final, empty = Shot(false, false, false).final;
+        mrA.sharedMaterial = ToMeshletLit(transparent);
+        var transparentPixels = new List<int>();
+        for (int i = 0; i < empty.Length; i++)
+            if (empty[i].r != transparentUrp[i].r || empty[i].g != transparentUrp[i].g || empty[i].b != transparentUrp[i].b) transparentPixels.Add(i);
+        double transparentPsnr = FinalPsnr(transparentUrp, Shot(true, false, false).final, transparentPixels, out int transparentMax);
+        Check(transparentPixels.Count > W * H / 20 && transparentPsnr >= MinShaderPsnr,
+            $"transparent, preserve specular {(preserveSpecular ? "on" : "off")}: Deferred+ camera, Meshlet Lit MeshRenderer: final image PSNR {transparentPsnr:0.0} dB (max {transparentMax}/255) over {transparentPixels.Count} px");
     }
 
     // Forward+ 카메라에는 G 버퍼가 없다 → GBuffer 로 정해도 Forward 로 그린다

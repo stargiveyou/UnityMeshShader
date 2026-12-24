@@ -31,7 +31,8 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             public static readonly GUIContent heightMap = new GUIContent("Height Map", "패럴랙스 높이 (G) — 표면이 들어가고 나온 것처럼 UV 를 옮긴다 (_PARALLAXMAP)");
             public static readonly GUIContent occlusionMap = new GUIContent("Occlusion Map", "G 채널");
             public static readonly GUIContent emissionMap = new GUIContent("Emission Map");
-            public static readonly GUIContent clearCoat = new GUIContent("Clear Coat", "투명 코팅 층 (URP Complex Lit 과 같음, _CLEARCOAT / _CLEARCOATMAP)");
+            public static readonly GUIContent clearCoat = new GUIContent("Clear Coat", "투명 코팅 층 (URP Complex Lit 과 같음, _CLEARCOAT / _CLEARCOATMAP). " +
+                "Deferred / Deferred+ 렌더러에서 MeshRenderer 로 그리면 코팅이 빠진다 (MeshletRenderer 는 나온다)");
             public static readonly GUIContent clearCoatMap = new GUIContent("Mask", "클리어코트 마스크 (R), 스무스니스 (G) — 아래 값에 곱한다");
             public static readonly GUIContent detailMask = new GUIContent("Mask", "디테일 마스크 (A)");
             public static readonly GUIContent detailAlbedo = new GUIContent("Base Map", "디테일 알베도 ×2 (스케일 ≠ 1 이면 _DETAIL_SCALED)");

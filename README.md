@@ -70,6 +70,8 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 - URP Lit / Unlit 머티리얼에서 셰이더만 바꿔도 값이 그대로 남습니다. 머티리얼 에디터는 URP 에디터와 같은 규칙으로 키워드를 정합니다.
 - 색 패스 HLSL (`Shaders/MeshletLit/MeshletLitShared.hlsl`) 은 DLL 안의 네이티브 셰이더와 같은 파일입니다.
   MeshRenderer 에서 URP Lit / Unlit 과 픽셀 단위로 같고, MeshletRenderer 는 두 머티리얼을 같은 값으로 읽습니다.
+- Forward 와 Deferred / Deferred+ 렌더러에서 모두 쓸 수 있습니다. 다만 Deferred / Deferred+ 에서 MeshRenderer 로 그리면 Meshlet Lit 의 클리어코트는 빠집니다
+  (G 버퍼에 코팅을 담을 자리가 없습니다). MeshletRenderer 는 이런 서브메시를 Forward 로 그려 코팅이 나옵니다.
 - 각 폴더에 기본 머티리얼 (`HuskyWork_Meshlet Lit.mat`, `HuskyWork_Meshlet Unlit.mat`) 이 있습니다.
 
 ## 폴더 구성

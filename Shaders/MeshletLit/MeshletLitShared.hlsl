@@ -5,7 +5,7 @@
 // 두 곳이 이 파일을 그대로 include 한다 → 같은 머티리얼이면 같은 식으로 셰이딩한다:
 //   1) UnityMeshShader 네이티브 URP Lit PS (Source~/Shaders/MeshletUrpLit.hlsl, DXC 로 DLL 에 임베드 — build.bat 다시 돌려야 반영)
 //      머티리얼 값 = DrawData (C# MeshletMaterialReader 가 Unity 머티리얼에서 읽은 값), 플래그 = DrawData.materialFlags
-//   2) Unity 셰이더 "HuskyWork/Meshlet Lit" (MeshletLit.shader → MeshletLitForwardPass.hlsl / MeshletLitDepthNormalsPass.hlsl)
+//   2) Unity 셰이더 "HuskyWork/Meshlet Lit" (MeshletLit.shader → MeshletLitForwardPass.hlsl / MeshletLitGBufferPass.hlsl / MeshletLitDepthNormalsPass.hlsl)
 //      머티리얼 값 = UnityPerMaterial, 플래그 = 머티리얼 키워드 (MeshletLitInput.hlsl — 컴파일 상수라 분기가 사라진다)
 //
 // 내용은 URP 17.6 Lit 의 LitInput.hlsl InitializeStandardLitSurfaceData + LitForwardPass.hlsl InitializeInputData / LitPassFragment 에서

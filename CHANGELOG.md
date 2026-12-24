@@ -21,6 +21,10 @@
   - 카메라 하나가 2,048 칸보다 많이 쓰면 (묶지 않은 렌더러 784 개) 렌더 스레드가 아직 읽지 않은 값을 덮었다. 이제 256 칸씩 늘리고, 뒤 카메라의 이벤트가
     실행된 것을 확인한 칸만 다시 쓴다 (새 export `HMS_GetLastEventData`).
   - 칸 번호가 int 라 2^31 번째 칸부터 버퍼 앞의 메모리에 썼다 (프레임당 300 칸, 60 fps 면 약 33 시간 뒤).
+- **Meshlet Lit 셰이더를 쓴 MeshRenderer 가 Deferred / Deferred+ 에서 그려지지 않던 것** (그림자만 남았다). URP 는 디퍼드 카메라에서 불투명 물체를
+  `UniversalGBuffer` 패스로만 그리는데 이 패스가 없었다. meshlet 과 같은 식 (`MeshletLitGBufferPack`) 으로 쓰는 GBuffer 패스를 더했다 (`MeshletLitGBufferPass.hlsl`). DLL 은 그대로다.
+- **Meshlet Lit / Unlit 의 알파 클립이 그림자와 깊이에 적용되지 않던 것** (URP 17.7). URP 의 ShadowCaster / DepthOnly (Unlit 은 DepthNormalsOnly 도) 패스가 새로 부르는
+  `SampleBaseMap` 이 없어 알파 클립 변형이 컴파일되지 않았다. 카메라 경로 (Forward / Deferred) 와는 관계없다.
 
 ### 변경
 - **드로우마다 넣던 배리어 제거**: 통계를 모으지 않는 드로우도 통계 버퍼를, 플러그인 인스턴스 버퍼를 쓰는 드로우는 그 버퍼까지 COMMON ↔ 셰이더 상태로 바꿨다.
@@ -86,9 +90,13 @@
   D3D12 디버그 레이어 (7000.0.0b2, `eventRingTest.cs` / `dynTest.cs` / `hizMeshletTest.cs`): 오류 0. 새 DLL 로 플레이어를 빌드해 보지는 않았다.
 - **드로우별 배리어 제거와 PCSS 를 합친 `U7` DLL** (저장소의 DLL, 7000.0.0b2): 위 네 테스트 통과. D3D12 디버그 레이어 (`eventRingTest.cs` / `gbufferPassTest.cs` / PCSS 비교) 오류 0.
   예전 기본값 → 지금: Gate 60 개 따로 4.09 → 0.25 ms, Gate 40 렌더러 × 25 Direct 2.89 → 0.55 ms.
+- **Meshlet Lit / Unlit 셰이더** (`gbufferLitTest.cs` / `gbufferPassTest.cs`, 7000.0.0b2 / 6000.7.1f1, RTX 4080): URP Lit MeshRenderer 와 셰이더만 바꾼 MeshRenderer 의 최종 화면이
+  Deferred+ / Deferred / Forward+ 에서 99.0 dB (같음), 알파 테스트는 98.7 dB 이상. 고치기 전 (7000.0.0b2) 은 Deferred+ 5.4 ~ 12.8 dB, Forward+ 알파 테스트 47.4 / 48.9 dB. 두 버전에서 모든 패스가 알파 테스트 켬 / 끔으로 컴파일된다.
+  클리어코트를 켠 Meshlet Lit 은 Complex Lit 과 25.0 / 25.9 dB (아래 알려진 문제).
 
 ### 알려진 문제
 - Indirect 인스턴싱 렌더러가 많은 장면은 여전히 느리다 (위 표: 같은 배치가 Direct 0.58 ms, Indirect 6.95 ms). 자동 배칭도 Indirect 를 쓰지만 렌더러들을 드로우 몇 개로 묶어 영향이 작을 것으로 본다 (재지 않았다).
+- Deferred / Deferred+ 에서 Meshlet Lit 의 클리어코트를 MeshRenderer 로 그리면 코팅이 빠진다 (G 버퍼에 담을 자리가 없다). MeshletRenderer 는 Forward 로 그려 코팅이 나온다.
 - 압축한 정점은 URP 와의 화면 차이를 조금 키운다 (위 "디퍼드 / HiZ 와 합친 빌드"). 픽셀까지 비교해야 하면 `MeshletVertexPacking.enabled = false`.
 - Unity 6 은 6000.7.1f1 에 맞춘다. 6000.6 용 DLL 은 다시 빌드하지 않아 6000.6 이하에서는 그리지 않는다 (C# 과 DLL 의 크기 검사에서 거부). 6000.6 프로젝트는 1.1.0 을 쓴다.
 

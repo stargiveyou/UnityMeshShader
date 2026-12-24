@@ -60,6 +60,10 @@ TEXTURE2D(_DetailNormalMap);    SAMPLER(sampler_DetailNormalMap);
 TEXTURE2D(_ParallaxMap);        SAMPLER(sampler_ParallaxMap);
 TEXTURE2D(_ClearCoatMap);       SAMPLER(sampler_ClearCoatMap);
 
+// URP 17.7 (Unity 6.7 / 7) 의 그림자 / 깊이 / 노멀 패스는 _ALPHATEST_ON 에서 베이스 맵을 머티리얼 입력 파일의 이 함수로 읽는다 (URP LitInput.hlsl 과 같은 이름 / 내용).
+// SurfaceInput.hlsl 에는 없다. 이전 URP 는 부르지 않는다
+half4 SampleBaseMap(float2 uv) { return half4(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv)); }
+
 // MeshletLitShared.hlsl 이 요구하는 텍스처 샘플 (슬롯 → 이 머티리얼의 텍스처, 텍스처마다의 샘플러)
 half4 MeshletLitSample(uint slot, float2 uv)
 {

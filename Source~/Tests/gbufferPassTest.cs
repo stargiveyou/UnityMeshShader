@@ -456,6 +456,7 @@ try
 
     // ---- F: G 버퍼에 넣을 수 없는 것은 같은 카메라에서 Forward ----
     UsePipeline(RenderingMode.DeferredPlus);
+    string cameraMode = "Deferred+";
     void Forward(string label, Material material, MeshletShadingPath path, MeshletDebugMode debug, bool compare)
     {
         mrA.sharedMaterial = material;
@@ -466,7 +467,7 @@ try
         for (int i = 0; i < none.Length; i++) if (b[i].r != none[i].r || b[i].g != none[i].g || b[i].b != none[i].b) pixels.Add(i);
         double psnr = Psnr(a, b, pixels, out int max);
         Check(mrB.shadingPathStatus.StartsWith("Forward") && pixels.Count > W * H / 20 && (!compare || psnr >= MinPsnr),
-            $"forward in a Deferred+ camera, {label}: '{mrB.shadingPathStatus}', {pixels.Count} px drawn" + (compare ? $", MeshRenderer {psnr:0.0} dB (max {max}/255)" : ""));
+            $"forward in a {cameraMode} camera, {label}: '{mrB.shadingPathStatus}', {pixels.Count} px drawn" + (compare ? $", MeshRenderer {psnr:0.0} dB (max {max}/255)" : ""));
         mrB.shadingPath = MeshletShadingPath.Auto; mrB.debugMode = MeshletDebugMode.Lit;
     }
     var unlit = Temp(new Material(Shader.Find("Universal Render Pipeline/Unlit")));
@@ -481,6 +482,11 @@ try
         coat.SetTexture("_BaseMap", albedo); coat.SetFloat("_ClearCoat", 1f); coat.SetFloat("_ClearCoatMask", 0.8f); coat.SetFloat("_ClearCoatSmoothness", 0.9f);
         coat.EnableKeyword("_CLEARCOAT");
         Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+        UsePipeline(RenderingMode.ForwardPlus); // 기준: 같은 머티리얼이 원래 Forward 인 카메라에서 얼마나 다른가
+        cameraMode = "Forward+";
+        Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+        UsePipeline(RenderingMode.DeferredPlus);
+        cameraMode = "Deferred+";
     }
     Forward("shadingPath = Forward", opaque, MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
     Forward("debug view", opaque, MeshletShadingPath.Auto, MeshletDebugMode.MeshletId, false);

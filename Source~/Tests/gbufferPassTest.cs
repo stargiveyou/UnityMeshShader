@@ -518,8 +518,8 @@ try
     var mrC = goC.AddComponent<MeshRenderer>();
     MeshletRenderer mrD = Meshlet("HMS_GBufferPass_MixedMeshlet", Meshlets(mixed), opaque, null, center, pose, 1f);
     if (coat != null) coat.SetShaderPassEnabled("UniversalGBuffer", false); // MeshRenderer 의 두 패스 깊이가 어긋나는 픽셀을 뺀다 (F 의 기준)
-    var parts = new List<Material> { opaque, unlit, cutout, coat != null ? coat : unlit };
-    mrC.sharedMaterials = parts.ToArray(); mrC.renderingLayerMask = Layers;
+    var parts = new List<Material> { opaque, unlit, cutout, unlit };
+    mrC.renderingLayerMask = Layers;
     mrD.materials = parts;
     mrC.shadowCastingMode = mrD.shadowCasting = ShadowCastingMode.Off; // Unlit 서브메시의 그림자는 두 렌더러가 다르다 (F)
     GameObject caster = Primitive(PrimitiveType.Cube, null, center - sun.transform.forward * 3f, Vector3.one * 0.9f); // 두 경로 모두 그림자를 받게
@@ -527,6 +527,9 @@ try
     void Split(string label, RenderingMode mode, bool accurate, bool decalsOn, Action<UniversalRendererData> features, double min = MinPsnr)
     {
         UsePipeline(mode, accurate, features);
+        // Forward 로 그리는 meshlet 은 점 / 스폿 라이트를 클러스터에서 읽는다 → 클러스터가 없는 Deferred 에서는 클리어코트 대신 조명을 받지 않는 Unlit 만
+        parts[3] = coat != null && mode == RenderingMode.DeferredPlus ? coat : unlit;
+        mrC.sharedMaterials = parts.ToArray();
         Decals(false);
         if (decalsOn) { Render(2); Decals(true); }
         ulong fails = MeshShaderNative.failCount;
@@ -545,7 +548,7 @@ try
     }
     Aim(new Vector3(3f, 5f, -7f), new Vector3(0f, 1f, 0f));
     Split("Deferred+", RenderingMode.DeferredPlus, false, false, null);
-    Split("Deferred", RenderingMode.Deferred, false, false, null);
+    Split("Deferred without clusters", RenderingMode.Deferred, false, false, null);
     Split("SSAO", RenderingMode.DeferredPlus, false, false, r => AddSsao(r, false, false, 100f));
     Split("SSAO, accurate normals", RenderingMode.DeferredPlus, true, false, r => AddSsao(r, false, false, 100f), accurateMin);
     Split("DBuffer decals", RenderingMode.DeferredPlus, false, true, r => AddDecals(r, "DBuffer", false));

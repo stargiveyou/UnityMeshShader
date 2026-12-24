@@ -92,6 +92,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 ### 알려진 문제
 - 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.
 - Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+- Forward 로 그리는 meshlet 은 점 / 스폿 라이트를 Forward+ / Deferred+ 의 클러스터에서 읽는다. 클러스터가 없는 Forward / Deferred 렌더러에서는 방향광만 받는다
+  (예: Deferred 카메라의 클리어코트 서브메시). G 버퍼에 그린 서브메시는 URP 의 디퍼드 조명이 계산하므로 Deferred 에서도 모두 받는다.
 - 함께 들어 있는 DLL 에는 G 버퍼 패스가 없다 (`supportsGBufferTargets` = false). `build.bat` 으로 다시 빌드해야 한다.
 
 ## [1.1.0] - 2026-12-03

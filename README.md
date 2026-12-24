@@ -4,17 +4,17 @@ Unity 6, 7에서 테스트용으로 사용할 DirectX12 MeshShader. Claude로 �
 
 D3D12 메시 셰이더 (Amplification Shader + Mesh Shader) 로 Mesh 를 meshlet (기본 정점 64 개 / 삼각형 124 개 이하 묶음) 단위로 그리는 URP 렌더러입니다.
 Unity 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (`Plugins/x86_64/` 의 DLL) 이 Unity 의 D3D12 커맨드 리스트에
-`DispatchMesh` 를 직접 기록합니다. 변경 기록은 [CHANGELOG.md](CHANGELOG.md).
+`DispatchMesh` 를 직접 기록합니다. 설치부터 설정까지의 사용법은 [USAGE.md](USAGE.md), 변경 기록은 [CHANGELOG.md](CHANGELOG.md).
 
 ## 요구 사항
 
 | 항목 | 값 |
 |---|---|
 | Unity | Unity 6 은 6000.7.1f1, Unity 7 은 7000.0.0b2 를 기준으로 맞춥니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 `U67` / Unity 7 `U7`) 로 따로 둡니다. 두 버전에서 빌드와 화면을 확인했고 확인한 범위는 `CHANGELOG.md` 에 있습니다. **6000.6 이하는 1.2.0 부터 지원하지 않습니다**: 저장소에 남아 있는 6000.6 용 DLL 은 1.1.0 때의 것이라 C# 과 배치가 맞지 않아 그리지 않습니다 (`MeshShaderNative.TryInitialize` 가 크기 불일치로 거부). 6000.6 프로젝트에서는 1.1.0 을 쓰거나 `Source~/build.bat` 으로 직접 빌드하세요 (확인하지 않음). `U67` / `U7` DLL 이 모두 들어 있어 두 버전에서는 빌드 없이 쓸 수 있습니다. 다른 에디터 버전에서는 URP 셰이더가 다를 수 있으므로 화면이 URP Lit 과 다르면 `Source~/build.bat` 으로 다시 빌드합니다 |
-| URP | 17.7 (Forward+) |
+| URP | 17.7 (Forward+, Deferred / Deferred+) |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |
-| GPU | Mesh Shader Tier 1 + Shader Model 6.5 (NVIDIA Turing 이후, AMD RDNA2 이후, Intel Arc). 레이트레이싱 그림자는 DXR 1.1. 검증은 RTX 3070 Ti |
+| GPU | Mesh Shader Tier 1 + Shader Model 6.5 (NVIDIA Turing 이후, AMD RDNA2 이후, Intel Arc). 레이트레이싱 그림자는 DXR 1.1. 검증은 RTX 4080 (Unity 7, 6000.7) 과 RTX 3070 Ti (1.1.0 까지) |
 | URP 라이트 수 | 이 저장소의 DLL 은 URP 기본값 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` = 256 으로 빌드했습니다 (아래 "URP 라이트 수") |
 
 ## 설치
@@ -42,11 +42,14 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 
 ## 기능
 
-- **컬링**: 프러스텀 / 노멀 콘 (AS 단계), HiZ 오클루전 (Indirect 인스턴싱 · 배칭 그룹, 2 단계라 결과 그림은 끈 것과 같음), 인스턴스 거리 컬링
+- **컬링**: 프러스텀 / 노멀 콘 (AS 단계), HiZ 오클루전 (Indirect 인스턴싱 · 배칭 그룹은 인스턴스와 meshlet 단위, 같은 카메라의 나머지는 meshlet 단위. 2 단계라 결과 그림은 끈 것과 같음), 인스턴스 거리 컬링
 - **클러스터 LOD**: meshoptimizer clusterlod DAG, 화면 오차 τ 픽셀, 크랙 없음, 잎 면적 보존, LOD 크로스페이드 (픽셀 디더), 레벨 상한
 - **인스턴싱**: GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (`SetInstanceTransforms` / 색 / 숨김 — 바뀐 범위만 업로드), 같은 설정 렌더러 자동 배칭
 - **URP Lit 셰이딩**: URP 17.7 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,
   렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스, 업스케일 중 URP 전역 밉 바이어스
+- **디퍼드 렌더러**: 카메라의 URP 렌더러가 Deferred / Deferred+ 면 불투명 머티리얼을 URP G 버퍼에 그립니다 (`shadingPath` = Auto).
+  Unlit / 클리어코트 / 투명 머티리얼의 서브메시, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러는 같은 카메라에서 Forward 로 그립니다.
+  Forward 로 그리는 meshlet 은 클러스터가 있는 렌더러 (Forward+ / Deferred+) 에서만 점 / 스폿 라이트를 받습니다
 - **머티리얼 옵션**: 투명 (Surface Type / Blend Mode / Preserve Specular — 투명 패스에서 렌더러 단위 뒤→앞 정렬), 스페큘러 하이라이트 / 환경 반사 끄기,
   클리어코트 (URP Complex Lit)
 - **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그, 투명)
@@ -106,10 +109,10 @@ DLL 의 URP Lit 셰이더는 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` (이 저장소 = 
 
 ## 제한 사항
 
-- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 / G 버퍼 데칼은 지원하지 않습니다.
+- Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 데칼은 지원하지 않습니다. G 버퍼 데칼은 디퍼드 카메라에서 G 버퍼에 그린 meshlet 만 받습니다.
 - 투명은 렌더러 단위로 정렬합니다 (URP 투명 물체와 섞지 않고 meshlet 이 먼저, 한 렌더러 안의 인스턴스는 정렬 없음).
 - URP 내부 필드를 리플렉션으로 읽는 기능이 있습니다. Unity 6000.7.1f1 과 7000.0.0b2 의 URP 17.7 에 맞춰져 있고, 다른 버전에서 멤버가 없으면 콘솔에 어떤 기능이 꺼지는지 경고합니다.
-- 검증한 GPU 는 RTX 3070 Ti 한 대입니다.
+- 검증한 GPU 는 RTX 4080 과 RTX 3070 Ti 뿐입니다. AMD / Intel GPU 에서는 확인하지 않았습니다.
 
 ## 문제 해결
 

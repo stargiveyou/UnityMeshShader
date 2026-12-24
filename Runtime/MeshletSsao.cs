@@ -12,7 +12,11 @@
 //     이 파일의 공용 패스가 모든 프리패스 뒤 (같은 이벤트, 나중에 넣음) 에 첨부 → _CameraDepthTexture 로 다시 복사한다.
 // 깊이 제한 (limitDepth): URP SSAO 는 선형 깊이 > Falloff 인 픽셀을 건너뛰므로 그보다 먼 meshlet 은 프리패스에서 뺀다 (결과 같음) —
 //   렌더러 바운드가 전부 멀면 CPU 에서 패스를 안 넣고, 아니면 AS / 인스턴스 컬링 CS 가 구 단위로 (PASS_FLAG_MAX_DEPTH).
-// SSAO 기능이 없거나 꺼진 카메라에는 넣지 않는다 (비용 없음). 디퍼드 렌더링은 노멀이 G 버퍼라 지원하지 않는다 (meshlet 도 미지원).
+// SSAO 기능이 없거나 꺼진 카메라에는 넣지 않는다 (비용 없음).
+// Deferred 카메라 (2026-12-24): URP 프리패스가 카메라 깊이 첨부에 그리고 _CameraDepthTexture 로 복사하므로 깊이는 프라이밍과 같은 경로다.
+//   노멀 텍스처는 G 버퍼의 노멀 타깃이라 Accurate G-buffer Normals 면 옥타헤드럴로 인코딩해 쓴다. SSAO 이벤트가 프리패스와 같은
+//   AfterRenderingPrePasses 지만 URP 가 기능의 패스를 나중에 넣으므로 meshlet 프리패스 → 복사 → SSAO 순서다.
+//   After Opaque 옵션이면 URP 도 프리패스 없이 G 버퍼의 노멀 / 깊이로 계산한다 → meshlet 프리패스도 넣지 않는다 (G 버퍼에 그린 meshlet 은 그대로 보인다).
 // 같은 프리패스가 레이트레이싱 그림자 (깊이) 와 DBuffer 데칼 (2026-12-02, MeshletDecals.cs — 보이는 데칼 깊이까지, 렌더링 레이어 포함) 에도 쓰인다.
 
 using System.Collections.Generic;
@@ -43,8 +47,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         const BindingFlags k_Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
         static readonly FieldInfo s_RendererFeatures = typeof(ScriptableRenderer).GetField("m_RendererFeatures", k_Any);
-        static readonly PropertyInfo s_RenderingModeActual = typeof(UniversalRenderer).GetProperty("renderingModeActual", k_Any);
-        static FieldInfo s_SsaoSettings, s_Intensity, s_Radius, s_Falloff; // ScreenSpaceAmbientOcclusion.m_Settings (internal 클래스) 의 필드
+        static FieldInfo s_SsaoSettings, s_Intensity, s_Radius, s_Falloff, s_AfterOpaque; // ScreenSpaceAmbientOcclusion.m_Settings (internal 클래스) 의 필드
 
         /// <summary>
         /// 이 렌더러에 켜진 URP SSAO 기능이 있는가 (렌더러 기능 목록은 ScriptableRenderer 의 private 필드라 리플렉션).
@@ -57,15 +60,9 @@ namespace HuskyLibs.Rendering.MeshShader
         public static bool IsActive(ScriptableRenderer renderer, Camera camera, out string reason, out float maxDepth)
         {
             maxDepth = float.PositiveInfinity;
-            if (renderer is not UniversalRenderer universal)
+            if (renderer is not UniversalRenderer)
             {
                 reason = "UniversalRenderer 가 아님";
-                return false;
-            }
-            if (s_RenderingModeActual != null && s_RenderingModeActual.GetValue(universal) is RenderingMode mode &&
-                mode.ToString().StartsWith("Deferred"))
-            {
-                reason = "디퍼드 렌더링 (지원 안 함)";
                 return false;
             }
             if (s_RendererFeatures?.GetValue(renderer) is not List<ScriptableRendererFeature> features)
@@ -79,7 +76,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     continue;
                 // URP AAOPass.Setup 과 같은 조건 (강도 / 반경 / Falloff > 0 이어야 SSAO 패스가 들어간다)
                 // URP 17.7+ 는 볼륨 오버라이드만 본다 (기능의 m_Settings 는 남아 있어도 쓰이지 않는다). 볼륨이 있는 17.6 은 재정의가 있을 때만 볼륨.
-                VolumeSource source = ReadVolume(camera, out bool volumeActive, out bool limitedDepth, out float intensity, out float radius, out float falloff);
+                VolumeSource source = ReadVolume(camera, out bool volumeActive, out bool limitedDepth, out float intensity, out float radius, out float falloff, out bool afterOpaque);
                 if (source == VolumeSource.Failed)
                 {
                     reason = "SSAO 켜짐 (볼륨 값을 읽을 수 없음 → 깊이 제한 없이)";
@@ -96,7 +93,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     if (limitedDepth)
                         maxDepth = falloff * 1.02f + radius * 2.25f + 0.5f;
                 }
-                else if (TryReadSettings(f, out intensity, out radius, out falloff))
+                else if (TryReadSettings(f, out intensity, out radius, out falloff, out afterOpaque))
                 {
                     if (intensity <= 0f || radius <= 0f || falloff <= 0f)
                     {
@@ -104,6 +101,11 @@ namespace HuskyLibs.Rendering.MeshShader
                         return false;
                     }
                     maxDepth = falloff * 1.02f + radius * 2.25f + 0.5f;
+                }
+                if (afterOpaque && MeshletGBuffer.IsDeferred(renderer))
+                {
+                    reason = "SSAO 가 G 버퍼를 읽음 (After Opaque) — G 버퍼에 그린 meshlet 만 보임";
+                    return false;
                 }
                 reason = "SSAO 켜짐";
                 return true;
@@ -124,6 +126,7 @@ namespace HuskyLibs.Rendering.MeshShader
         static readonly PropertyInfo s_VolumeIntensity = s_VolumeType?.GetProperty("intensity");
         static readonly PropertyInfo s_VolumeRadius = s_VolumeType?.GetProperty("radius");
         static readonly PropertyInfo s_VolumeFalloff = s_VolumeType?.GetProperty("falloffDistance");
+        static readonly PropertyInfo s_VolumeAfterOpaque = s_VolumeType?.GetProperty("afterOpaque"); // 못 읽으면 프리패스를 넣는다 (그림은 같고 비용만 든다)
         static VolumeStack s_Stack;
         static Camera s_StackCamera; // 이번 beginCameraRendering 에서 s_Stack 을 평가한 카메라 (EndCamera 가 비운다)
 
@@ -131,9 +134,10 @@ namespace HuskyLibs.Rendering.MeshShader
         internal static bool canReadVolume => s_VolumeType == null ||
             (s_VolumeIsActive != null && (s_VolumeIsSsaoMode ?? s_VolumeIsStandardMode) != null && s_VolumeIntensity != null && s_VolumeRadius != null && s_VolumeFalloff != null);
 
-        static VolumeSource ReadVolume(Camera camera, out bool active, out bool ssaoMode, out float intensity, out float radius, out float falloff)
+        static VolumeSource ReadVolume(Camera camera, out bool active, out bool ssaoMode, out float intensity, out float radius, out float falloff,
+            out bool afterOpaque)
         {
-            active = ssaoMode = false;
+            active = ssaoMode = afterOpaque = false;
             intensity = radius = falloff = 0f;
             if (s_VolumeType == null)
                 return VolumeSource.None;
@@ -154,6 +158,7 @@ namespace HuskyLibs.Rendering.MeshShader
             intensity = i;
             radius = r;
             falloff = f;
+            afterOpaque = s_VolumeAfterOpaque?.GetValue(volume) is true;
             return VolumeSource.Volume;
         }
 
@@ -195,9 +200,10 @@ namespace HuskyLibs.Rendering.MeshShader
             return null;
         }
 
-        static bool TryReadSettings(ScriptableRendererFeature feature, out float intensity, out float radius, out float falloff)
+        static bool TryReadSettings(ScriptableRendererFeature feature, out float intensity, out float radius, out float falloff, out bool afterOpaque)
         {
             intensity = radius = falloff = 0f;
+            afterOpaque = false;
             s_SsaoSettings ??= feature.GetType().GetField("m_Settings", k_Any);
             object settings = s_SsaoSettings?.GetValue(feature);
             if (settings == null)
@@ -208,12 +214,14 @@ namespace HuskyLibs.Rendering.MeshShader
                 s_Intensity = t.GetField("Intensity", k_Any);
                 s_Radius = t.GetField("Radius", k_Any);
                 s_Falloff = t.GetField("Falloff", k_Any);
+                s_AfterOpaque = t.GetField("AfterOpaque", k_Any);
             }
             if (s_Intensity?.GetValue(settings) is not float i || s_Radius?.GetValue(settings) is not float r || s_Falloff?.GetValue(settings) is not float f)
                 return false;
             intensity = i;
             radius = r;
             falloff = f;
+            afterOpaque = s_AfterOpaque?.GetValue(settings) is true;
             return true;
         }
 
@@ -231,13 +239,14 @@ namespace HuskyLibs.Rendering.MeshShader
 
         /// <summary>
         /// 프리패스가 쓸 대상 (RecordRenderGraph 안에서, URP 프리패스 뒤). normals 가 무효면 깊이만 (SSAO 소스 = 깊이).
-        /// copy = 카메라 깊이 첨부에 쓰므로 공용 패스가 _CameraDepthTexture 로 다시 복사해야 함 (깊이 프라이밍).
+        /// copy = 카메라 깊이 첨부에 쓰므로 공용 패스가 _CameraDepthTexture 로 다시 복사해야 함 (깊이 프라이밍, Deferred).
+        /// oct = 노멀을 옥타헤드럴로 인코딩해 써야 함 (Deferred 의 Accurate G-buffer Normals).
         /// </summary>
         internal static bool TryGetTargets(RenderGraph renderGraph, UniversalResourceData resourceData, UniversalCameraData cameraData,
-            out TextureHandle normals, out TextureHandle depth, out bool copy, out bool snorm, out string description)
+            out TextureHandle normals, out TextureHandle depth, out bool copy, out bool snorm, out bool oct, out string description)
         {
             normals = depth = TextureHandle.nullHandle;
-            copy = snorm = false;
+            copy = snorm = oct = false;
             if (!resourceData.cameraDepthTexture.IsValid())
             {
                 description = "_CameraDepthTexture 없음 (이 카메라는 깊이 텍스처를 만들지 않음)";
@@ -252,7 +261,7 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             else
             {
-                // 깊이 프라이밍: 프리패스 깊이는 카메라 깊이 첨부에 있고 _CameraDepthTexture 는 그 R32F 복사본
+                // 깊이 프라이밍 / Deferred: 프리패스 깊이는 카메라 깊이 첨부에 있고 _CameraDepthTexture 는 그 R32F 복사본
                 if (!resourceData.activeDepthTexture.IsValid())
                 {
                     description = "카메라 깊이 첨부 없음";
@@ -266,24 +275,26 @@ namespace HuskyLibs.Rendering.MeshShader
                 }
                 depth = resourceData.activeDepthTexture;
                 copy = true;
-                depthName = "카메라 깊이 첨부 (프라이밍) → _CameraDepthTexture 복사";
+                depthName = "카메라 깊이 첨부 → _CameraDepthTexture 복사";
             }
             if (resourceData.cameraNormalsTexture.IsValid())
             {
                 normals = resourceData.cameraNormalsTexture;
                 TextureDesc n = renderGraph.GetTextureDesc(normals);
                 snorm = GraphicsFormatUtility.IsSNormFormat(n.format);
-                description = $"노멀 ({n.format}) + 깊이 ({depthName})";
+                oct = MeshletGBuffer.IsOctNormals(renderGraph, normals);
+                description = $"노멀 ({n.format}{(oct ? ", 옥타헤드럴" : "")}) + 깊이 ({depthName})";
             }
             else
                 description = $"깊이만 ({depthName}, 노멀 텍스처 없음 — SSAO 소스 = 깊이)";
             return true;
         }
 
-        // ---- 깊이 프라이밍: 모든 프리패스 뒤 카메라 깊이 첨부 → _CameraDepthTexture 다시 복사 (카메라 렌더당 1회) ----
+        // ---- 깊이 프라이밍 / Deferred: 모든 프리패스 뒤 카메라 깊이 첨부 → _CameraDepthTexture 다시 복사 (카메라 렌더당 1회) ----
         // 순서: URP 는 같은 이벤트의 패스를 넣은 순서대로 기록한다 (안정 정렬). 프리패스들은 렌더러 BeginCamera 에서, 복사는 그 뒤
         // MeshletBatcher 가 EndCamera 로 같은 이벤트 (AfterRenderingPrePasses) 에 넣는다 → 프리패스 → 복사 → URP SSAO
-        // (포워드 SSAO 이벤트 = AfterRenderingPrePasses + 1, URP 17.6 ScreenSpaceAmbientOcclusion.ResolveFeatureSettings).
+        // (SSAO 이벤트 = Forward 는 AfterRenderingPrePasses + 1, Deferred 는 AfterRenderingPrePasses — 기능의 패스는 beginCameraRendering 뒤에 들어온다.
+        // URP 17.6 ScreenSpaceAmbientOcclusion.ResolveFeatureSettings).
         static DepthCopyPass s_CopyPass;
         static Camera s_RequestCamera; // 이번 beginCameraRendering 에서 프리패스를 넣은 카메라
         static Camera s_WrittenCamera; // 이번 카메라 렌더에서 프리패스가 첨부에 썼다 (기록 시점에 표시 → 복사 패스가 확인)

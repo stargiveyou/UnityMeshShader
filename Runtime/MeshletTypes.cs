@@ -261,14 +261,15 @@ namespace HuskyLibs.Rendering.MeshShader
     /// <summary>AS/MS/CS 가 기록하는 GPU 통계 (RWStructuredBuffer&lt;uint&gt;[16], 2026-11-27 HiZ 로 8 → 16).</summary>
     public struct MeshletGpuStats
     {
-        /// <summary>meshlet: 검사 (LOD 켬이면 컷에 든 것) / 프러스텀 / 콘 컬링 / 그림 / 삼각형 / 정점. HiZ 2 단계면 두 단계의 합.</summary>
+        /// <summary>meshlet: 검사 (LOD 켬이면 컷에 든 것) / 프러스텀 / 콘 컬링 / 그림 / 삼각형 / 정점. HiZ 2 단계면 두 단계의 합.
+        /// Deferred 카메라에서 서브메시를 G 버퍼와 Forward 로 나눠 그리면 G 버퍼에 그린 것만 센다 (투명 서브메시도 불투명이 있으면 세지 않는다).</summary>
         public uint tested, frustumCulled, coneCulled, drawn, triangles, vertices;
         /// <summary>GPU 인스턴싱: 컬링 검사한 인스턴스 / 최종적으로 컬링된 인스턴스 (거리 + 프러스텀 + HiZ, Off 모드는 0).</summary>
         public uint instancesTested, instancesCulled;
         /// <summary>HiZ (2026-11-27): 1차에서 이전 프레임 HiZ 에 가려져 보류된 인스턴스 / 그중 2차에서 이번 HiZ 로 다시 보여 그린 인스턴스.
         /// 최종 HiZ 컬링 = instancesOccluded − instancesRecovered.</summary>
         public uint instancesOccluded, instancesRecovered;
-        /// <summary>HiZ: AS 가 이번 프레임 HiZ 에 가려졌다고 버린 meshlet (2차 / 판정만 모드).</summary>
+        /// <summary>HiZ 에 가려져 끝내 그리지 않은 meshlet (1차가 보류한 것 중 2차에서 다시 보인 것은 뺀다. 통째로 걸러진 인스턴스의 meshlet 은 세지 않는다).</summary>
         public uint meshletsOccluded;
         /// <summary>인스턴스 거리 컬링 (2026-12-01, MeshletRenderer.instanceCullDistance) 으로 버린 인스턴스 (instancesCulled 에 포함).</summary>
         public uint instancesDistanceCulled;
@@ -399,6 +400,19 @@ namespace HuskyLibs.Rendering.MeshShader
         Off = 1,
     }
 
+    /// <summary>
+    /// MeshletRenderer.shadingPath (2026-12-24): 불투명 머티리얼을 어느 방식으로 셰이딩하는가. 투명 머티리얼은 늘 Forward.
+    /// Auto = 카메라의 URP 렌더러가 Deferred / Deferred+ 면 G 버퍼에 그려 URP 의 Deferred 조명을 받고, 아니면 Forward. G 버퍼로 나타낼 수 없는 것
+    /// (Unlit / 클리어코트 머티리얼의 서브메시, 디버그 뷰) 과 레이트레이싱 그림자를 받는 렌더러는 Deferred 카메라에서도 Forward.
+    /// Forward = 늘 Forward. GBuffer = Auto 와 같지만 레이트레이싱 그림자를 포기하고 G 버퍼에 그린다 (섀도맵 그림자).
+    /// </summary>
+    public enum MeshletShadingPath
+    {
+        Auto = 0,
+        Forward = 1,
+        GBuffer = 2,
+    }
+
     /// <summary>MeshletDrawParams.passKind (UnityMeshShader.cpp kPass*).</summary>
     public enum MeshletPassKind : uint
     {
@@ -407,6 +421,85 @@ namespace HuskyLibs.Rendering.MeshShader
         Shadow = 2,
         /// <summary>SSAO 프리패스 (2026-11-27): URP 노멀 텍스처 + 깊이 (색 패스와 같은 컷 / 컬링 / 알파 클립).</summary>
         DepthNormals = 3,
+        /// <summary>
+        /// G 버퍼 (2026-12-23): 색 타깃 여러 개 + 깊이 + 스텐실 쓰기. 타깃은 MeshletGBufferParams 로 넘긴다 (MeshletDrawParams.colorBuffer1).
+        /// 셰이더 = URP LitGBufferPass 와 같은 값을 쓰는 PS (URP Lit 머티리얼 / 커스텀 셰이더, urpFrame / urpPerDraw 필요) 또는 진단용 정해진 값
+        /// (MeshletGBufferParams.k_FlagTestPattern). MeshletRenderer.shadingPath 가 고른다.
+        /// </summary>
+        GBuffer = 4,
+    }
+
+    /// <summary>G 버퍼 색 타깃 번호 (= 네이티브 PS 의 SV_Target 번호). URP 구성에 따라 번호가 바뀌지 않게 뜻을 고정하고, 없는 타깃은 비워 둔다.</summary>
+    public enum MeshletGBufferTarget
+    {
+        /// <summary>알베도 + 머티리얼 플래그 (URP _GBuffer0).</summary>
+        Albedo = 0,
+        /// <summary>스페큘러 / 반사율 + AO (URP _GBuffer1).</summary>
+        Specular = 1,
+        /// <summary>월드 노멀 + 스무스니스 (URP _GBuffer2).</summary>
+        Normal = 2,
+        /// <summary>이미션 + GI (URP _GBuffer3, 카메라 색 타깃).</summary>
+        Lighting = 3,
+        /// <summary>깊이 (URP _GBuffer4, R32_SFloat).</summary>
+        Depth = 4,
+        /// <summary>렌더링 레이어 (R8 / R16 / R32 UInt). URP 가 Light Layers 등을 쓸 때만.</summary>
+        RenderingLayers = 5,
+        /// <summary>섀도 마스크. URP 는 렌더링 레이어가 없으면 5 번, 있으면 6 번에 두지만 여기서는 항상 6 번.</summary>
+        ShadowMask = 6,
+    }
+
+    /// <summary>G 버퍼 타깃을 색 타깃으로 묶을 때의 뷰 (네이티브 kTargetView*). Unity 텍스처는 typeless 리소스일 수 있어 포맷만으로는 알 수 없다.</summary>
+    public enum MeshletTargetView : uint
+    {
+        Default = 0,
+        SRgb = 1,
+        SNorm = 2,
+        UInt = 3,
+    }
+
+    /// <summary>
+    /// G 버퍼 패스의 타깃과 스텐실 (네이티브 GBufferParams, 64 bytes, 2026-12-23). NativeEventRing 에 쓰고 MeshletDrawParams.colorBuffer1 에 넣는다.
+    /// 모든 타깃은 깊이 버퍼와 크기 / 샘플 수가 같아야 한다 (하나라도 다르면 플러그인이 그리지 않고 LastError 에 남긴다).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MeshletGBufferParams
+    {
+        public const int k_TargetCount = 7;
+
+        public IntPtr target0;          // 네이티브 렌더 버퍼 (RenderBuffer.GetNativeRenderBufferPtr), Zero = 없음. 번호 = MeshletGBufferTarget
+        public IntPtr target1;
+        public IntPtr target2;
+        public IntPtr target3;
+        public IntPtr target4;
+        public IntPtr target5;
+        public IntPtr target6;
+        public uint viewKinds;          // 타깃마다 4 비트 MeshletTargetView
+        public byte stencilRef;
+        public byte stencilWriteMask;   // 0 = 스텐실을 쓰지 않음. 아니면 깊이 테스트를 통과한 픽셀에 stencilRef 를 이 비트만 쓴다
+        public ushort flags;            // k_Flag*
+
+        /// <summary>flags: 타깃마다 정해진 값을 쓰는 진단 셰이더 (Source~/Tests/gbufferTargetsTest.cs).</summary>
+        public const ushort k_FlagTestPattern = 1;
+
+        /// <summary>URP Lit 의 머티리얼 종류 스텐실 (URP StencilUsage.MaterialLit / MaterialMask) — Deferred 조명이 이 값으로 Lit 픽셀을 고른다.</summary>
+        public const byte k_StencilMaterialLit = 0x20, k_StencilMaterialMask = 0x60;
+
+        public void SetTarget(MeshletGBufferTarget target, IntPtr renderBuffer, MeshletTargetView view)
+        {
+            switch (target)
+            {
+                case MeshletGBufferTarget.Albedo: target0 = renderBuffer; break;
+                case MeshletGBufferTarget.Specular: target1 = renderBuffer; break;
+                case MeshletGBufferTarget.Normal: target2 = renderBuffer; break;
+                case MeshletGBufferTarget.Lighting: target3 = renderBuffer; break;
+                case MeshletGBufferTarget.Depth: target4 = renderBuffer; break;
+                case MeshletGBufferTarget.RenderingLayers: target5 = renderBuffer; break;
+                case MeshletGBufferTarget.ShadowMask: target6 = renderBuffer; break;
+                default: throw new ArgumentOutOfRangeException(nameof(target));
+            }
+            int shift = 4 * (int)target;
+            viewKinds = (viewKinds & ~(0xFu << shift)) | ((uint)view << shift);
+        }
     }
 
     [Flags]
@@ -556,7 +649,9 @@ namespace HuskyLibs.Rendering.MeshShader
         public float detailNormalMapScale;
         public uint fogMode;                  // 0 없음, 1 Linear, 2 Exp, 3 Exp2
         public uint urpFlags;                 // bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 = 이 카메라에 추가 라이트가 있다,
-                                              // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출
+                                              // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출,
+                                              // bit8-9 G 버퍼 패스 (그림자 받지 않음, 옥타헤드럴 노멀),
+                                              // bit10 라이트를 렌더링 레이어로 거른다
 
         /// <summary>urpFlags: 이 카메라에 추가 라이트가 있다 (MeshletRender.hlsl MeshletHasAdditionalLights).</summary>
         public const uint k_UrpFlagAdditionalLights = 8;
@@ -566,6 +661,12 @@ namespace HuskyLibs.Rendering.MeshShader
         public const int k_UrpFlagDBufferShift = 5;
         /// <summary>urpFlags: 노출을 곱한다 — Use Exposure 가 켜져 있고 이 카메라의 노출 텍스처를 묶었다 (MeshletUrpLit.hlsl URP_FLAG_EXPOSURE, 2026-12-23).</summary>
         public const uint k_UrpFlagExposure = 128;
+        /// <summary>urpFlags: G 버퍼 패스 — 그림자를 받지 않는 드로우 (URP _RECEIVE_SHADOWS_OFF 의 머티리얼 플래그, MeshletUrpLit.hlsl URP_FLAG_GBUFFER_SHADOWS_OFF).</summary>
+        public const uint k_UrpFlagGBufferShadowsOff = 256;
+        /// <summary>urpFlags: G 버퍼 패스 — 노멀을 옥타헤드럴로 쓴다 (렌더러의 Accurate G-buffer Normals, MeshletUrpLit.hlsl URP_FLAG_GBUFFER_NORMALS_OCT).</summary>
+        public const uint k_UrpFlagGBufferNormalsOct = 512;
+        /// <summary>urpFlags: 라이트를 렌더링 레이어로 거른다 — URP 에셋의 Rendering Layers 가 켜져 라이트의 마스크가 채워진 카메라 (URP _LIGHT_LAYERS 키워드, MeshletUrpLit.hlsl URP_FLAG_LIGHT_LAYERS, 2026-12-23).</summary>
+        public const uint k_UrpFlagLightLayers = 1024;
         // ---- Meshlet LOD (2026-11-26 M8-2). lodScale == 0 이고 강제 레벨이 없으면 LOD 선택 없음 ----
         public Vector3 lodCameraPos;          // LOD 기준 카메라 위치 (월드)
         public float lodScale;                // 화면 높이 × P[1][1] / 2 / τ(픽셀)
@@ -592,7 +693,7 @@ namespace HuskyLibs.Rendering.MeshShader
         // ---- 머티리얼 확장 (2026-12-02) ----
         public uint textureClampMask;         // bit i: 텍스처 슬롯 i (MeshletTextureSlot, 0..11) 를 Clamp 샘플러로 (렌더러가 텍스처 wrapMode 로 채움)
         public float parallax;                // URP Lit _Parallax (MeshletMaterialFlags.Parallax)
-        public uint renderingLayers;          // SSAO / 데칼 프리패스 (2026-12-02): URP 렌더링 레이어 텍스처에 쓸 값 (렌더러 레이어 & _RenderingLayerMaxInt)
+        public uint renderingLayers;          // SSAO / 데칼 프리패스 (2026-12-02), G 버퍼 패스: URP 렌더링 레이어 텍스처에 쓸 값 (렌더러 레이어 & _RenderingLayerMaxInt)
         public float mipBias;                 // 이 카메라의 URP _GlobalMipBias.x (2026-12-02, MeshletUrpLighting.GlobalMipBias) — 네이티브 SampleMaterialTexture 가 더한다
         // ---- 정점 압축 상수 (2026-12-23, k_DrawFlagPackedVertices 일 때 — MeshletVertexPacking, 위치는 에셋마다, UV 는 서브메시마다) ----
         public Vector3 positionOrigin;
@@ -649,7 +750,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint instanceCount;      // 배치의 인스턴스 수 (Direct: DispatchMesh Y, Indirect: 컬링 CS 스레드 수)
         public uint cullHandle;         // Indirect: 플러그인 컬링 버퍼 핸들
         public uint cullFlags;          // bit0 = 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행
-        public uint passKind;           // MeshletPassKind: 0 = 색, 1 = 모션 벡터 (URP 모션 벡터 텍스처에 깊이 테스트로), 2 = 그림자 (깊이만)
+        public uint passKind;           // MeshletPassKind: 0 = 색, 1 = 모션 벡터 (URP 모션 벡터 텍스처에 깊이 테스트로), 2 = 그림자 (깊이만), 3 = SSAO 프리패스, 4 = G 버퍼
         public uint drawFlags;          // k_DrawFlagReceiveShadows
         public MeshletConstants constants;
         public MeshletDrawData drawData;
@@ -657,10 +758,10 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint viewportWidth, viewportHeight; //   그림자 패스: 캐스케이드 타일
         public IntPtr lods;             // Meshlet LOD 버퍼 (GraphicsBuffer, MeshletLodGpu) — LOD 켬일 때만, 아니면 Zero (2026-11-26 M8-2)
         public IntPtr vertexColors;     // 정점 색 버퍼 (GraphicsBuffer, Color32) — MeshletMaterialFlags.VertexColor 일 때만, 아니면 Zero (2026-11-27)
-        // ---- HiZ 오클루전 (2026-11-27, Indirect 색 / 모션 벡터 패스) ----
+        // ---- HiZ 오클루전 (2026-11-27, 색 / G 버퍼 / 모션 벡터 패스) ----
         public uint hizHandle;          // MeshShaderNative.CreateHiZ (카메라마다)
-        public uint hizMode;            // k_HiZMode*
-        public uint hizSeq;             // Post / Test: 이번 프레임 HiZ 빌드 번호 (MeshletHiZEvent.seq)
+        public uint hizMode;            // k_HiZMode* | 보류 meshlet 목록 번호 << k_HiZListIdShift (Main / List)
+        public uint hizSeq;             // 이번 프레임 HiZ 빌드 번호 (MeshletHiZEvent.seq). Main / List 는 목록의 프레임 구분에도
         /// <summary>
         /// 색 패스의 블렌드 / 깊이 쓰기 (2026-12-02 투명 머티리얼, 예전 hizPad 자리). 0 = 불투명 (One Zero, 깊이 씀).
         /// k_BlendState* 비트 + Unity BlendMode / BlendOp 값 (MeshletMaterialInfo.blendState — UnityMeshShader.cpp 가 PSO 블렌드로).
@@ -673,6 +774,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public IntPtr customMap10;
         public IntPtr customMap11;
         // ---- 두 번째 색 타깃 (2026-12-02): SSAO / 데칼 프리패스의 URP 렌더링 레이어 텍스처 (네이티브 렌더 버퍼, Zero = 없음) ----
+        // G 버퍼 패스 (MeshletPassKind.GBuffer) 는 MeshletGBufferParams 블록의 포인터 (NativeEventRing) — 구조체 크기를 늘리지 않으려고 같은 칸을 쓴다
         public IntPtr colorBuffer1;
 
         /// <summary>hizMode: HiZ 없음.</summary>
@@ -683,6 +785,10 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_HiZModePost = 2;
         /// <summary>hizMode: 판정만 (모션 벡터 패스) — 이번 프레임 HiZ (hizSeq) 에 가려지면 버린다.</summary>
         public const uint k_HiZModeTest = 3;
+        /// <summary>hizMode: 색 패스 2차 — 같은 번호의 1차 드로우가 보류한 meshlet 을 이번 프레임 HiZ (hizSeq) 로 다시 판정해 그린다 (2026-12-24, 모든 인스턴싱 모드).</summary>
+        public const uint k_HiZModeList = 4;
+        /// <summary>hizMode bit8-31: 보류 meshlet 목록 번호 (카메라 안에서 1 부터). Main 에 번호가 있으면 1차 AS 가 이전 프레임 HiZ 로 meshlet 도 판정한다.</summary>
+        public const int k_HiZListIdShift = 8;
 
         /// <summary>drawFlags: 이 드로우는 그림자를 받는다 (색 패스, shadowReceiver 가 있을 때). 머티리얼/렌더러 설정.</summary>
         public const uint k_DrawFlagReceiveShadows = 1;

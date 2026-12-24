@@ -13,6 +13,7 @@
 ## [1.2.0] - 작업 중
 
 정점 데이터 압축: GPU 에 올리는 에셋 버퍼 크기 약 절반. GPU 시간은 거의 그대로다 (Unity 7000.0.0b2 / 6000.7.1f1, RTX 4080: 이전의 0.96 ~ 1.01 배). 6000.7 용 (`U67`, 6000.7.1f1) 과 Unity 7 용 (`U7`, 7000.0.0b2) DLL 을 새로 빌드해 넣었다.
+이 DLL 에는 아래 [Unreleased] 의 디퍼드 렌더러 지원과 meshlet 단위 HiZ 도 들어 있다. 사용법은 `USAGE.md`.
 
 ### 변경
 - **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
@@ -36,9 +37,16 @@
 - 올라간 버퍼 크기 (LOD 에셋): Gate 1,394,672 → 736,708, Cherry 5,615,636 → 2,996,412, Cliff 745,708 → 445,648, Hull 1,952,924 → 1,040,016 bytes.
 - 압축을 끄면 19 장면이 이전 빌드와 픽셀까지 같다. 켜면 Cherry 근접 43.3 dB (7000.0.0b2) / 40.7 dB (6000.7.1f1), 나머지는 52 dB 이상. 레이트레이싱 그림자 정상 (7000.0.0b2).
 - SSAO 볼륨 강도가 0 이거나 렌더러가 깊이 제한 너머면 프리패스가 빠진다 (두 버전, 프레임당 meshlet 드로우 8 → 4).
+- **디퍼드 / HiZ 와 합친 빌드** (저장소의 `U7` / `U67` DLL, 7000.0.0b2 / 6000.7.1f1, RTX 4080). 두 버전 모두 통과, 그려야 할 드로우의 네이티브 실패 0:
+  - 압축을 켠 채 `gbufferTargetsTest.cs`, `gbufferLitTest.cs`, `gbufferPassTest.cs` (서브메시 나누기 포함), `hizMeshletTest.cs`. 압축을 끈 채 `gbufferLitTest.cs` 를 뺀 세 가지.
+  - MeshRenderer 와 비교한 최종 화면의 가장 낮은 값: Deferred+ 66.1 / 66.3 dB, Forward+ 61.2 / 60.3 dB. `gbufferPassTest.cs` 는 압축을 켜면 66.1 / 66.2 dB, 끄면 72.0 / 71.2 dB (클리어코트, 나머지는 80 dB 이상).
+    아래 [Unreleased] 의 77 ~ 86 dB 는 압축이 없는 빌드의 값이다. HiZ 켬 / 끔은 압축과 관계없이 픽셀까지 같다.
+  - Windows 플레이어의 모션 벡터 (`MeshletPlayerMotionTest.cs`): MeshRenderer 와 최대 0.020 픽셀 차이.
+  - D3D12 디버그 레이어 (7000.0.0b2, `gbufferPassTest.cs` / `hizMeshletTest.cs`): 오류 0.
+  - 합친 빌드의 GPU 시간은 따로 재지 않았다 (위와 아래의 시간은 각 변경을 따로 잰 값).
 
 ### 알려진 문제
-- 6000.7.1f1 에서 데칼, 반사 프로브, HiZ, 플레이어는 확인하지 않았고 Unlit 은 URP 와 비교하지 않았다.
+- 압축한 정점은 URP 와의 화면 차이를 조금 키운다 (위 "디퍼드 / HiZ 와 합친 빌드"). 픽셀까지 비교해야 하면 `MeshletVertexPacking.enabled = false`.
 - Unity 6 은 6000.7.1f1 에 맞춘다. 6000.6 용 DLL 은 다시 빌드하지 않아 6000.6 이하에서는 그리지 않는다 (C# 과 DLL 의 크기 검사에서 거부). 6000.6 프로젝트는 1.1.0 을 쓴다.
 
 ## [Unreleased]
@@ -53,9 +61,39 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - **URP Lit PS**: URP 17.7 헤더로 컴파일되지 않던 것. 17.7 부터는 옮겨 적은 식 대신 URP `UniversalFragmentPBR` 를 직접 불러 1/PI 정규화처럼 URP 가 바꾼 식을 따른다.
   수신 노멀 바이어스 (Unity 7 새 프로젝트의 기본값) 도 적용. 17.6 으로 컴파일한 결과는 그대로.
 - 스냅샷 컴퓨트가 Unity 6.7 에서 `VertexPositionInputs` 로 실패하던 것. 6000.7 플레이어를 빌드할 때 쓰지 않는 6000.6 용 컴퓨트가 `Store` 오류 2 건을 내던 것.
+- **Rendering Layers 가 꺼진 URP 에셋 (URP 기본값) 에서 meshlet 의 직접광이 모두 빠지던 것** (Unity 6, 7 공통). URP 는 이 옵션이 켜져 있을 때만 라이트의
+  레이어 마스크를 채우는데 URP Lit PS 는 늘 레이어로 걸러 마스크 0 인 라이트를 버렸다. 이제 URP 가 `_LIGHT_LAYERS` 를 켜는 카메라에서만 거른다.
+- HiZ 텍스처의 리소스 상태에 `PIXEL_SHADER_RESOURCE` 가 빠져 D3D12 디버그 레이어가 HiZ 드로우마다 오류를 내던 것 (화면에는 차이가 없었다).
+- 텍스처 칸이 빈 머티리얼에서 Unity 기본 흰 텍스처의 리소스 상태가 어긋나 디버그 레이어가 오류를 내던 것. 머티리얼 (모든 셰이더) 과 URP (픽셀 셰이더)
+  가 같은 텍스처를 서로 다른 상태로 요청했다. 한 드로우 안에서도, 텍스처가 빈 Lit 과 Unlit 이 섞인 드로우 사이에서도 나왔다. 이제 모두 `ALL_SHADER_RESOURCE` 로 요청한다.
 
 ### 추가
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
+- **G 버퍼 패스의 플러그인 기반** (`MeshletPassKind.GBuffer`, 디퍼드 지원 1 단계): 한 번에 색 타깃 7 개까지 묶고 스텐실을 쓴다. 타깃 번호의 뜻은 고정
+  (`MeshletGBufferTarget`)이고 URP 구성에 없는 타깃은 비워 둔다. URP 17.6 과 17.7 의 G 버퍼 포맷 / 스텐실 비트가 같아 두 버전이 같은 코드를 쓴다.
+  `MeshletDrawParams` 크기는 그대로라 예전 DLL 과도 맞고, `MeshShaderNative.supportsGBufferTargets` 로 지원 여부를 확인한다.
+- **G 버퍼용 URP Lit 셰이더** (`PSMeshletUrpGBuffer`, 디퍼드 지원 2 단계): URP `LitGBufferPass` 와 같은 값 (알베도와 머티리얼 플래그, 스페큘러 / 반사율과 AO,
+  노멀과 스무스니스, 이미션 + 간접광, 깊이, 렌더링 레이어, 섀도 마스크) 을 쓴다. Metallic / Specular × 불투명 / 알파 테스트, 커스텀 셰이더, DBuffer 데칼, 노출,
+  Accurate G-buffer Normals 를 따른다. 표면 계산은 Forward 셰이더와 같은 함수다. Unlit, 클리어코트, 투명 머티리얼은 G 버퍼에 넣지 않는다.
+  `build.bat` 이 이 셰이더의 URP 리소스 번호를 Forward 셰이더의 목록에 맞춰 준다 (`urp_bindings.py`). 맞출 수 없으면 빌드를 멈춘다.
+  지원 여부는 `MeshShaderNative.supportsUrpGBuffer`.
+- **디퍼드 렌더러 지원** (`MeshletRenderer.shadingPath`, 디퍼드 지원 3 단계): 기본값 Auto 는 카메라의 URP 렌더러가 Deferred / Deferred+ 면 불투명 머티리얼을
+  G 버퍼에 그려 URP 의 디퍼드 조명을 받고, 아니면 지금처럼 Forward 로 그린다. **디퍼드 렌더러를 쓰는 프로젝트는 화면이 달라진다** — 예전 방식은 `Forward`
+  (렌더러마다) 또는 `MeshletGBuffer.enabled = false` (전체).
+  - HiZ 2 단계 컬링 (G 버퍼 단계에서 URP 물체의 깊이까지 넣어 만든다), 자동 배칭, 모션 벡터, DBuffer / G 버퍼 데칼, Decal Layers, 렌더링 레이어를 그대로 쓴다.
+  - 디퍼드 카메라에서 SSAO / GTAO 에 meshlet 이 보인다 (전에는 넣지 않았다). Accurate G-buffer Normals 의 노멀 인코딩도 맞춘다.
+  - 디퍼드 조명이 읽는 `_CameraDepthTexture` 를 meshlet 을 그린 뒤 카메라마다 한 번 다시 복사한다.
+  - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 / 투명 머티리얼의 서브메시, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
+    (`GBuffer` 로 정하면 레이트레이싱 그림자 대신 섀도맵).
+  - 한 렌더러에 섞여 있으면 서브메시마다 나눈다 (디퍼드 지원 4 단계): Unlit / 클리어코트 서브메시만 디퍼드 조명 뒤에 Forward 로 그리고 나머지는 G 버퍼에 그린다.
+    색 패스가 하나 늘어나며, 통계 (`lastStats`) 는 G 버퍼에 그린 서브메시만 센다.
+  - 셰이더가 바뀌었다. 직접 빌드한 DLL 을 쓰던 프로젝트는 다시 빌드해야 한다 (예전 DLL 이면 디퍼드 카메라에서도 Forward 로 그린다).
+- **Meshlet 단위 HiZ 오클루전 컬링**: 1차 패스도 살아남은 인스턴스의 meshlet 을 지난 프레임 HiZ 로 판정한다. 가려진 meshlet 은 목록에 보류했다가 2차 패스가
+  이번 프레임 HiZ 로 다시 판정해 보이는 것을 그린다. 전에는 1차 패스가 인스턴스만 걸렀다.
+  - Direct 인스턴싱과 인스턴싱을 쓰지 않는 렌더러는 meshlet 단위로만 거르고, Indirect 렌더러가 HiZ 를 만드는 카메라에서만 함께 쓴다.
+    이런 렌더러만 있는 카메라에서도 쓰려면 `MeshletHiZ.buildForDirect = true` (HiZ 빌드 비용이 이득보다 클 수 있다).
+  - 모션 벡터 패스와 디퍼드 카메라의 Forward 패스도 이런 렌더러의 meshlet 을 이번 프레임 HiZ 로 거른다.
+  - `MeshletHiZ.meshletCulling = false` 로 끈다. `MeshletDrawParams` 크기는 그대로이고, 예전 DLL 에서는 인스턴스 단위로만 거른다 (`MeshShaderNative.supportsHiZMeshlets`).
 - Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
   Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.
 - Unity 7 의 **Slope-Scale 깊이 바이어스**: meshlet 그림자 캐스터가 고정값 2.5 대신 URP 가 라이트마다 구한 경사 바이어스를 쓴다. 17.6 이하는 2.5 그대로.
@@ -80,14 +118,44 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   플레이어 빌드의 `Store` 오류 수정은 셰이더 컴파일로만 확인했다.
 - MSAA 4x 는 Unity 7 에서도 0 %. SSAO 볼륨 강도를 0 으로 두면 두 버전 모두 프리패스가 빠진다.
 - 기본 LOD 오차 (1 px) 에서는 원본과 차이가 보인다 (매듭 메시 하나: 8 m 에서 픽셀 12.7 %, 30 m 에서 약 40 %). 허용 오차를 줄이면 줄어든다.
-- 레이트레이싱, 모션 벡터 / TAA 는 두 버전 모두 확인하지 않았고, 이번 변경 뒤의 6000.6 실행도 확인하지 않았다.
+- 레이트레이싱은 7000.0.0b2 의 그림자만 확인했다 (1.2.0 항목). TAA 화면은 두 버전 모두, 6000.6 이하는 이번 변경 뒤로 확인하지 않았다.
+- G 버퍼 패스: 이 변경 전후로 URP 헤더가 필요 없는 셰이더 50 개의 컴파일 결과가 바이트 단위로 같음. Unity 7000.0.0b2 (RTX 4080) 에서 새로 빌드한 DLL 로
+  `Source~/Tests/gbufferTargetsTest.cs` 통과 (타깃 5 ~ 7 개, 빈 타깃, 스텐실 비트, 거절해야 하는 구성), Forward 비교 장면 12 개의 meshlet 이미지는 변경 전 DLL 과 픽셀까지 같음.
+  Unity 6000.7.1f1 에서도 같은 테스트 통과, Forward 비교 장면 10 개 픽셀까지 같음. 6000.6 이하에서는 확인하지 않음.
+- G 버퍼용 URP Lit 셰이더: 변형 10 개를 6000.6 / 6000.7 / master 헤더로 컴파일해 에러 0. 같은 헤더로 컴파일한 Forward 셰이더 30 개는 변경 전과 명령이 같고
+  (선언 순서만 다름), URP 헤더가 필요 없는 셰이더 50 개는 바이트까지 같음.
+  `Source~/Tests/gbufferLitTest.cs` 를 Unity 7000.0.0b2 와 6000.7.1f1 (RTX 4080, Deferred+) 에서 실행: 머티리얼 / 렌더러 설정 8 가지에서 MeshRenderer 와 비교해
+  모든 타깃이 허용 오차 안, 최종 화면 81.9 ~ 84.6 dB (최대 차이 3/255). D3D12 디버그 레이어 (7000.0.0b2) 오류 0.
+  라이트맵이 있는 디퍼드 장면, 커스텀 셰이더, 6000.6 이하에서는 확인하지 않았다.
+- 디퍼드 렌더러 지원: `Source~/Tests/gbufferPassTest.cs` 를 Unity 7000.0.0b2 와 6000.7.1f1 (RTX 4080) 에서 실행. 7000.0.0b2 의 최종 화면은 MeshRenderer 와 비교해
+  Deferred / Deferred+ 82 dB, SSAO / GTAO 77.9 ~ 84.8 dB, 데칼 82.9 ~ 84.3 dB. HiZ 켬 / 끔, 배칭 켬 / 끔, 조명 직전의 깊이 텍스처는 다른 픽셀 0. 디버그 레이어 오류 0.
+  Forward 비교 장면은 두 버전 모두 변경 전과 픽셀까지 같음 (12 개 / 10 개).
+- 서브메시마다 나눠 그리기 (`gbufferPassTest.cs` 의 split, Lit / 알파 테스트 / Unlit / 클리어코트 서브메시를 섞은 물체): MeshRenderer 와 비교해 7000.0.0b2 82.4 ~ 86.4 dB,
+  6000.7.1f1 84.5 ~ 85.2 dB (Deferred+ / Deferred, SSAO, DBuffer 데칼). HiZ 켬 / 끔, 배칭 켬 / 끔은 다른 픽셀 0, 디버그 레이어 (7000.0.0b2) 오류 0.
+  7000.0.0b2 의 값은 URP Unlit / Complex Lit 의 G 버퍼 패스를 끈 MeshRenderer 와 비교한 것이다. 켜 두면 MeshRenderer 쪽의 가장자리 픽셀 10 ~ 37 개가 달라져 54 ~ 61 dB.
+- 모션 벡터 (`PlayerTest/MeshletPlayerMotionTest.cs`, 두 버전의 Windows 플레이어): Deferred+ / Forward+ × 인스턴싱 끔 / Direct / Indirect (HiZ) / 배칭에서
+  카메라, 물체, 인스턴스가 움직일 때 MeshRenderer 와 최대 0.02 픽셀 차이.
+- 디퍼드 카메라의 GPU 시간 (`Source~/Tests/gbufferPerf.cs`, RTX 4080, 카메라 전체, 점광원 0 / 64 / 200 개): G 버퍼가 Forward 보다 느린 장면은 없었다 (가장 나쁜 칸 +2 %,
+  측정 오차 안). 겹쳐 그리는 픽셀이 많을수록 빠르다 — 나무 14,400 그루 땅 높이 -11 ~ -14 % (4K -21 %), 절벽 2,500 개 낮은 시점 -15 ~ -33 %, 나머지는 -14 ~ +2 %.
+  Unity 7000.0.0b2 와 6000.7.1f1 이 같은 경향. LOD 를 끈 물체 (성문 2,500 개) 는 어느 방식이든 MeshRenderer 가 더 빠르다 (meshlet 이 6 ~ 32 % 느림).
+- Rendering Layers 를 끈 에셋의 Forward+ (MeshRenderer 와 비교, 수정 전 → 후): 7000.0.0b2 18.8 → 91.3 dB, 6000.7.1f1 17.3 → 79.8 dB. 켠 에셋의 결과는 픽셀까지 그대로.
+  6000.6 이하용 코드는 컴파일만 확인했다.
+- Meshlet 단위 HiZ (Unity 7000.0.0b2 와 6000.7.1f1, RTX 4080): `Source~/Tests/hizMeshletTest.cs` 를 7000.0.0b2 에서 다섯 번, 6000.7.1f1 에서 세 번 실행해 26 가지 경우 (Indirect / Direct / 인스턴싱 끔, LOD, 크로스페이드,
+  목록이 넘치는 경우, Forward+ / Deferred+) 의 움직이는 카메라 24 프레임이 모두 HiZ 를 끈 화면과 픽셀까지 같음. 물체끼리 겹쳐 깊이가 같은 픽셀은 그리는 순서가 바뀌어
+  드물게 달라질 수 있다 (인스턴스 단위 HiZ 에서도 같다).
+  D3D12 디버그 레이어 (7000.0.0b2) 오류 0. 위의 모션 벡터 테스트를 meshlet 이 가려지는 상태 (25 개 배치의 1,150 개 중 187 개, 단일 물체 46 개 중 3 개) 로 두 버전의 플레이어에서
+  실행해 MeshRenderer 와 최대 0.02 픽셀 차이.
+  시간을 잴 때의 비교 42 번 중 2 번은 픽셀 1 개가 1/255 달랐다 (두 번의 실행 중 한 번씩만, 원인은 확인하지 않음).
+  GPU 시간 (7000.0.0b2, 1920×1080, 멈춘 카메라, `hizMeshletGain.cs`, 색 패스 + HiZ 빌드 + 2차, 인스턴스 단위 HiZ → meshlet 단위 / HiZ 끔): 눈높이의 숲 14,400 그루 4.31 → 3.01 / 4.22 ms,
+  Gate 2,500 개 LOD 끔 0.98 → 0.45 / 0.94 ms, Gate LOD 켬 0.49 → 0.43 / 0.42 ms, 절벽 2,500 개 0.16 → 0.15 / 0.15 ms.
+  가려지는 것이 적은 시점에서는 0.01 ~ 0.04 ms (숲은 0.08 ~ 0.18 ms, 약 1 %) 늘어난다.
 
 ### 알려진 문제
 - `U7` / `U67` DLL 은 7000.0.0b2 / 6000.7.1f1 의 URP 로 빌드한 것이다. 같은 세대라도 다른 에디터 버전에서 URP 셰이더가 바뀌었으면 밝기나 그림자가 다르거나 meshlet 이 검게 나올 수 있다. 그 프로젝트에서 `build.bat` 으로 다시 빌드한다.
 - 플레이어에는 쓰지 않는 세대의 `UnityMeshShader*.dll` 도 함께 들어간다 (`make_package.py` 로 만든 패키지는 define 제약으로 뺀다, Unity 에서는 확인하지 않았다).
-- URP 에셋의 Rendering Layers 가 꺼져 있으면 (URP 기본값) meshlet 이 직접광을 받지 못한다: URP 는 이때 라이트의 레이어 마스크를 0 으로 두는데 URP Lit PS 는 `_LIGHT_LAYERS` 를 늘 켜고 컴파일한다.
-  Rendering Layers 를 켜면 나온다. 1.1.0 에도 있는 문제이고 다음 변경에서 고친다.
 - Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+- Forward 로 그리는 meshlet 은 점 / 스폿 라이트를 Forward+ / Deferred+ 의 클러스터에서 읽는다. 클러스터가 없는 Forward / Deferred 렌더러에서는 방향광만 받는다
+  (예: Deferred 카메라의 클리어코트 서브메시). G 버퍼에 그린 서브메시는 URP 의 디퍼드 조명이 계산하므로 Deferred 에서도 모두 받는다.
 
 ## [1.1.0] - 2026-12-03
 

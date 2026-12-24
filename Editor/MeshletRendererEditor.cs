@@ -394,11 +394,14 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                   $"프러스텀 {frustumCulled:N0} + HiZ {hizCulled:N0}), " +
                   $"그림 {s.instancesTested - s.instancesCulled:N0}\n" +
                   (s.instancesOccluded > 0 ? $"  HiZ: 1차 보류 {s.instancesOccluded:N0} → 2차에서 다시 보임 {s.instancesRecovered:N0}\n" : "");
+            bool shadingKnown = r.shadingPathFrame >= 0 && Time.frameCount - r.shadingPathFrame <= 2;
+            bool drawnInGBuffer = shadingKnown && r.shadingPathStatus.StartsWith("G 버퍼", System.StringComparison.Ordinal);
+            string shading = $"셰이딩: {(shadingKnown ? r.shadingPathStatus : "그리지 않음")}\n";
             string hiz = !r.occlusionCulling ? "HiZ 오클루전: Off\n"
                 : !MeshletHiZ.enabled ? "HiZ 오클루전: 전역 스위치 꺼짐\n"
                 : !MeshShaderNative.supportsHiZ ? "HiZ 오클루전: DLL / 장치 미지원\n"
-                : r.passEvent != MeshletHiZ.k_Event ? $"HiZ 오클루전: passEvent 가 {MeshletHiZ.k_Event} 가 아님\n"
-                : $"HiZ 오클루전: Indirect 드로우에서 켬 (meshlet HiZ 컬링 {s.meshletsOccluded:N0})\n";
+                : r.passEvent != MeshletHiZ.k_Event && !drawnInGBuffer ? $"HiZ 오클루전: passEvent 가 {MeshletHiZ.k_Event} 가 아님\n"
+                : $"HiZ 오클루전: 켬 (Direct / 인스턴싱 끔은 Indirect 가 HiZ 를 만드는 카메라에서만, meshlet HiZ 컬링 {s.meshletsOccluded:N0})\n";
             string motion = r.motionVectors == MeshletMotionVectorMode.Off
                 ? "모션 벡터: Off\n"
                 : $"모션 벡터: {(r.motionVectorFrame >= 0 && Time.frameCount - r.motionVectorFrame <= 2 ? "기록 중" : "기록 안 함")} ({r.motionVectorStatus})\n";
@@ -428,7 +431,7 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                       $" — 테스트 = 컷에 든 meshlet (전체 {r.asset.meshletCount:N0}, 레벨 0 = {r.asset.baseMeshletCount:N0})\n"
                     : "LOD: Off (레벨 0)\n";
             EditorGUILayout.HelpBox(
-                instances + hiz + motion + shadows + receive + lod +
+                instances + shading + hiz + motion + shadows + receive + lod +
                 $"테스트 {s.tested:N0} meshlets{(instances.Length > 0 ? " (컬링되지 않은 인스턴스의 것만)" : "")}\n" +
                 $"  프러스텀 컬링 {s.frustumCulled:N0} ({s.frustumCulled / tested:P0})\n" +
                 $"  콘(백페이스) 컬링 {s.coneCulled:N0} ({s.coneCulled / tested:P0})\n" +

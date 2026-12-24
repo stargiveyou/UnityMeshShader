@@ -131,12 +131,14 @@ namespace HuskyLibs.Rendering.MeshShader
         // ---- HiZ 오클루전 컬링 (2026-11-27) ----
         [DllImport(k_Dll)] static extern int HMS_GetHiZEventId();
         [DllImport(k_Dll)] static extern int HMS_SupportsHiZ();
+        [DllImport(k_Dll)] static extern int HMS_SupportsHiZMeshlets();
         [DllImport(k_Dll)] static extern int HMS_GetStatsCount();
         [DllImport(k_Dll)] static extern int HMS_CreateHiZ();
         [DllImport(k_Dll)] static extern void HMS_ReleaseHiZ(int handle);
         [DllImport(k_Dll)] static extern int HMS_GetHiZInfo(int handle, [Out] uint[] values);
 
         static int s_HiZSupport; // 0 = 모름, 1 = 지원, -1 = 미지원 (예전 DLL / 파이프라인 실패)
+        static int s_HiZMeshletSupport; // 위와 같음 (HMS_SupportsHiZMeshlets, 2026-12-24)
         static int s_HiZEventId;
 
         /// <summary>
@@ -215,6 +217,84 @@ namespace HuskyLibs.Rendering.MeshShader
                     }
                 }
                 return s_DepthNormalsSupport > 0;
+            }
+        }
+
+        // ---- G 버퍼 패스 (2026-12-23) ----
+        [DllImport(k_Dll)] static extern int HMS_GetGBufferParamsSize();
+        static int s_GBufferSupport; // 0 = 모름, 1 = 지원, -1 = 미지원 (예전 DLL / 크기 불일치)
+
+        /// <summary>
+        /// G 버퍼 패스 (MeshletPassKind.GBuffer: 색 타깃 최대 7 개 + 스텐실 쓰기) 를 그릴 수 있는가. 예전 DLL 이면 false.
+        /// 머티리얼 G 버퍼 셰이더가 있는지는 supportsUrpGBuffer.
+        /// </summary>
+        public static bool supportsGBufferTargets
+        {
+            get
+            {
+                if (!s_Loaded)
+                    return false;
+                if (s_GBufferSupport == 0)
+                {
+                    try
+                    {
+                        s_GBufferSupport = HMS_GetGBufferParamsSize() == Marshal.SizeOf<MeshletGBufferParams>() ? 1 : -1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_GBufferSupport = -1;
+                    }
+                }
+                return s_GBufferSupport > 0;
+            }
+        }
+
+        [DllImport(k_Dll)] static extern int HMS_HasUrpGBuffer();
+        static int s_UrpGBufferSupport; // 0 = 모름, 1 = 지원, -1 = 미지원
+
+        /// <summary>G 버퍼 패스를 URP Lit 머티리얼 셰이더 (URP LitGBufferPass 와 같은 값) 로 그릴 수 있는가. 예전 DLL 이면 false.</summary>
+        public static bool supportsUrpGBuffer
+        {
+            get
+            {
+                if (!supportsGBufferTargets)
+                    return false;
+                if (s_UrpGBufferSupport == 0)
+                {
+                    try
+                    {
+                        s_UrpGBufferSupport = HMS_HasUrpGBuffer() != 0 ? 1 : -1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_UrpGBufferSupport = -1;
+                    }
+                }
+                return s_UrpGBufferSupport > 0;
+            }
+        }
+
+        /// <summary>
+        /// 1차 패스의 meshlet 단위 HiZ 판정 (보류 meshlet 목록) 과 Direct / 인스턴싱 끔 드로우의 HiZ 를 쓸 수 있는가. 예전 DLL 이면 false — 인스턴스 단위로만 거른다.
+        /// </summary>
+        public static bool supportsHiZMeshlets
+        {
+            get
+            {
+                if (!supportsHiZ)
+                    return false;
+                if (s_HiZMeshletSupport == 0)
+                {
+                    try
+                    {
+                        s_HiZMeshletSupport = HMS_SupportsHiZMeshlets() != 0 ? 1 : -1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_HiZMeshletSupport = -1;
+                    }
+                }
+                return s_HiZMeshletSupport > 0;
             }
         }
 

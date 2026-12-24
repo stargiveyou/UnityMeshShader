@@ -1,0 +1,194 @@
+# 사용법
+
+UnityMeshShader 를 프로젝트에 넣고, 물체를 meshlet 으로 그리고, 성능과 화면을 조정하는 방법입니다.
+기능 목록과 빌드 방법은 [README.md](README.md), 버전별 변경과 확인한 범위는 [CHANGELOG.md](CHANGELOG.md) 에 있습니다.
+
+## 1. 쓸 수 있는 환경
+
+| 에디터 | 상태 |
+|---|---|
+| Unity 7 (7000.0.0b2) | 빌드 없이 사용 (`UnityMeshShaderU7.dll`) |
+| Unity 6000.7.1f1 | 빌드 없이 사용 (`UnityMeshShaderU67.dll`) |
+| 다른 6000.7 / Unity 7 버전 | 먼저 그대로 써 보고, 화면이 URP Lit 과 다르면 DLL 을 다시 빌드 ([11장](#11-dll-을-다시-빌드해야-할-때)) |
+| 6000.6 이하 | main 은 그리지 않습니다. `v1.1.0` 태그를 쓰세요 |
+
+Windows x64, Direct3D 12, 메시 셰이더를 지원하는 GPU (NVIDIA RTX 20, AMD RX 6000, Intel Arc 이후), URP 가 필요합니다.
+레이트레이싱 그림자는 DXR 1.1 을 지원하는 GPU 에서만 됩니다.
+
+## 2. 설치와 업데이트
+
+프로젝트의 `Assets` 아래에 저장소를 그대로 둡니다. 폴더 이름과 위치는 자유입니다.
+
+```bash
+git clone https://github.com/stargiveyou/UnityMeshShader.git Assets/MeshShader
+```
+
+그다음 **Project Settings → Player → Other Settings → Graphics APIs for Windows** 에서 Direct3D12 를 맨 위로 옮기고 에디터를 다시 시작합니다.
+
+업데이트할 때는 **에디터를 닫고** `git pull` 하세요. 에디터가 켜져 있으면 DLL 이 잠겨 C# 만 새 버전이 됩니다. 둘이 맞지 않으면 아무것도 그리지 않습니다.
+
+## 3. 첫 물체 그리기
+
+1. 씬에서 MeshFilter 가 있는 물체를 고르고, MeshFilter 컴포넌트 메뉴 (⋮) 에서 **Convert To Meshlet Renderer (Mesh Shader)** 를 누릅니다.
+   MeshletAsset 이 만들어지고, `MeshletRenderer` 가 붙고, 머티리얼이 옮겨지고, 원래 MeshRenderer 는 꺼집니다.
+2. 만들어진 MeshletAsset (모듈의 `Meshlets` 폴더) 을 고르고 **Settings → Lod → Enabled** 를 켠 뒤 **Rebuild** 를 누릅니다.
+   새 에셋은 LOD 가 꺼져 있습니다. 멀리서도 원본 삼각형을 모두 그리므로 켜는 것을 권합니다.
+3. `MeshletRenderer` 인스펙터 맨 위의 상태 줄이 `활성: UnityMeshShaderU7…` (6000.7 은 `U67`) 이고 `fails 0` 이면 정상입니다.
+
+여러 메시를 한꺼번에 바꾸려면 Project 창에서 메시나 모델을 고르고 **Assets → HuskyWork → Create Meshlet Asset** 으로 에셋만 만든 뒤 `MeshletRenderer.asset` 에 넣습니다.
+
+`MeshletRenderer` 를 직접 붙였을 때 meshlet 마다 다른 색으로 보이면 `Debug Mode` 가 기본값 (MeshletId) 이기 때문입니다. **Lit (Material)** 로 바꾸세요.
+
+스키닝 (SkinnedMeshRenderer 애니메이션) 은 지원하지 않습니다. 움직이는 물체는 Transform 으로 움직이는 것만 됩니다.
+
+### 머티리얼
+
+URP Lit, Complex Lit, Unlit 머티리얼을 그대로 넣으면 됩니다. MeshRenderer 와 같은 머티리얼을 함께 쓰는 셰이더로 `HuskyWork/Meshlet Lit` 과 `HuskyWork/Meshlet Unlit` 도 있습니다.
+Shader Graph 와 직접 만든 셰이더는 자동으로 옮겨지지 않습니다. 이름이 같은 프로퍼티 (`_BaseMap`, `_BaseColor`, `_BumpMap` 등) 만 읽어 Lit (셰이더 이름에 "Unlit" 이 있으면 Unlit) 으로 그리므로 화면이 다를 수 있습니다.
+
+### 코드로 붙이기
+
+```csharp
+using System.Collections.Generic;
+using HuskyLibs.Rendering.MeshShader;
+using UnityEngine;
+
+public class SpawnMeshlet : MonoBehaviour
+{
+    public MeshletAsset asset;
+    public Material[] materials; // 서브메시 순서
+
+    void Start()
+    {
+        var r = new GameObject("Meshlet").AddComponent<MeshletRenderer>();
+        r.asset = asset;
+        r.materials = new List<Material>(materials);
+        r.debugMode = MeshletDebugMode.Lit; // 기본값은 meshlet 색
+    }
+}
+```
+
+## 4. 많이 그리기
+
+**같은 물체가 여러 GameObject 로 있을 때:** 그대로 두면 됩니다. 에셋, 머티리얼, 설정, 레이어가 같은 `MeshletRenderer` 는 자동으로 묶여 한 번에 그려집니다 (`Batching`, 기본 켬).
+
+**수천 개를 한 컴포넌트로 그릴 때:** `Instancing` 을 켭니다.
+
+- **Indirect** 를 권합니다. GPU 가 보이는 인스턴스만 골라 그리고, HiZ 컬링 (6장) 도 인스턴스 단위로 됩니다.
+- **Direct** 는 모든 인스턴스를 GPU 에서 검사합니다. 인스턴스가 적거나 거의 다 보일 때 쓸 수 있습니다.
+- `Instance Source` 가 Grid 면 격자로 놓고, Matrices 면 코드로 위치를 줍니다. 위치는 이 렌더러의 로컬 좌표입니다.
+
+```csharp
+r.instancing = MeshletInstancingMode.Indirect;
+r.SetInstances(matrices);                   // 전체 설정 (개수가 바뀔 때)
+r.SetInstanceTransforms(start, changed);    // 일부만 옮기기. 바뀐 범위만 GPU 로 올라갑니다
+r.SetInstanceColors(0, colors);             // 인스턴스마다 색
+r.SetInstanceVisible(12, false);            // 숨기기
+```
+
+매 프레임 움직이는 예제는 `Samples/MeshletInstanceWaveSample.cs` 입니다. 멀리 있는 인스턴스를 그리지 않으려면 `Instance Cull Distance` 를 씁니다.
+
+## 5. URP 렌더러 고르기
+
+`Shading Path` 는 **Auto** (기본값) 로 두면 됩니다. 카메라가 쓰는 URP 렌더러에 맞춰 바뀝니다.
+
+| URP Rendering Path | meshlet 이 그려지는 방식 | 점 / 스폿 라이트 |
+|---|---|---|
+| Forward+ | Forward | 받음 |
+| Deferred+ | 불투명은 G 버퍼, Unlit / 클리어코트 / 투명은 Forward | 받음 |
+| Deferred | 위와 같음 | G 버퍼에 그린 것만 받음 (클리어코트 / 투명은 방향광만) |
+| Forward | Forward | **받지 않음** (방향광만) |
+
+점 / 스폿 라이트를 쓰면 **Forward+ 나 Deferred+** 를 고르세요.
+
+한 물체에 Lit 과 Unlit 서브메시가 섞여 있어도 됩니다. Deferred 카메라에서는 서브메시마다 알맞은 방식으로 나눠 그립니다.
+레이트레이싱 그림자를 켠 렌더러는 Deferred 카메라에서도 Forward 로 그립니다. 지금 어떤 방식으로 그렸는지는 `MeshletRenderer.shadingPathStatus` 로 알 수 있습니다.
+
+## 6. HiZ 오클루전 컬링
+
+앞의 물체에 완전히 가려진 인스턴스와 meshlet 을 그리지 않습니다. `Occlusion Culling` 이 기본으로 켜져 있고, 화면은 끈 것과 같습니다.
+
+- Indirect 인스턴싱이나 자동 배칭된 물체가 있는 카메라에서 동작합니다. 같은 카메라의 나머지 렌더러는 meshlet 단위로 함께 걸러집니다.
+- Indirect 나 배칭이 하나도 없는 카메라에서도 쓰려면 `MeshletHiZ.buildForDirect = true` 로 둡니다. 큰 물체가 많이 가려지는 장면이 아니면 오히려 느려질 수 있습니다.
+- 숲이나 건물 사이처럼 많이 가려지는 눈높이 시점에서 이득이 큽니다. 위에서 내려다보는 시점은 이득이 거의 없습니다.
+- `Pass Event` 를 기본값 (AfterRenderingOpaques) 에서 바꾸면 Forward 로 그리는 렌더러는 HiZ 를 쓰지 않습니다.
+
+## 7. 그림자, SSAO, 데칼
+
+- **그림자:** URP 의 메인 / 추가 라이트 그림자를 드리우고 받습니다. `Shadow Casting` 과 `Receive Shadows` 는 MeshRenderer 의 같은 설정과 뜻이 같습니다.
+- **레이트레이싱 그림자:** `Ray Tracing` 을 켜면 메인 라이트 그림자를 섀도맵 대신 레이로 계산합니다. 부드러움, 노이즈 제거 같은 전역 설정은 씬에 `Meshlet Ray Tracing Settings` 컴포넌트를 하나 두고 정합니다.
+- **SSAO:** 카메라의 URP 렌더러에 SSAO 가 있으면 자동으로 들어갑니다. 지오메트리를 한 번 더 그리므로, 필요 없는 물체는 `Screen Space Ambient Occlusion` 을 Off 로 둡니다.
+- **데칼:** Forward+ 는 URP Decal 의 DBuffer 기법만 됩니다. Deferred 는 DBuffer 와 G 버퍼 기법이 됩니다 (G 버퍼 기법은 G 버퍼에 그린 meshlet 만).
+
+## 8. 자주 쓰는 설정
+
+| 인스펙터 | 언제 바꾸나 |
+|---|---|
+| Lod Pixel Error (기본 1) | 멀리서 모양이 달라 보이면 0.5 처럼 줄이고, 더 빠르게 하려면 늘립니다 |
+| Lod Cross Fade (기본 끔) | LOD 가 바뀌는 순간이 눈에 띄면 켭니다. 구간 안에서는 두 단계를 함께 그려 비용이 늘어납니다 |
+| Motion Vectors (기본 Auto) | URP 의 TAA 가 아닌 업스케일러 (DLSS 플러그인 등) 에서 잔상이 보이면 Always 로 둡니다 |
+| Collect Stats (기본 켬) | 컬링 통계를 모읍니다. 출시 빌드에서는 끄세요 |
+| Freeze Culling | Game 카메라의 컬링을 고정하고 Scene 뷰에서 무엇이 걸러졌는지 둘러볼 때 |
+
+전역 스위치는 static 이라 스크립트로 바꿉니다. 도메인 리로드 때 기본값으로 돌아가므로 시작할 때마다 넣어야 합니다.
+
+| 스위치 | 기본값 | 끄면 |
+|---|---|---|
+| `MeshletHiZ.enabled` | true | HiZ 컬링 전체를 끕니다 |
+| `MeshletHiZ.meshletCulling` | true | 인스턴스 단위로만 거릅니다 |
+| `MeshletGBuffer.enabled` | true | Deferred 카메라에서도 모두 Forward 로 그립니다 |
+| `MeshletBatcher.enabled` | true | 렌더러를 묶지 않습니다 |
+| `MeshletVertexPacking.enabled` | true | 정점을 압축하지 않고 올립니다 (에셋 GPU 버퍼 약 2배, 화면 비교용) |
+
+```csharp
+static class MeshletStartup
+{
+    [RuntimeInitializeOnLoadMethod]
+    static void Apply() => HuskyLibs.Rendering.MeshShader.MeshletHiZ.buildForDirect = true;
+}
+```
+
+## 9. 빠르게 쓰는 법
+
+meshlet 이 늘 더 빠른 것은 아닙니다. RTX 4080 에서 잰 결과입니다.
+
+- **LOD 를 켜세요.** LOD 를 끈 성문 2,500 개에서는 meshlet 이 MeshRenderer 보다 6 ~ 32 % 느렸습니다.
+- **삼각형이 많고 많이 가려지는 장면에 쓰세요.** 눈높이의 숲 14,400 그루에서 HiZ 를 끄면 4.22 ms, 켜면 3.01 ms 였습니다.
+- **Deferred 카메라는 Auto 그대로 두세요.** G 버퍼로 그리는 쪽이 Forward 와 같거나 빨랐습니다 (숲 11 ~ 14 %).
+- **정점 압축은 속도가 아니라 메모리를 줄입니다.** 에셋 GPU 버퍼가 40 ~ 47 % 줄고 GPU 시간은 거의 같습니다. 정밀도 때문에 압축할 수 없는 에셋은 자동으로 원본 크기로 올라갑니다. 화면 차이는 대부분 눈에 띄지 않지만, 잎을 아주 가까이서 보는 장면에서는 조금 더 큽니다 (비교 장면 가운데 가장 나쁜 값 약 41 dB).
+
+프로젝트의 실제 장면에서 MeshRenderer 와 비교하고 정하는 것을 권합니다. `MeshletRenderer` 인스펙터에 컬링 통계와 패스의 GPU 시간이 나옵니다.
+
+## 10. 플레이어 빌드
+
+Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3D12 가 맨 위여야 합니다. 따로 넣을 파일은 없습니다.
+쓰지 않는 버전의 `UnityMeshShader*.dll` 도 함께 들어가 빌드 크기가 몇 MB 늘어납니다.
+
+`Screen Space Shadows` 가 켜진 URP 렌더러가 없는 플레이어에서는 레이트레이싱 설정의 `Scene Receivers` 가 동작하지 않습니다.
+
+## 11. DLL 을 다시 빌드해야 할 때
+
+- 7000.0.0b2 / 6000.7.1f1 이 아닌 에디터에서 밝기나 그림자가 URP Lit 과 다르거나 검게 나올 때
+- 프로젝트가 URP 의 최대 라이트 수 (`MAX_VISIBLE_LIGHT_COUNT_DESKTOP`) 를 바꿨을 때
+- 네이티브 셰이더나 커스텀 셰이더를 고쳤을 때
+
+에디터를 닫고 모듈의 `Source~/build.bat` 을 실행합니다. Visual Studio (C++), Windows SDK, Python 3 이 필요하고, 자세한 내용은 [README 의 네이티브 빌드](README.md#네이티브-빌드-source) 에 있습니다.
+
+## 12. 문제가 생겼을 때
+
+| 증상 | 확인할 것 |
+|---|---|
+| 아무것도 안 보임 | 인스펙터 맨 위 상태 줄의 이유. `크기 불일치` 면 에디터를 닫고 다시 받거나 6000.6 이하인지 확인. `D3D12 가 아님` 이면 Graphics APIs |
+| 알록달록한 색으로 보임 | `Debug Mode` 를 Lit (Material) 로 |
+| 점 / 스폿 라이트가 안 비침 | URP 렌더러가 Forward 이거나, Deferred 에서 클리어코트 / 투명 머티리얼인지 (5장) |
+| 근사 Lit 경고, 밝기가 다름 | URP 라이트 수나 에디터 버전이 DLL 과 다름 (11장) |
+| 멀리서 모양이 뭉개짐 | `Lod Pixel Error` 를 줄이거나, 에셋의 `Lod → Max Level` 로 거친 단계를 제한 |
+| 움직일 때 잔상 | `Motion Vectors` 가 Off 인지, 외부 업스케일러면 Always 로 (8장) |
+
+## 13. 아직 안 되는 것
+
+- XR, 라이트맵 / APV, 라이트 쿠키, 스키닝
+- Unity 7 의 PCSS 그림자, 이차 감쇠, 볼류메트릭 / 분석 포그
+- Forward+ 의 스크린 스페이스 데칼
+- 투명 meshlet 과 URP 투명 물체를 거리순으로 섞어 그리기 (meshlet 이 먼저 그려집니다)
+- AMD / Intel GPU 와 레이트레이싱을 쓰는 6000.7.1f1 은 확인하지 않았습니다

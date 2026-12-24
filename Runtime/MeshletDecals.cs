@@ -12,7 +12,9 @@
 //   2) 색 패스 — URP Lit PS 가 URP DBuffer 텍스처를 읽어 URP 와 같은 식으로 섞는다 (MeshletLitShared.hlsl MeshletLitApplyDecals).
 // 프리패스 깊이 제한: 이 카메라에 보이는 데칼 상자의 가장 먼 꼭짓점 깊이보다 먼 meshlet 은 어떤 데칼 상자 안에도 없고, 그 픽셀의 깊이 텍스처 값
 //   (뒤쪽 물체) 도 더 멀어 데칼이 그려지지 않는다 → 프리패스에서 빼도 결과가 같다. 보이는 데칼이 없으면 데칼 때문에 프리패스를 넣지 않는다.
-// 지원: 포워드 (+) 렌더러의 DBuffer 기법만. 스크린 스페이스 / G 버퍼 기법, 메시 데칼 (DBufferMesh 패스 MeshRenderer) 은 확인하지 않았다.
+// Deferred 카메라 (2026-12-24): DBuffer 기법은 위와 같다 (G 버퍼 PS 가 DBuffer 를 읽는다). G 버퍼 기법은 URP G 버퍼 패스 뒤에 투영기가 G 버퍼를 직접
+//   고치므로, G 버퍼에 그린 meshlet (MeshletGBuffer.cs) 은 프리패스 없이 그대로 받고 Forward 로 그린 meshlet 은 받지 않는다.
+// 지원하지 않음: 포워드 (+) 렌더러의 스크린 스페이스 기법. 메시 데칼 (DBufferMesh 패스 MeshRenderer) 은 확인하지 않았다.
 
 using System.Collections.Generic;
 using System.Reflection;
@@ -71,7 +73,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     }
                     if (technique.ToString() != "DBuffer")
                     {
-                        reason = $"데칼 기법이 {technique} (DBuffer 만 지원)";
+                        reason = technique.ToString() == "GBuffer" ? "데칼 기법이 GBuffer (G 버퍼에 그린 meshlet 만 받음)" : $"데칼 기법이 {technique} (지원 안 함)";
                         return false;
                     }
                     decalLayers = s_RequiresDecalLayers?.GetValue(f) is bool b && b;

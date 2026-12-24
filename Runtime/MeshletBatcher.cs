@@ -256,7 +256,7 @@ namespace HuskyLibs.Rendering.MeshShader
             readonly Material[] m_Materials;
             readonly bool[] m_SubmeshVisible;
             readonly MeshletDebugMode m_DebugMode;
-            readonly int m_Bools; // 비트: wireframe, frustum, cone, stats, sceneView, depthRefresh, receive, proxy, occlusion (HiZ), SSAO 프리패스, 레이트레이싱
+            readonly int m_Bools; // 비트: wireframe, frustum, cone, (비움), sceneView, depthRefresh, receive, proxy, occlusion (HiZ), SSAO 프리패스, 레이트레이싱
             readonly RenderPassEvent m_PassEvent;
             readonly MeshletShadingPath m_ShadingPath;
             readonly MeshletMotionVectorMode m_MotionVectors;
@@ -317,7 +317,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public static Key From(MeshletRenderer r) => new Key(r);
 
             static int PackBools(MeshletRenderer r) =>
-                (r.wireframe ? 1 : 0) | (r.frustumCulling ? 2 : 0) | (r.coneCulling ? 4 : 0) | (r.collectStats ? 8 : 0) |
+                (r.wireframe ? 1 : 0) | (r.frustumCulling ? 2 : 0) | (r.coneCulling ? 4 : 0) |
                 (r.renderInSceneView ? 16 : 0) | (r.refreshDepthTexture ? 32 : 0) | (r.receiveShadows ? 64 : 0) | (r.shadowProxyCaster ? 128 : 0) |
                 (r.occlusionCulling ? 256 : 0) | (r.screenSpaceAmbientOcclusion == MeshletSsaoMode.Auto ? 512 : 0) | (r.rayTracing ? 1024 : 0);
 
@@ -396,6 +396,8 @@ namespace HuskyLibs.Rendering.MeshShader
             internal bool hasInstances => m_Handle != 0 && m_Count > 0;
             /// <summary>이번 카메라에서 현재 변환과 이전 변환이 다른 멤버가 있다 (모션 벡터가 0 이 아니다).</summary>
             internal bool anyMemberMoving { get; private set; }
+            /// <summary>통계를 켠 멤버가 있다 → 리더가 그룹 전체를 센다. collectStats 는 그림에 영향이 없어 그룹 키에 넣지 않는다 (2026-12-24).</summary>
+            internal bool anyMemberCollectsStats { get; private set; }
 
             internal Group(Key key) { this.key = key; }
 
@@ -422,13 +424,15 @@ namespace HuskyLibs.Rendering.MeshShader
                     return;
                 var lead = members[0];
                 // 멤버 이동 이력 (모션 벡터의 이전 행렬): 단독 렌더러와 같은 규칙 (카메라마다 현재, 프레임이 바뀌면 이전 ← 마지막 현재)
-                bool moving = false;
+                bool moving = false, stats = false;
                 foreach (var m in members)
                 {
+                    stats |= m.collectStats;
                     m.UpdateTransformHistoryForBatch();
                     moving |= m.currentLocalToWorld != m.previousLocalToWorld;
                 }
                 anyMemberMoving = moving;
+                anyMemberCollectsStats = stats;
                 if (!lead.PrepareAsset())
                 {
                     lead.batchStatus = "그룹 리더: 에셋 준비 실패";
@@ -438,12 +442,12 @@ namespace HuskyLibs.Rendering.MeshShader
                 lead.BeginCamera(context, camera, this);
 
                 // 상태 / 통계 (멤버는 그리지 않으므로 리더 = 그룹 전체 합을 보여 준다)
-                var stats = lead.batchLeaderStats;
+                var leaderStats = lead.batchLeaderStats;
                 string mode = source.mode == MeshletInstancingMode.Indirect ? "Indirect" : "Direct";
                 lead.batchStatus = $"그룹 리더: 렌더러 {members.Count}개 ({mode}, 버퍼 전체 쓰기 {rebuildCount}회 · 부분 갱신 {partialUpdateCount}회)";
                 for (int i = 1; i < members.Count; i++)
                 {
-                    members[i].SetBatchFollowerStats(stats);
+                    members[i].SetBatchFollowerStats(leaderStats);
                     members[i].batchStatus = $"그룹 멤버: 리더 '{lead.name}' 가 렌더러 {members.Count}개를 한 번에 그림";
                 }
             }

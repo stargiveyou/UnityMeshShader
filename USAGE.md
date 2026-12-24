@@ -127,7 +127,7 @@ r.SetInstanceVisible(12, false);            // 숨기기
 | Lod Pixel Error (기본 1) | 멀리서 모양이 달라 보이면 0.5 처럼 줄이고, 더 빠르게 하려면 늘립니다 |
 | Lod Cross Fade (기본 끔) | LOD 가 바뀌는 순간이 눈에 띄면 켭니다. 구간 안에서는 두 단계를 함께 그려 비용이 늘어납니다 |
 | Motion Vectors (기본 Auto) | URP 의 TAA 가 아닌 업스케일러 (DLSS 플러그인 등) 에서 잔상이 보이면 Always 로 둡니다 |
-| Collect Stats (기본 켬) | 컬링 통계를 모읍니다. 출시 빌드에서는 끄세요 |
+| Collect Stats (기본 끔) | 컬링 통계를 인스펙터에 보여 줍니다. GPU 가 meshlet 마다 세므로 볼 때만 켭니다. 빌드한 플레이어에서는 켜 두어도 세지 않습니다 (아래 `collectStatsInPlayer`) |
 | Freeze Culling | Game 카메라의 컬링을 고정하고 Scene 뷰에서 무엇이 걸러졌는지 둘러볼 때 |
 
 전역 스위치는 static 이라 스크립트로 바꿉니다. 도메인 리로드 때 기본값으로 돌아가므로 시작할 때마다 넣어야 합니다.
@@ -138,6 +138,7 @@ r.SetInstanceVisible(12, false);            // 숨기기
 | `MeshletHiZ.meshletCulling` | true | 인스턴스 단위로만 거릅니다 |
 | `MeshletGBuffer.enabled` | true | Deferred 카메라에서도 모두 Forward 로 그립니다 |
 | `MeshletBatcher.enabled` | true | 렌더러를 묶지 않습니다 |
+| `MeshletRenderer.collectStatsInPlayer` | false | (켜면) 빌드한 플레이어에서도 Collect Stats 를 켠 렌더러의 통계를 모읍니다 |
 | `MeshletVertexPacking.enabled` | true | 정점을 압축하지 않고 올립니다 (에셋 GPU 버퍼 약 2배, 화면 비교용) |
 
 ```csharp
@@ -157,7 +158,7 @@ meshlet 이 늘 더 빠른 것은 아닙니다. RTX 4080 에서 잰 결과입니
 - **Deferred 카메라는 Auto 그대로 두세요.** G 버퍼로 그리는 쪽이 Forward 와 같거나 빨랐습니다 (숲 11 ~ 14 %).
 - **정점 압축은 속도가 아니라 메모리를 줄입니다.** 에셋 GPU 버퍼가 40 ~ 47 % 줄고 GPU 시간은 거의 같습니다. 정밀도 때문에 압축할 수 없는 에셋은 자동으로 원본 크기로 올라갑니다. 화면 차이는 대부분 눈에 띄지 않지만, 잎을 아주 가까이서 보는 장면에서는 조금 더 큽니다 (비교 장면 가운데 가장 나쁜 값 약 41 dB).
 
-프로젝트의 실제 장면에서 MeshRenderer 와 비교하고 정하는 것을 권합니다. `MeshletRenderer` 인스펙터에 컬링 통계와 패스의 GPU 시간이 나옵니다.
+프로젝트의 실제 장면에서 MeshRenderer 와 비교하고 정하는 것을 권합니다. `MeshletRenderer` 인스펙터에 패스의 GPU 시간과 컬링 통계 (Collect Stats 를 켰을 때) 가 나옵니다.
 
 ## 10. 플레이어 빌드
 

@@ -986,7 +986,7 @@ namespace HuskyLibs.Rendering.MeshShader
         const int k_SlotSize = 1280; // MeshletDrawParams 1160 bytes (2026-11-27 커스텀 셰이더: 1024 → 1280, 2026-12-01 거리 컬링 +16, 2026-12-02 텍스처 12 칸 +48, 데칼 레이어 +8, 2026-12-23 정점 압축 +32)
         const int k_SlotCount = 2048; // 그림자 패스(캐스케이드 4 × 드로우)까지 여러 프레임 지연을 견디도록 (2.5 MB)
         static IntPtr s_Memory;
-        static int s_Index;
+        static uint s_Index; // uint: 2^32 가 k_SlotCount 의 배수라 넘쳐도 이어진다 (int 면 2^31 번째부터 나머지가 음수 → 버퍼 앞을 가리켰다, 2026-12-24)
 
         public static IntPtr Write<T>(in T value) where T : struct
         {
@@ -1002,7 +1002,7 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             if (s_Memory == IntPtr.Zero)
                 s_Memory = Marshal.AllocHGlobal(k_SlotSize * k_SlotCount);
-            return s_Memory + k_SlotSize * (s_Index++ % k_SlotCount);
+            return s_Memory + k_SlotSize * (int)(s_Index++ % k_SlotCount);
         }
 
         public const int k_SlotSizeBytes = k_SlotSize;

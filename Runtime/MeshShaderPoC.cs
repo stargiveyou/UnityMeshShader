@@ -149,7 +149,7 @@ namespace HuskyLibs.Rendering.MeshShader
             // 렌더 스레드가 읽는 동안 유지되어야 하므로 링 버퍼(해제하지 않는 정적 할당)를 쓴다.
             const int k_RingSize = 64;
             static IntPtr s_Ring;
-            static int s_RingIndex;
+            static uint s_RingIndex; // uint: 넘쳐도 나머지가 음수가 되지 않는다 (NativeEventRing 과 같음)
             static readonly int s_ParamSize = Marshal.SizeOf<MeshShaderDrawParams>();
 
             readonly MeshShaderPoC m_Owner;
@@ -216,7 +216,7 @@ namespace HuskyLibs.Rendering.MeshShader
                         p.depthBuffer = depth != null && depth.rt != null ? depth.rt.depthBuffer.GetNativeRenderBufferPtr() : IntPtr.Zero;
                         p.colorSRGB = color.rt.sRGB ? 1u : 0u;
 
-                        IntPtr slot = s_Ring + s_ParamSize * (s_RingIndex++ % k_RingSize);
+                        IntPtr slot = s_Ring + s_ParamSize * (int)(s_RingIndex++ % k_RingSize);
                         Marshal.StructureToPtr(p, slot, false);
                         CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd)
                             .IssuePluginEventAndData(MeshShaderNative.eventFunc, MeshShaderNative.eventId, slot);

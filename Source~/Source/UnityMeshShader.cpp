@@ -230,6 +230,8 @@ constexpr uint32_t kInstancingIndirect = 2;  // CSCullInstances → ExecuteIndir
 constexpr uint32_t kDbgIndirectAsDirect = 1; // Indirect 드로우를 Direct 경로로 (컴퓨트 / ExecuteIndirect 없음, FLAG_INDIRECT 끔)
 constexpr uint32_t kDbgDummyCompute = 2;     // Indirect 가 아닌 드로우에서도 컴퓨트 루트 시그니처 / 인자 / 컬링 PSO 를 바인딩 (디스패치 없음)
 constexpr uint32_t kDbgGlobalBarrier = 4;    // 이벤트 앞뒤에 전역 UAV + aliasing 배리어
+constexpr uint32_t kDbgStatsBarriers = 16;   // 통계를 안 모으는 드로우도 통계 버퍼를 묶고 드로우마다 전환 (2026-12-24 전의 방식, 비교용)
+constexpr uint32_t kDbgNoInstanceBarriers = 32; // [실험] 플러그인 인스턴스 버퍼를 드로우마다 전환하지 않음 (업로드가 없는 프레임에서만 안전)
 constexpr uint32_t kDbgCullEveryDraw = 8;    // Indirect 의 모든 서브메시 드로우에서 컬링 CS 실행 (결과 재사용 없음)
 constexpr uint32_t kCullFlagRunCull = 1;     // 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행 (배치의 첫 서브메시)
 // 색 패스 처리량 진단 (HMS_SetPerfDiag, 2026-12-02, Shaders/MeshletPerfDiag.hlsl — Tests/msBottleneckDiag.cs). 색 종류 PSO 의 셰이더만 바꾼다
@@ -283,7 +285,7 @@ constexpr UINT kTargetDescriptors = 1024;
 // 통계 버퍼 (플러그인 소유). 예전에는 C# GraphicsBuffer 를 쓰고 Unity 가 같은 커맨드 버퍼에서 SetBufferData/AsyncReadback 으로
 // 함께 다뤘는데, 버퍼 생성 직후 첫 드로우에서 RequestResourceState(stats) 가 Unity D3D12Object::GetOrCreate → D3D12Core 에서
 // 죽었다 (2026-11-25, 재시작 후 첫 드로우 6/6 크래시, collectStats 를 끄면 2/2 정상). Unity 가 전혀 모르는 버퍼로 바꾼다.
-constexpr UINT kStatsSlots = 256;            // 슬롯 0 = 더미 (통계를 안 모을 때 바인딩)
+constexpr UINT kStatsSlots = 256;            // 슬롯 0 = 통계를 안 모음 (statsDummy 를 묶는다)
 constexpr UINT kStatsSlotBytes = 64;         // uint[16] (2026-11-27 HiZ: 32 → 64, [8] 가려진 인스턴스 [9] 되살린 인스턴스 [10] 가려진 meshlet,
                                              // 2026-12-01 [11] 거리 컬링된 인스턴스)
 constexpr UINT kStatsReadbackEntries = 4096; // readback 링 (복사 1회 = 엔트리 1개)
@@ -635,6 +637,7 @@ struct State
 
     // 통계 (플러그인 소유, Unity 상태 추적 밖). 이벤트마다 COMMON 에서 시작해 COMMON 으로 끝낸다.
     ComPtr<ID3D12Resource>       statsBuffer;      // DEFAULT, UAV, kStatsSlots × 32 B
+    ComPtr<ID3D12Resource>       statsDummy;       // DEFAULT, UAV, 64 B: 통계를 안 모으는 드로우의 u0 / 안 쓰는 u1. 셰이더가 읽고 쓰지 않는다 → 배리어 없음
     ComPtr<ID3D12Resource>       statsZero;        // UPLOAD, 32 B 의 0
     ComPtr<ID3D12Resource>       statsReadback;    // READBACK, kStatsReadbackEntries × 32 B (영구 매핑)
     const uint8_t*               statsReadbackMapped = nullptr;
@@ -1627,6 +1630,12 @@ void InitializeDevice()
     statsDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     hr = g.device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &statsDesc,
         D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g.statsBuffer));
+    if (SUCCEEDED(hr))
+    {
+        statsDesc.Width = kStatsSlotBytes;
+        hr = g.device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &statsDesc,
+            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g.statsDummy));
+    }
     D3D12_RESOURCE_DESC zeroDesc = bufferDesc;
     zeroDesc.Width = kStatsSlotBytes;
     if (SUCCEEDED(hr))
@@ -1659,12 +1668,13 @@ void InitializeDevice()
         return;
     }
     g.statsBuffer->SetName(L"UnityMeshShader Stats");
+    g.statsDummy->SetName(L"UnityMeshShader Stats Dummy");
     g.statsZero->SetName(L"UnityMeshShader Stats Zero");
     g.statsReadback->SetName(L"UnityMeshShader Stats Readback");
     {
         std::lock_guard<std::mutex> lock(g.statsMutex);
         g.statsSlotUsed.assign(kStatsSlots, 0);
-        g.statsSlotUsed[0] = 1; // 더미
+        g.statsSlotUsed[0] = 1; // 통계 없음
         g.statsHistory.assign(kStatsSlots, {});
         g.statsReadbackCursor = 0;
     }
@@ -1787,6 +1797,7 @@ void ShutdownDevice()
     g.statsReadback.Reset();
     g.statsZero.Reset();
     g.statsBuffer.Reset();
+    g.statsDummy.Reset();
     g.dispatchMeshSig.Reset();
     g.argsBuffer.Reset();
     {
@@ -3193,7 +3204,10 @@ void DrawMeshlets(const MeshletDrawParams* p)
 
     // 플러그인 소유 버퍼 (통계 / 컬링 / args) 는 Unity 상태 추적에 넣지 않는다. 이벤트마다 COMMON → ... → COMMON:
     // 버퍼는 ExecuteCommandLists 후 COMMON 으로 decay 하므로, 이벤트 시작 상태가 항상 COMMON 으로 확정된다.
-    ID3D12Resource* statsRes = g.statsBuffer.Get();
+    // 통계를 안 모으는 드로우 (기본): 셰이더가 u0 에 접근하지 않으므로 전환하지 않는 더미를 묶는다. 드로우마다 통계 버퍼를 COMMON ↔ UAV 로
+    // 바꾸면 GPU 가 앞 드로우의 셰이더가 끝나기를 기다린다 (2026-12-24). 더미는 첫 드로우에서 COMMON → UAV 로 암시적으로 승격된다
+    const bool statsBound = statsSlot != 0 || (dbg & kDbgStatsBarriers) != 0;
+    ID3D12Resource* statsRes = statsBound ? g.statsBuffer.Get() : g.statsDummy.Get();
     auto barrier = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
         D3D12_RESOURCE_BARRIER b{};
         b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -3210,10 +3224,11 @@ void DrawMeshlets(const MeshletDrawParams* p)
         cl->CopyBufferRegion(statsRes, UINT64(statsSlot) * kStatsSlotBytes, g.statsZero.Get(), 0, kStatsSlotBytes);
         transition(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
-    else
+    else if (statsBound)
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // 플러그인 인스턴스 버퍼: 컬링 CS (컴퓨트) / AS / MS / PS(틴트) 가 읽는다
-    if (pluginInstances)
+    const bool instanceBarriers = pluginInstances && (dbg & kDbgNoInstanceBarriers) == 0;
+    if (instanceBarriers)
         barrier(instances, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 
     // UnityRHI HeapHook: 우리 힙 바인딩을 "플러그인 소유"로 표시 → 끝나면 Unity 힙 복원
@@ -3403,7 +3418,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         barrier(args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
         barrier(cull, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
-    if (pluginInstances)
+    if (instanceBarriers)
         barrier(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if ((dbg & kDbgGlobalBarrier) != 0)
         globalBarrier();
@@ -3434,7 +3449,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         cl->CopyBufferRegion(g.statsReadback.Get(), UINT64(entry) * kStatsSlotBytes, statsRes, UINT64(statsSlot) * kStatsSlotBytes, kStatsSlotBytes);
         transition(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
-    else
+    else if (statsBound)
         transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
     for (ID3D12Resource* r : srvs)

@@ -10,7 +10,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>이 레이아웃으로 채우는 스냅샷 컴퓨트 (Resources).</summary>
         public const string SnapshotCompute = "MeshletUrpSnapshotU7";
         /// <summary>스냅샷 버퍼 크기 (바이트): $Globals + UnityPerDraw 를 뺀 URP cbuffer, 256 정렬.</summary>
-        public const int SnapshotSize = 144640;
+        public const int SnapshotSize = 156928;
         /// <summary>스냅샷 컴퓨트 디스패치 그룹 수 (스레드 64 개씩, 가장 긴 배열 기준).</summary>
         public const int SnapshotGroups = 64;
         /// <summary>PS 에 박힌 URP MAX_VISIBLE_LIGHTS (빌드한 프로젝트의 universal-config). UniversalRenderPipeline.maxVisibleAdditionalLights 와 같아야 한다.</summary>

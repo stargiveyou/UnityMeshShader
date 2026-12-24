@@ -139,8 +139,9 @@ per_draw_size = layouts[per_draw][0] if per_draw else 0
 
 def sampler_kind(name):
     if name == "sampler_LinearClampCompare":
-        return 2  # 비교 (역Z GREATER_EQUAL)
-    if name == "sampler_PointClamp":
+        # PCSS 판 (Unity 7): 깊이가 같으면 그림자 (GREATER). 그 밖에는 예전 그대로 GREATER_EQUAL
+        return 4 if any(b[0] == "sampler_MeshletShadowPointClamp" for b in samplers) else 2  # 비교 (역Z GREATER_EQUAL)
+    if name in ("sampler_PointClamp", "sampler_MeshletShadowPointClamp"):   # 뒤의 것 = PCSS (MeshletUrpLit.hlsl)
         return 3
     if name in ("sampler_GlossyEnvironmentCubeMap", "sampler_TrilinearClamp"):  # 뒤의 것 = URP 17.7+ 이름
         return 1  # 삼선형 Clamp
@@ -174,7 +175,7 @@ h.append("constexpr UrpSrvInfo kUrpSrvs[] = {")
 for b in srvs:
     h.append(f'    {{"{b[0]}", {b[4]}, {srv_dim(b[2])}}},')
 h.append("};")
-h.append("struct UrpSamplerInfo { const char* name; UINT reg; UINT kind; }; // kind 0 선형 Clamp, 1 삼선형 Clamp, 2 비교, 3 점 Clamp")
+h.append("struct UrpSamplerInfo { const char* name; UINT reg; UINT kind; }; // kind 0 선형 Clamp, 1 삼선형 Clamp, 2 비교, 3 점 Clamp, 4 비교 (같으면 그림자)")
 h.append("constexpr UrpSamplerInfo kUrpSamplers[] = {")
 for b in samplers:
     h.append(f'    {{"{b[0]}", {b[4]}, {sampler_kind(b[0])}}},')
@@ -281,7 +282,9 @@ k.append('#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/
 k.append("")
 # 플러그인 PS 가 스스로 선언한 전역 (_Meshlet* — URP 헤더에 없다, 2026-11-30 레이트레이싱 추가 라이트 슬롯): 컴퓨트에도 선언해야 읽을 수 있다.
 # 값은 C# 이 Shader 전역으로 설정한다.
-own = [(typ, mname, dims) for major, typ, mname, dims, moff in layouts["$Globals"][1] if mname.startswith("_Meshlet")]
+# COPY_FROM: PS 가 URP 의 StructuredBuffer 대신 읽는 배열 (플러그인은 버퍼를 걸지 못한다) → 컴퓨트가 URP 버퍼에서 채우므로 선언하지 않는다 (Unity 7 PCSS, 2026-12-24)
+COPY_FROM = {"_MeshletAdditionalLightsPCSSData": "_AdditionalLightsPCSSData"}
+own = [(typ, mname, dims) for major, typ, mname, dims, moff in layouts["$Globals"][1] if mname.startswith("_Meshlet") and mname not in COPY_FROM]
 if own:
     k.append("// 플러그인 PS 가 선언한 전역 (URP 헤더에 없음) - C# 이 Shader 전역으로 설정한다")
     for typ, mname, dims in own:
@@ -366,7 +369,7 @@ for name, base_off, size in snapshot:
         else:
             ncomp = int(a) if a else 1
             if dims:
-                k.append(f"    if (id < {count}) " + store(f"{mname}[id]", ncomp, f"{off0} + id * 16", is_bool, is_int))
+                k.append(f"    if (id < {count}) " + store(f"{COPY_FROM.get(mname, mname)}[id]", ncomp, f"{off0} + id * 16", is_bool, is_int))
             else:
                 k.append(f"    if (id == 0) " + store(mname, ncomp, f"{off0}", is_bool, is_int))
         # Unity 7 / URP 17.7+ 분기 (위 표). 기존 줄은 #else 쪽에 그대로 남긴다.

@@ -116,6 +116,7 @@ r.SetInstanceVisible(12, false);            // 숨기기
 ## 7. 그림자, SSAO, 데칼
 
 - **그림자:** URP 의 메인 / 추가 라이트 그림자를 드리우고 받습니다. `Shadow Casting` 과 `Receive Shadows` 는 MeshRenderer 의 같은 설정과 뜻이 같습니다.
+- **PCSS (Unity 7 만):** URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트는 meshlet 에도 URP 와 같은 PCSS 그림자가 나옵니다. 따로 켤 설정은 없습니다.
 - **레이트레이싱 그림자:** `Ray Tracing` 을 켜면 메인 라이트 그림자를 섀도맵 대신 레이로 계산합니다. 부드러움, 노이즈 제거 같은 전역 설정은 씬에 `Meshlet Ray Tracing Settings` 컴포넌트를 하나 두고 정합니다.
 - **SSAO:** 카메라의 URP 렌더러에 SSAO 가 있으면 자동으로 들어갑니다. 지오메트리를 한 번 더 그리므로, 필요 없는 물체는 `Screen Space Ambient Occlusion` 을 Off 로 둡니다.
 - **데칼:** Forward+ 는 URP Decal 의 DBuffer 기법만 됩니다. Deferred 는 DBuffer 와 G 버퍼 기법이 됩니다 (G 버퍼 기법은 G 버퍼에 그린 meshlet 만).
@@ -189,7 +190,7 @@ Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3
 ## 13. 아직 안 되는 것
 
 - XR, 라이트맵 / APV, 라이트 쿠키, 스키닝
-- Unity 7 의 PCSS 그림자, 이차 감쇠, 볼류메트릭 / 분석 포그
+- Unity 7 의 이차 감쇠, 볼류메트릭 / 분석 포그
 - Forward+ 의 스크린 스페이스 데칼
 - 투명 meshlet 과 URP 투명 물체를 거리순으로 섞어 그리기 (meshlet 이 먼저 그려집니다)
 - AMD / Intel GPU 와 레이트레이싱을 쓰는 6000.7.1f1 은 확인하지 않았습니다

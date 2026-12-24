@@ -1562,6 +1562,12 @@ void InitializeDevice()
             sd.ComparisonFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
             sd.MaxLOD = 0.0f;
             break;
+        case 4: // 섀도맵 비교, PCSS 를 넣은 판 (Unity 7): 깊이가 같으면 그림자 — Unity 원본과 같다 (2026-12-24 측정: 스폿 PCSS 52 → 98 dB).
+                // PCSS 필터는 추가 라이트에서 깊이를 띄우지 않아, 받는 면이 자기 깊이와 같은 단계 (D16) 로 비교되면 차이가 드러난다
+            sd.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+            sd.ComparisonFunc = D3D12_COMPARISON_FUNC_GREATER;
+            sd.MaxLOD = 0.0f;
+            break;
         case 3:
             sd.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
             break;

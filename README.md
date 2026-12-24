@@ -10,8 +10,8 @@ Unity 6.6 에는 메시 셰이더 API 가 없어서, 네이티브 플러그인 (
 
 | 항목 | 값 |
 |---|---|
-| Unity | Unity 6 은 6000.7.1f1, Unity 7 은 7000.0.0b2 를 기준으로 맞춥니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 `U67` / Unity 7 `U7`) 로 따로 둡니다. 두 버전에서 빌드와 화면을 확인했고 확인한 범위는 `CHANGELOG.md` 에 있습니다. 6000.6 이하용 파일은 1.1.0 (6000.6.9f1 에서 검증) 때의 DLL 그대로이며 이번 변경 뒤에는 실행해 보지 않았습니다. `U67` / `U7` DLL 이 없으면 `Source~/build.bat` 으로 빌드해야 URP Lit 과 밝기가 맞습니다 (Unity 7 은 직접광에 1/PI 가 추가됨) |
-| URP | 17.6 (Forward+) |
+| Unity | Unity 6 은 6000.7.1f1, Unity 7 은 7000.0.0b2 를 기준으로 맞춥니다. 빌드 결과는 세대별 (6000.6 이하 / 6000.7 `U67` / Unity 7 `U7`) 로 따로 둡니다. 두 버전에서 빌드와 화면을 확인했고 확인한 범위는 `CHANGELOG.md` 에 있습니다. **6000.6 이하는 1.2.0 부터 지원하지 않습니다**: 저장소에 남아 있는 6000.6 용 DLL 은 1.1.0 때의 것이라 C# 과 배치가 맞지 않아 그리지 않습니다 (`MeshShaderNative.TryInitialize` 가 크기 불일치로 거부). 6000.6 프로젝트에서는 1.1.0 을 쓰거나 `Source~/build.bat` 으로 직접 빌드하세요 (확인하지 않음). `U67` / `U7` DLL 이 없으면 `Source~/build.bat` 으로 빌드해야 URP Lit 과 밝기가 맞습니다 (Unity 7 은 직접광에 1/PI 가 추가됨) |
+| URP | 17.7 (Forward+) |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않습니다 |
 | GPU | Mesh Shader Tier 1 + Shader Model 6.5 (NVIDIA Turing 이후, AMD RDNA2 이후, Intel Arc). 레이트레이싱 그림자는 DXR 1.1. 검증은 RTX 3070 Ti |

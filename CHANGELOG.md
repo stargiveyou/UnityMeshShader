@@ -81,6 +81,9 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - 디퍼드 렌더러 지원: `Source~/Tests/gbufferPassTest.cs` 를 Unity 7000.0.0b2 와 6000.7.1f1 (RTX 4080) 에서 실행. 7000.0.0b2 의 최종 화면은 MeshRenderer 와 비교해
   Deferred / Deferred+ 82 dB, SSAO / GTAO 77.9 ~ 84.8 dB, 데칼 82.9 ~ 84.3 dB. HiZ 켬 / 끔, 배칭 켬 / 끔, 조명 직전의 깊이 텍스처는 다른 픽셀 0. 디버그 레이어 오류 0.
   Forward 비교 장면은 두 버전 모두 변경 전과 픽셀까지 같음 (12 개 / 10 개).
+- 서브메시마다 나눠 그리기 (`gbufferPassTest.cs` 의 split, Lit / 알파 테스트 / Unlit / 클리어코트 서브메시를 섞은 물체): MeshRenderer 와 비교해 7000.0.0b2 82.4 ~ 86.4 dB,
+  6000.7.1f1 84.5 ~ 85.2 dB (Deferred+ / Deferred, SSAO, DBuffer 데칼). HiZ 켬 / 끔, 배칭 켬 / 끔은 다른 픽셀 0, 디버그 레이어 (7000.0.0b2) 오류 0.
+  7000.0.0b2 의 값은 URP Unlit / Complex Lit 의 G 버퍼 패스를 끈 MeshRenderer 와 비교한 것이다. 켜 두면 MeshRenderer 쪽의 가장자리 픽셀 10 ~ 37 개가 달라져 54 ~ 61 dB.
 - 모션 벡터 (`PlayerTest/MeshletPlayerMotionTest.cs`, 두 버전의 Windows 플레이어): Deferred+ / Forward+ × 인스턴싱 끔 / Direct / Indirect (HiZ) / 배칭에서
   카메라, 물체, 인스턴스가 움직일 때 MeshRenderer 와 최대 0.02 픽셀 차이.
 - 디퍼드 카메라의 GPU 시간 (`Source~/Tests/gbufferPerf.cs`, RTX 4080, 카메라 전체, 점광원 0 / 64 / 200 개): G 버퍼가 Forward 보다 느린 장면은 없었다 (가장 나쁜 칸 +2 %,

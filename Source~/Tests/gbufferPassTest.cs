@@ -517,7 +517,9 @@ try
     goC.AddComponent<MeshFilter>().sharedMesh = mixed;
     var mrC = goC.AddComponent<MeshRenderer>();
     MeshletRenderer mrD = Meshlet("HMS_GBufferPass_MixedMeshlet", Meshlets(mixed), opaque, null, center, pose, 1f);
-    if (coat != null) coat.SetShaderPassEnabled("UniversalGBuffer", false); // MeshRenderer 의 두 패스 깊이가 어긋나는 픽셀을 뺀다 (F 의 기준)
+    // URP Unlit / Complex Lit 의 MeshRenderer 는 G 버퍼 패스와 Forward 패스로 두 번 그려 Unity 7 에서 가장자리 픽셀 몇십 개가 달라진다 → Forward 만 남긴다
+    unlit.SetShaderPassEnabled("UniversalGBuffer", false);
+    if (coat != null) coat.SetShaderPassEnabled("UniversalGBuffer", false);
     var parts = new List<Material> { opaque, unlit, cutout, unlit };
     mrC.renderingLayerMask = Layers;
     mrD.materials = parts;

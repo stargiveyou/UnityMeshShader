@@ -5,6 +5,7 @@
 // 와 같은 출력: 색 패스와 같은 픽셀 노멀 (공유 MeshletLitSurface 의 normalTS → MeshletLitNormalWS), 알파 클립은 일반 clip (알파 투 커버리지 없음).
 // 렌더링 레이어 (_WRITE_RENDERING_LAYERS, 2026-12-02 데칼 레이어): URP LitDepthNormalsPass 와 같이 SV_Target1 에 EncodeMeshRenderingLayer
 // (네이티브: PSMeshletDepthNormalsLayers — 프리패스가 URP 렌더링 레이어 텍스처를 두 번째 타깃으로 쓴다).
+// 알파 (_WRITE_SMOOTHNESS, 2026-12-25): URP SSR 이 읽는 스무스니스. 머티리얼이 SSR 을 껐으면 0 = 반사 없음 (URP LitDepthNormalsPass 와 같음).
 
 #include "MeshletLitForwardPass.hlsl"   // 정점 단계 / 입력 구조체 / 공유 코드
 
@@ -32,14 +33,19 @@ void MeshletLitDepthNormalsFragment(MeshletLitVaryings input
     half3x3 tangentToWorld;
     float3 normalWS = MeshletLitNormalWS(px, surfaceData.normalTS, (mat.flags & (MAT_NORMAL_MAP | MAT_DETAIL)) != 0, false, tangentToWorld);
 
+    half smoothness = 0.0;
+#if defined(_WRITE_SMOOTHNESS) && !defined(_SCREENSPACEREFLECTIONS_OFF)
+    smoothness = surfaceData.smoothness;
+#endif
+
 #if defined(_GBUFFER_NORMALS_OCT)
     // URP LitDepthNormalsPass 와 같음 (디퍼드 정확한 G 버퍼 노멀)
     float2 octNormalWS = PackNormalOctQuadEncode(normalWS);
     float2 remappedOctNormalWS = saturate(octNormalWS * 0.5 + 0.5);
     half3 packedNormalWS = PackFloat2To888(remappedOctNormalWS);
-    outNormalWS = half4(packedNormalWS, 0.0);
+    outNormalWS = half4(packedNormalWS, smoothness);
 #else
-    outNormalWS = half4(normalWS, 0.0);   // MeshletLitNormalWS 가 이미 NormalizeNormalPerPixel
+    outNormalWS = half4(normalWS, smoothness);   // MeshletLitNormalWS 가 이미 NormalizeNormalPerPixel
 #endif
 #ifdef _WRITE_RENDERING_LAYERS
     outRenderingLayers = EncodeMeshRenderingLayer();

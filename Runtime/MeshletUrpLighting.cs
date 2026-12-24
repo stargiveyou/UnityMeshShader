@@ -7,7 +7,8 @@
 //    반사 프로브 데이터가 PS 레이아웃 그대로 GraphicsBuffer 에 들어간다 → 플러그인이 CBV 로 묶는다.
 //  - UnityPerDraw: 렌더러별 (Unity 엔진이 MeshRenderer 마다 채우는 값). 라이트 프로브 / 앰비언트 SH, 렌더링 레이어, 라이트 데이터.
 //  - 카메라 텍스처: 메인 라이트 섀도맵, SSAO, 환경 큐브맵 (ReflectionProbe.defaultTexture), 추가 라이트 섀도맵,
-//    DBuffer 데칼 (2026-12-02, _DBufferTexture0..2 — 0 은 sRGB 뷰), 노출 배율 (2026-12-23, URP 17.7+ 의 Use Exposure).
+//    DBuffer 데칼 (2026-12-02, _DBufferTexture0..2 — 0 은 sRGB 뷰), 노출 배율 (2026-12-23, URP 17.7+ 의 Use Exposure),
+//    SSR / Surface Cache GI 결과 (2026-12-25, MeshletUrpFeatures.cs).
 
 using System;
 using System.Reflection;
@@ -256,6 +257,8 @@ namespace HuskyLibs.Rendering.MeshShader
             public IntPtr dbuffer0, dbuffer1, dbuffer2;
             public IntPtr exposure;             // URP 17.7+ _ExposureMultiplierTexture (1×1 RG32F, 없으면 0 — 셰이더는 urpFlags 의 노출 비트가 있을 때만 읽는다)
             public bool dbuffer0Srgb;           // _DBufferTexture0 이 sRGB 렌더 텍스처 (선형 색 공간: R8G8B8A8_SRGB)
+            public IntPtr reflection, reflectionDistance; // SSR 색 / 광선 거리 (없으면 0 — 셰이더는 urpFlags 의 SSR 비트가 있을 때만 읽는다)
+            public IntPtr irradiance;           // Surface Cache GI (Unity 7, 없으면 0 — urpFlags 의 GI 비트가 있을 때만 읽는다)
         }
 
         // Forward+ 반사 프로브 아틀라스: UniversalRenderer.m_ForwardLights (private) → ForwardLights.reflectionProbeManager (internal)
@@ -366,6 +369,10 @@ namespace HuskyLibs.Rendering.MeshShader
             Set(MeshletUrpLayout.Srv_DBufferTexture1, t.dbuffer1, k_SrvRenderBuffer);
             Set(MeshletUrpLayout.Srv_DBufferTexture2, t.dbuffer2, k_SrvRenderBuffer);
             Set(MeshletUrpLayout.Srv_ExposureMultiplierTexture, t.exposure, k_SrvRenderBuffer);
+            // SSR / Surface Cache GI (2026-12-25)
+            Set(MeshletUrpLayout.Srv_ScreenSpaceReflectionTexture, t.reflection, k_SrvRenderBuffer);
+            Set(MeshletUrpLayout.Srv_ScreenSpaceReflectionRayDistanceTexture, t.reflectionDistance, k_SrvRenderBuffer);
+            Set(MeshletUrpLayout.Srv_ScreenSpaceIrradiance, t.irradiance, k_SrvRenderBuffer);
             return block;
         }
 

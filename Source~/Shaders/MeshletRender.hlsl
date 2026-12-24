@@ -164,7 +164,7 @@ struct DrawData
     float  detailAlbedoMapScale;  // _DetailAlbedoMapScale (_DETAIL_SCALED)
     float  detailNormalMapScale;  // _DetailNormalMapScale
     uint   fogMode;               // 0 없음, 1 Linear, 2 Exp, 3 Exp2 (URP FOG_* 키워드 대신 런타임 분기)
-    uint   urpFlags;              // bit4 = 메인 라이트 그림자를 레이트레이싱 텍스처에서 (MeshletUrpLit.hlsl URP_FLAG_RT_SHADOW). bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 이 카메라에 추가 라이트가 있다 (2026-11-27)
+    uint   urpFlags;              // bit4 = 메인 라이트 그림자를 레이트레이싱 텍스처에서 (MeshletUrpLit.hlsl URP_FLAG_RT_SHADOW). bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 이 카메라에 추가 라이트가 있다 (2026-11-27). 나머지는 C# MeshletDrawData.k_UrpFlag*
     // ---- Meshlet LOD (2026-11-26 M8-2). lodScale == 0 이면 LOD 선택 없음 (디스패치 범위가 레벨 0 뿐) ----
     float3 lodCameraPos;          // LOD 기준 카메라 위치 (월드). 색 / 모션 벡터 / 그림자 패스 모두 그 카메라의 값 → 같은 컷
     float  lodScale;              // 화면 높이 × P[1][1] / 2 / τ(픽셀) — 투영 오차(픽셀) / τ = error × lodScale / 거리
@@ -1750,23 +1750,41 @@ float2 MeshletParallaxUV(VertexOut v, float2 uv)
 // 깊이-노멀 프리패스의 출력 (2026-12-24): 노멀 그대로 (SNorm 텍스처). Deferred 렌더러의 Accurate G-buffer Normals 면 (D.urpFlags bit9 =
 // MeshletUrpLit.hlsl URP_FLAG_GBUFFER_NORMALS_OCT) 노멀 텍스처가 UNorm 이라 URP 의 옥타헤드럴 인코딩 (core Packing.hlsl 의 PackNormalOctQuadEncode →
 // PackFloat2To888) 과 같은 값으로 쓴다. 이 파일은 URP 셰이더를 include 하지 않으므로 식을 옮겼다.
-float4 DepthNormalsOutput(float3 normalWS)
+float4 DepthNormalsOutput(float3 normalWS, float smoothness)
 {
     if ((D.urpFlags & 512u) == 0u)
-        return float4(normalWS, 0.0);
+        return float4(normalWS, smoothness);
     float3 n = normalWS * rcp(max(dot(abs(normalWS), 1.0), 1e-6));
     float t = saturate(-n.z);
     float2 oct = n.xy + float2(n.x >= 0.0 ? t : -t, n.y >= 0.0 ? t : -t);
     uint2 i = (uint2)(saturate(oct * 0.5 + 0.5) * 4095.5);
     uint2 hi = i >> 8;
     uint2 lo = i & 255u;
-    return float4(float3(lo, hi.x | (hi.y << 4)) / 255.0, 0.0);
+    return float4(float3(lo, hi.x | (hi.y << 4)) / 255.0, smoothness);
+}
+
+// 노멀 텍스처의 알파 (2026-12-25): SSR 이 켜진 카메라 (D.urpFlags bit13 = URP _WRITE_SMOOTHNESS) 는 URP SSR 이 읽는 스무스니스, 아니면 0.
+// 식 = URP LitDepthNormalsPass.hlsl. 머티리얼이 SSR 을 껐으면 (bit12 = _SCREENSPACEREFLECTIONS_OFF) 와 Unlit 은 URP 처럼 0 (반사 없음).
+// 커스텀 셰이더는 슬롯의 의미가 셰이더마다 다르므로 머티리얼의 _Smoothness 값을 쓴다. uv = 타일링 (+ 패럴랙스) 을 적용한 UV
+float MeshletPrepassSmoothness(float2 uv)
+{
+    uint mf = D.materialFlags;
+    if ((D.urpFlags & (4096u | 8192u)) != 8192u || (mf & MAT_UNLIT) != 0)
+        return 0.0;
+    float smoothness = D.smoothness;
+    if (MeshletShaderId() != 0u)
+        return smoothness;
+    if ((mf & MAT_SMOOTHNESS_ALBEDO) != 0)   // 베이스 맵의 알파 (_BaseColor 의 알파는 곱하지 않는다)
+        return smoothness * ((mf & MAT_BASE_MAP) != 0 ? SampleMaterialTexture(BaseMap, TEX_BASE, uv).a : 1.0);
+    if ((mf & MAT_METALLIC_MAP) != 0)        // 메탈릭 / 스페큘러 맵의 알파
+        smoothness *= SampleMaterialTexture(MetallicGlossMap, TEX_METALLIC, uv).a;
+    return smoothness;
 }
 
 float4 DepthNormalsShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace)
 {
     float2 uv = MeshletParallaxUV(v, v.uv * D.baseMapST.xy + D.baseMapST.zw);
-    return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace));
+    return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), MeshletPrepassSmoothness(uv));
 }
 
 float4 DepthNormalsShadeAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace)
@@ -1779,7 +1797,7 @@ float4 DepthNormalsShadeAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary, b
         bool parallax = MeshletShaderId() == 0u && (D.materialFlags & MAT_PARALLAX) != 0;
         clip((parallax ? SampleBase(uv).alpha : MeshletAlpha(v.uv)) - D.alphaCutoff);
     }
-    return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace));
+    return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), MeshletPrepassSmoothness(uv));
 }
 
 float4 PSMeshletDepthNormals(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target

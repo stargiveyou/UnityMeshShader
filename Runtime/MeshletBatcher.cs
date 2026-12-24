@@ -145,7 +145,10 @@ namespace HuskyLibs.Rendering.MeshShader
             MeshletRayTracing.BeginCamera(camera);
             MeshletHiZ.BeginCamera(camera); // HiZ 오클루전 (2026-11-27): 이번 카메라의 빌드 번호 — 렌더러 BeginCamera 가 참여
             if (s_Renderers.Count > 0)
+            {
                 MeshletDecals.BeginCamera(camera); // DBuffer 데칼 (2026-12-02): 보이는 데칼 깊이 — 렌더러 BeginCamera 가 프리패스 판단에 쓴다
+                MeshletUrpFeatures.BeginCamera(camera); // SSR / Screen Space Shadows / Surface Cache GI (2026-12-25): 프리패스 / 모션 벡터 판단
+            }
             // URP Lit 셰이딩 (2026-11-26): 카메라당 URP 전역 값 스냅샷을 모든 meshlet 색 패스보다 먼저 (가장 이른 passEvent 에 먼저 넣는다)
             bool urp = false;
             var urpEvent = RenderPassEvent.AfterRendering;

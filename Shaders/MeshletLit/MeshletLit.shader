@@ -53,6 +53,8 @@ Shader "HuskyWork/Meshlet Lit"
         // 스페큘러 하이라이트 / 환경 반사 끄기 (URP Lit 과 같은 이름, 0 → _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF)
         [ToggleOff] _SpecularHighlights("Specular Highlights", Float) = 1.0
         [ToggleOff] _EnvironmentReflections("Environment Reflections", Float) = 1.0
+        // SSR 받기 끄기 (URP Lit 과 같은 이름, 0 → _SCREENSPACEREFLECTIONS_OFF, 2026-12-25)
+        [ToggleOff] _ScreenSpaceReflections("Screen Space Reflections", Float) = 1.0
 
         // 클리어코트 (URP Complex Lit 과 같은 이름 → _CLEARCOAT / _CLEARCOATMAP)
         [ToggleUI] _ClearCoat("Clear Coat", Float) = 0.0
@@ -120,6 +122,7 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma shader_feature_local_fragment _ _ALPHAPREMULTIPLY_ON _ALPHAMODULATE_ON
             #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
             #pragma shader_feature_local_fragment _ENVIRONMENTREFLECTIONS_OFF
+            #pragma shader_feature_local_fragment _SCREENSPACEREFLECTIONS_OFF
             #pragma shader_feature_local_fragment _ _CLEARCOAT _CLEARCOATMAP
 
             // URP 전역 키워드: 네이티브 PS 가 지원하는 것만 (Source~/Shaders/MeshletUrpKeywords.hlsl — 네이티브는 상위 집합으로 고정하고
@@ -135,6 +138,10 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma multi_compile_fragment _ _SHADOWS_PCSS   // Unity 7 내장 PCSS (2026-12-24, 네이티브: 고정 + 라이트 값으로 판정). Unity 6 URP 에는 없다
             #endif
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_REFLECTION   // SSR (2026-12-25, 네이티브: 런타임 판정)
+            #if UNITY_VERSION >= 70000000
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE   // Unity 7 Surface Cache GI (2026-12-25, 네이티브: 런타임 판정). Unity 6 URP 에는 없다
+            #endif
             #pragma multi_compile _ _LIGHT_LAYERS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile_fragment _ _EXPOSURE   // Unity 6.7 / 7 Use Exposure (2026-12-23, 네이티브: 고정 + 런타임 판정)
@@ -177,12 +184,17 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma shader_feature_local_fragment _SPECULAR_SETUP
             #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
             #pragma shader_feature_local_fragment _ENVIRONMENTREFLECTIONS_OFF
+            #pragma shader_feature_local_fragment _SCREENSPACEREFLECTIONS_OFF
 
             // URP 전역 키워드: URP Lit 의 GBuffer 패스 중 ForwardLit 이 지원하는 기능만. 직접광 / 그림자 / SSAO / 포그는 URP 가 Deferred 조명에서 계산한다.
             // _REFLECTION_PROBE_ATLAS 는 URP Lit 처럼 선언하지 않는다 (선언하지 않으면 URP 가 클러스터에서 늘 아틀라스를 쓴다)
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
             #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_REFLECTION   // SSR (2026-12-25, 네이티브: 런타임 판정)
+            #if UNITY_VERSION >= 70000000
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE   // Unity 7 Surface Cache GI (2026-12-25, 네이티브: 런타임 판정). Unity 6 URP 에는 없다
+            #endif
             #pragma multi_compile_fragment _ _EXPOSURE
             #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
             // G 버퍼 구성 (타깃 수 / 번호 / 노멀 인코딩): URP GBufferCommon.hlsl 이 이 키워드들로 정한다
@@ -266,6 +278,11 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
             #pragma shader_feature_local _ALPHATEST_ON
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma shader_feature_local_fragment _METALLICSPECGLOSSMAP
+            #pragma shader_feature_local_fragment _SPECULAR_SETUP
+            #pragma shader_feature_local_fragment _SCREENSPACEREFLECTIONS_OFF
+            // SSR 이 켜지면 URP 가 노멀 텍스처의 알파에 매끄러움을 요구한다 (2026-12-25)
+            #pragma multi_compile_fragment _ _WRITE_SMOOTHNESS
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             // 렌더링 레이어 (데칼 레이어, 2026-12-02 — 네이티브 프리패스도 URP 렌더링 레이어 텍스처에 쓴다)
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"

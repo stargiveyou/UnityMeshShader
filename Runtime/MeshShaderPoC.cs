@@ -67,6 +67,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (data == null || data.scriptableRenderer == null)
                 return;
             m_Pass.renderPassEvent = passEvent;
+            m_Pass.requiresIntermediateTexture = MeshletUrpFeatures.CanUseIntermediateTexture(data.scriptableRenderer); // 화면에 바로 그리는 카메라 (2026-12-25)
             data.scriptableRenderer.EnqueuePass(m_Pass);
         }
 

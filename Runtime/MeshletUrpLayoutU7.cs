@@ -62,6 +62,9 @@ namespace HuskyLibs.Rendering.MeshShader
         public const int Srv_DBufferTexture0 = 8; // 2d
         public const int Srv_DBufferTexture1 = 9; // 2d
         public const int Srv_DBufferTexture2 = 10; // 2d
+        public const int Srv_ScreenSpaceReflectionTexture = -1; // 이 URP 에 없음
+        public const int Srv_ScreenSpaceReflectionRayDistanceTexture = -1; // 이 URP 에 없음
+        public const int Srv_ScreenSpaceIrradiance = -1; // 이 URP 에 없음
     }
 }
 #endif

@@ -16,7 +16,7 @@
 //               (_NORMALMAP / _METALLICSPECGLOSSMAP / _OCCLUSIONMAP / _EMISSION) 텍스처가 비어 있으면 셰이더 기본 텍스처(white / bump)를 쓴다.
 //               _SPECULAR_SETUP (_SpecColor, _SpecGlossMap), _DETAIL_MULX2 / _DETAIL_SCALED (_DetailMask / _DetailAlbedoMap / _DetailNormalMap),
 //               _PARALLAXMAP (_ParallaxMap, _Parallax — 2026-12-02)
-//               _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF, Complex Lit 클리어코트 _CLEARCOAT / _CLEARCOATMAP (_ClearCoatMask /
+//               _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF / _SCREENSPACEREFLECTIONS_OFF, Complex Lit 클리어코트 _CLEARCOAT / _CLEARCOATMAP (_ClearCoatMask /
 //               _ClearCoatSmoothness / _ClearCoatMap) — 2026-12-02 ("Universal Render Pipeline/Complex Lit" 도 URP Lit 경로)
 //   투명 (2026-12-02): _Surface 1 또는 렌더 큐 > 2500 → Transparent 플래그 + 블렌드 (_SrcBlend / _DstBlend / _SrcBlendAlpha / _DstBlendAlpha /
 //               _BlendOp / _ZWrite, 없으면 알파 블렌드 · 깊이 쓰기 끔), _ALPHAPREMULTIPLY_ON / _ALPHAMODULATE_ON. 렌더러가 투명 패스에서 그린다
@@ -48,6 +48,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public float clearCoatMask, clearCoatSmoothness;   // Complex Lit 클리어코트 (_ClearCoatMask / _ClearCoatSmoothness, 2026-12-02)
         public bool receiveShadows;   // 메인 라이트 그림자를 받는가 (URP _ReceiveShadows / _RECEIVE_SHADOWS_OFF)
         public bool alphaToMask;      // 알파 클립 + 렌더 상태 AlphaToMask (MSAA 에서 알파 투 커버리지, URP Lit 색 패스)
+        public bool screenSpaceReflectionsOff;   // SSR 을 받지 않음 (URP Lit _SCREENSPACEREFLECTIONS_OFF, 2026-12-25)
         public Texture baseMap, normalMap, metallicGlossMap, occlusionMap, emissionMap;
         public Texture detailMask, detailAlbedoMap, detailNormalMap;   // URP Lit 디테일
         public Texture parallaxMap;       // URP Lit _ParallaxMap (슬롯 8, 2026-12-02)
@@ -434,6 +435,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (kind != null && kind.urpLit)
                 ReadUrpLit(m, ref info, ref flags, linear);
 
+            info.screenSpaceReflectionsOff = m.IsKeywordEnabled("_SCREENSPACEREFLECTIONS_OFF"); // URP Lit / Shader Graph Lit
             info.flags = flags;
             // 등록된 커스텀 셰이더: 위의 공통 값 (표준 이름으로 읽은 것 — URP 조명을 못 쓸 때의 근사 PS 가 쓴다) 위에
             // 그 셰이더의 read 가 텍스처 슬롯 / 파라미터 / 플래그를 채운다. 표면 계산은 Custom/<이름>.hlsl

@@ -215,12 +215,12 @@ void CSMeshletUrpSnapshot(uint id : SV_DispatchThreadID)
     }
     if (id == 0) _MeshletUrpSnapshot.Store(6336, asuint(_MainLightCookieTextureFormat));
     if (id == 0) _MeshletUrpSnapshot.Store(6340, asuint(_AdditionalLightsCookieAtlasTextureFormat));
-#if UNITY_VERSION >= 70000000 // Unity 7 URP: float4[] (yzw 패딩) 선언 → .x
+#if UNITY_VERSION >= 60070000 // Unity 6000.7 / 7 URP: float4[] (yzw 패딩) 선언 → .x
     if (id < 8) _MeshletUrpSnapshot.Store(6352 + id * 16, asuint(_AdditionalLightsCookieEnableBits[id].x));
 #else
     if (id < 8) _MeshletUrpSnapshot.Store(6352 + id * 16, asuint(_AdditionalLightsCookieEnableBits[id]));
 #endif
-#if UNITY_VERSION >= 70000000 // Unity 7 URP: float4[] (yzw 패딩) 선언 → .x
+#if UNITY_VERSION >= 60070000 // Unity 6000.7 / 7 URP: float4[] (yzw 패딩) 선언 → .x
     if (id < 256) _MeshletUrpSnapshot.Store(6480 + id * 16, asuint(_AdditionalLightsLightTypes[id].x));
 #else
     if (id < 256) _MeshletUrpSnapshot.Store(6480 + id * 16, asuint(_AdditionalLightsLightTypes[id]));

@@ -254,10 +254,9 @@ def store(expr, ncomp, base, is_bool, is_int):
 # (URP 17.7.0, 2026-11-25) 헤더로 이 컴퓨트를 FXC / DXC 컴파일해 확인했다: master 가 Unity 7 의 두 에러 (VertexPositionInputs,
 # urp_ReflProbes_Count) 를 그대로 재현하고, 그것을 고치면 FXC 가 아래 float4 배열에서 다시 멈춘다.
 # Unity 6 (6000.x) 출력은 기존 그대로 두고 (#else 쪽), Unity 7 에서만 다른 줄을 쓴다.
-UNITY7 = "UNITY_VERSION >= 70000000"
 # Unity 7 URP 에서 없어진 전역. PS 는 URP 17.6 에서도 선언만 있고 읽지 않는다 → Unity 7 에서는 복사하지 않는다.
 UNITY7_REMOVED = {"urp_ReflProbes_Count"}
-# Unity 7 URP 가 float[N] 을 float4[N] (yzw 패딩, 레지스터 레이아웃 동일) 으로 선언한다 (LightCookieInput.hlsl).
+# Unity 6000.7 / 7 의 URP 가 float[N] 을 float4[N] (yzw 패딩, 레지스터 레이아웃 동일) 으로 선언한다 (LightCookieInput.hlsl).
 # FXC 는 Store(uint, uint4) 를 받지 않으므로 .x 로 읽는다 (스칼라에도 .x 스위즐이 되어 GLES3 의 float[N] 선언에도 맞다).
 UNITY7_SCALAR_X = {"_AdditionalLightsLightTypes", "_AdditionalLightsCookieEnableBits"}
 # Forward+ 클러스터 버퍼: URP 17.7+ 는 D3D 등에서 cbuffer float4[] 대신 StructuredBuffer<uint> 로 바뀌었고 LoadZBin / LoadTileWord
@@ -328,7 +327,7 @@ for name, base_off, size in snapshot:
             if b or a or len(dims) != 1:
                 sys.exit(f"urp_bindings: UNITY7_SCALAR_X expects a scalar array: {typ} {mname}")
             new = [f"    if (id < {count}) " + store(f"{mname}[id].x", 1, f"{off0} + id * 16", is_bool, is_int)]
-            k[first:] = gated(UNITY7, "Unity 7 URP: float4[] (yzw 패딩) 선언 → .x", new, old)
+            k[first:] = gated("UNITY_VERSION >= 60070000", "Unity 6000.7 / 7 URP: float4[] (yzw 패딩) 선언 → .x", new, old)
         elif mname in CLUSTER_LOADERS:
             if typ != "float4" or len(dims) != 1:
                 sys.exit(f"urp_bindings: cluster buffer {mname} expected float4[N], got {typ}{dims}")

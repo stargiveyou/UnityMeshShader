@@ -70,6 +70,7 @@ var log = new StringBuilder();
 var csv = new StringBuilder("content,view,mode,rep,color_p10,color_mean,build_p10,post_p10,camera_p10\n");
 var temps = new List<Object>();
 var disabledCams = new List<Camera>();
+var samplers = new List<ProfilingSampler>();
 ulong fails0 = MeshShaderNative.failCount;
 string[] modeNames = { "0 HiZ 끔", "1 지금 HiZ", "2 meshlet HiZ", "3 판정만", "4 AS 만 (HiZ 끔)" };
 string[] viewNames = { "overview", "aerial", "ground" };
@@ -254,6 +255,8 @@ UnityEngine.Profiling.Recorder Rec(string name)
     return rec;
 }
 string camSampler = "UniversalRenderPipeline.RenderSingleCameraInternal: " + cam.name;
+// Recorder.Get 이 먼저 이름을 등록하면 GPU 시간이 0 으로 나온다 → GPU 샘플러를 먼저 만든다 (2026-12-24 첫 실행에서 확인)
+foreach (string n in new[] { "Meshlet HiZ Build", "Meshlet HiZ Post", camSampler }) samplers.Add(new ProfilingSampler(n));
 var samples = new List<double>[4]; for (int i = 0; i < 4; i++) samples[i] = new List<double>();
 var results = new Dictionary<(int c, int v, int m), List<double[]>>();
 var stats = new Dictionary<(int c, int v, int m), uint[]>();

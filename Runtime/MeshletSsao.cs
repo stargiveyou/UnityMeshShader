@@ -148,12 +148,12 @@ namespace HuskyLibs.Rendering.MeshShader
                 return VolumeSource.None; // 17.6: 재정의가 없으면 기능의 설정을 쓴다
             active = (bool)s_VolumeIsActive.Invoke(volume, null);
             ssaoMode = (bool)(s_VolumeIsSsaoMode ?? s_VolumeIsStandardMode).Invoke(volume, null);
-            if (s_VolumeIntensity.GetValue(volume) is not VolumeParameter<float> i || s_VolumeRadius.GetValue(volume) is not VolumeParameter<float> r ||
-                s_VolumeFalloff.GetValue(volume) is not VolumeParameter<float> f)
+            // 이 프로퍼티들은 VolumeParameter 가 아니라 값을 돌려준다
+            if (s_VolumeIntensity.GetValue(volume) is not float i || s_VolumeRadius.GetValue(volume) is not float r || s_VolumeFalloff.GetValue(volume) is not float f)
                 return VolumeSource.Failed;
-            intensity = i.value;
-            radius = r.value;
-            falloff = f.value;
+            intensity = i;
+            radius = r;
+            falloff = f;
             return VolumeSource.Volume;
         }
 

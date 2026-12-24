@@ -46,7 +46,7 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - **추가 라이트 (점 / 스폿) 그림자 드리우기**: URP 17.7 이 섀도 패스를 `UniversalShadowData.shadowPassGroup` 으로 옮기고 필드 이름을 바꿔
   (`m_ShadowPassMode`, `m_RenderTargetWidth/Height`) meshlet 그림자가 경고 없이 꺼지던 것.
 - **SSAO 프리패스**: URP 17.7 은 렌더러 기능의 설정 대신 볼륨 (`ScreenSpaceAmbientOcclusionVolumeOverride`) 만 본다. 켜짐 / 깊이 제한을 볼륨에서 읽는다
-  (GTAO 는 깊이 제한 없음).
+  (GTAO 는 깊이 제한 없음). 볼륨 프로퍼티가 `VolumeParameter` 가 아니라 값을 돌려주는데 잘못 읽어, 강도를 0 으로 둬도 프리패스를 깊이 제한 없이 넣던 것도 고쳤다.
 - **URP Lit PS**: URP 17.7 헤더로 컴파일되지 않던 것. 17.7 부터는 옮겨 적은 식 대신 URP `UniversalFragmentPBR` 를 직접 불러 1/PI 정규화처럼 URP 가 바꾼 식을 따른다.
   수신 노멀 바이어스 (Unity 7 새 프로젝트의 기본값) 도 적용. 17.6 으로 컴파일한 결과는 그대로.
 - 스냅샷 컴퓨트가 Unity 6.7 에서 `VertexPositionInputs` 로 실패하던 것.

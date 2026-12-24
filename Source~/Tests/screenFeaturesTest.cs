@@ -634,7 +634,7 @@ try
             Save(label + "_E_without_GI", without); Save(label + "_F_receive_only", receiveOnly); Save(label + "_G_none", none); Save(label + "_H_LOD_asset", lod);
         }
         goB.SetActive(false);
-        Check(Hidden().Count == 0, $"Surface Cache GI: hidden MeshRenderers left after the renderer was turned off {Hidden().Count}");
+        Check(Hidden().Count == 0 && GameObject.Find("Meshlet Surface Cache GI (auto)") == null, $"Surface Cache GI: hidden MeshRenderers left after the renderer was turned off {Hidden().Count}");
     }
 #else
     Note("meshlets take Surface Cache GI in Unity 7 only");

@@ -6,7 +6,9 @@
 //
 // - 짝의 메시는 meshlet 에셋에서 만든다 (원본 메시는 에디터 전용 참조라 플레이어에 없다). LOD 에셋이면 오차가 크기의 k_ErrorRatio 이하인 컷이라 삼각형이 적다.
 //   에셋마다 한 벌을 렌더러들이 공유한다.
-// - 짝은 씬의 루트에 두고 저장하지 않는다 (HideAndDontSave). Surface Cache GI 가 켜진 카메라가 처음 그릴 때 만들고, 렌더러가 꺼지면 지운다.
+// - 짝은 저장하지 않는다 (DontSave). Surface Cache GI 가 켜진 카메라가 처음 그릴 때 만들고, 렌더러가 꺼지면 지운다.
+//   Hierarchy 에서 숨기면 (HideInHierarchy) 안 된다: URP 의 수집 (ObjectDispatcher 의 SceneObjects) 에서 빠진다. 부모만 숨겨도 같다 (7000.0.0b2 에서 확인).
+//   그래서 보이는 루트 오브젝트 하나 (k_RootName) 아래에 모은다.
 // - GPU 인스턴싱 렌더러는 넣지 않는다 (인스턴스마다 GameObject 가 필요하다).
 // - 머티리얼에 Meta 패스가 없으면 URP 가 그 서브메시를 뺀다 (MeshRenderer 와 같다).
 // - 레이트레이싱 그림자 (MeshletRayTracing) 의 가속 구조에는 meshlet 이 이미 있으므로 짝은 rayTracingMode = Off 로 뺀다.
@@ -25,6 +27,9 @@ namespace HuskyLibs.Rendering.MeshShader
     {
         /// <summary>LOD 에셋에서 짝의 메시로 쓰는 컷의 허용 오차 (에셋 바운딩 구 반지름에 대한 비율).</summary>
         const float k_ErrorRatio = 0.0025f;
+
+        const string k_RootName = "Meshlet Surface Cache GI (auto)";
+        const HideFlags k_HideFlags = HideFlags.DontSave | HideFlags.NotEditable;
 
         /// <summary>에셋 하나에서 만든 메시 (렌더러들이 공유, 참조 수로 지운다).</summary>
         internal sealed class SharedMesh
@@ -47,6 +52,8 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         static readonly Dictionary<MeshletAsset, SharedMesh> s_Meshes = new Dictionary<MeshletAsset, SharedMesh>();
+        static GameObject s_Root; // 모든 짝의 부모 (짝이 하나도 없으면 지운다)
+        static int s_ProxyCount;
 
         /// <summary>MeshletBatcher.OnBeginCamera: 렌더러의 짝을 지금 상태에 맞춘다. active = 이 카메라에서 Surface Cache GI 가 돈다.</summary>
         internal static void Sync(MeshletRenderer r, ref Proxy proxy, bool active)
@@ -96,13 +103,13 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             if (proxy == null)
                 return;
-            if (proxy.gameObject != null)
-            {
-                proxy.gameObject.SetActive(false); // 플레이 중의 Destroy 는 프레임 끝에 지운다 -> 이번 프레임부터 빠지게
-                CoreUtils.Destroy(proxy.gameObject);
-            }
+            Remove(proxy.gameObject);
             ReleaseMesh(proxy.shared);
             proxy = null;
+            if (--s_ProxyCount > 0)
+                return;
+            Remove(s_Root);
+            s_Root = null;
         }
 
         // 프리팹 미리보기 등의 렌더러: 짝은 활성 씬에 생기므로 본 씬의 GI 에 섞이지 않게 뺀다 (URP 도 그런 MeshRenderer 를 뺀다)
@@ -115,9 +122,21 @@ namespace HuskyLibs.Rendering.MeshShader
 #endif
         }
 
+        static void Remove(GameObject go)
+        {
+            if (go == null)
+                return;
+            go.SetActive(false); // 플레이 중의 Destroy 는 프레임 끝에 지운다 -> 이번 프레임부터 빠지게
+            CoreUtils.Destroy(go);
+        }
+
         static Proxy Create(MeshletRenderer r, SharedMesh shared)
         {
-            var go = new GameObject("Meshlet Surface Cache GI") { hideFlags = HideFlags.HideAndDontSave, layer = r.gameObject.layer };
+            if (s_Root == null)
+                s_Root = new GameObject(k_RootName) { hideFlags = k_HideFlags };
+            s_ProxyCount++;
+            var go = new GameObject("Meshlet Surface Cache GI") { hideFlags = k_HideFlags, layer = r.gameObject.layer };
+            go.transform.SetParent(s_Root.transform, false);
             go.AddComponent<MeshFilter>().sharedMesh = shared.mesh;
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.forceRenderingOff = true;
@@ -126,7 +145,6 @@ namespace HuskyLibs.Rendering.MeshShader
             renderer.lightProbeUsage = LightProbeUsage.Off;
             renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
             renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
-            renderer.allowOcclusionWhenDynamic = false;
             renderer.rayTracingMode = RayTracingMode.Off;
             var proxy = new Proxy { gameObject = go, renderer = renderer, shared = shared, materials = new Material[shared.submeshes.Length] };
             renderer.sharedMaterials = proxy.materials;
@@ -134,7 +152,7 @@ namespace HuskyLibs.Rendering.MeshShader
             return proxy;
         }
 
-        // 짝은 루트에 있으므로 위치 / 회전 / 스케일로 나눠 옮긴다 (부모의 비균등 스케일 + 회전이 만든 기울임은 근사)
+        // 부모 (s_Root) 는 원점에 있으므로 위치 / 회전 / 스케일로 나눠 옮긴다 (부모의 비균등 스케일 + 회전이 만든 기울임은 근사)
         static void Place(Proxy proxy, Transform source)
         {
             Transform t = proxy.gameObject.transform;

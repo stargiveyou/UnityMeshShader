@@ -108,6 +108,14 @@
 - **Meshlet Lit / Unlit 셰이더** (`gbufferLitTest.cs` / `gbufferPassTest.cs`, 7000.0.0b2 / 6000.7.1f1, RTX 4080): URP Lit MeshRenderer 와 셰이더만 바꾼 MeshRenderer 의 최종 화면이
   Deferred+ / Deferred / Forward+ 에서 99.0 dB (같음), 알파 테스트는 98.7 dB 이상. 고치기 전 (7000.0.0b2) 은 Deferred+ 5.4 ~ 12.8 dB, Forward+ 알파 테스트 47.4 / 48.9 dB. 두 버전에서 모든 패스가 알파 테스트 켬 / 끔으로 컴파일된다.
   클리어코트를 켠 Meshlet Lit 은 Complex Lit 과 25.0 / 25.9 dB (아래 알려진 문제).
+- **URP 화면 공간 기능과 백버퍼 카메라** (`screenFeaturesTest.cs`, 저장소의 `U7` / `U67` DLL, 7000.0.0b2 / 6000.7.1f1, RTX 4080): MeshRenderer 와 비교한 최종 화면. 두 버전 모두 통과, 네이티브 실패 0.
+  - 화면에 바로 그리는 카메라 65 dB 이상. SSR 은 MSAA 없이 65 dB 이상 (Before / After Opaque, Forward+ / Deferred+ / Deferred, 시간 필터, 접촉 하드닝), MSAA 4x 는 70.0 / 71.6 dB,
+    MSAA 4x + After Opaque 는 46.1 / 45.2 dB (가장자리와 바닥 반사의 점 무늬). HiZ 를 켜고 끈 화면은 SSR 이 있어도 픽셀까지 같다.
+  - Screen Space Shadows: Deferred+ / Deferred 65 dB 이상 (그림자 거리 4 m 포함), Forward+ 57.4 / 55.7 dB.
+  - Surface Cache GI (7000.0.0b2): 54.7 dB (Forward+), 53.1 dB (Deferred+). MeshRenderer 를 두 번 그린 것끼리도 53.0 / 53.4 dB 다. 간접광을 받기만 하면 41.4 / 41.0 dB, LOD 에셋은 49.4 / 51.3 dB.
+  - Meta 패스의 출력은 URP Lit / Unlit 과 같다 (머티리얼 11 개, 두 버전). Meshlet Lit 의 Meta 변형 192 개가 모두 컴파일된다.
+  - `gbufferPassTest.cs`, `hizMeshletTest.cs` (두 버전), 플레이어의 모션 벡터 (7000.0.0b2, SSR 렌더러 2 개 포함, 최대 0.020 픽셀 차이) 통과. D3D12 디버그 레이어 (7000.0.0b2) 오류 0.
+  - 빌드한 플레이어의 Surface Cache GI 와 이 기능들의 GPU 시간은 확인하지 않았다.
 
 ### 알려진 문제
 - Indirect 인스턴싱 렌더러가 많은 장면은 여전히 느리다 (위 표: 같은 배치가 Direct 0.58 ms, Indirect 6.95 ms). 자동 배칭도 Indirect 를 쓰지만 렌더러들을 드로우 몇 개로 묶어 영향이 작을 것으로 본다 (재지 않았다).

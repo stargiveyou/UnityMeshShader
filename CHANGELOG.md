@@ -43,7 +43,8 @@
 - **Unity 7 내장 PCSS 그림자** (2026-12-24): URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트에 URP 와 같은 필터를 쓴다 (주광 / 스폿 / 포인트). 에셋에서 끄면 예전 필터 그대로. `U7` DLL 을 다시 빌드했다.
   - Unity 6 (6000.x) 에는 적용하지 않는다: 셰이더 `UNITY_VERSION >= 70000000` (`MeshletUrpKeywords.hlsl` 한 곳), C# `UNITY_7000_0_OR_NEWER`. 6000.7.1f1 로 빌드한 셰이더 90 개는 적용 전과 바이트까지 같아 `U67` DLL 은 그대로 둔다.
   - `U7` 의 섀도맵 비교를 Unity 와 같은 GREATER (깊이가 같으면 그림자) 로 바꿨다 (PCSS 를 꺼도 적용). GREATER_EQUAL 이면 스폿 라이트 PCSS 의 반그림자가 원본보다 밝다.
-  - 원본 MeshRenderer 와 비교 (7000.0.0b2, URP Lit 평면, Forward+ / Deferred+, 캐스케이드 1 / 4 / 스폿 / 포인트): PCSS 켬 84 dB 이상, 끔 90 dB 이상, D3D12 디버그 레이어 오류 0. GPU 시간은 재지 않았다.
+  - 원본 MeshRenderer 와 비교 (7000.0.0b2, URP Lit 평면, Forward+ / Deferred+, 캐스케이드 1 / 4 / 스폿 / 포인트): PCSS 켬 84 dB 이상, 끔 90 dB 이상, D3D12 디버그 레이어 오류 0. 드로우별 배리어를 없앤 코드와 합친 `U7` DLL 로 다시 잰 값도 같다 (켬 84.6 dB, 끔 90.8 dB 이상).
+  - GPU 시간 (RTX 4080, 1920x1080, Forward+, Gate 60 개 + 주광 그림자, 카메라 전체): 끔 약 0.43 ms, 켬 약 0.57 ms (+0.13 ~ 0.16 ms). 측정이 흔들려 다섯 번 중 앞의 세 번만 쓴 대략의 값이다.
   - `U7` DLL 은 URP 예제의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있는 프로젝트에서 빌드해야 한다. 없으면 빌드는 되지만 VegetationSSS 의 추가 라이트 산란이 빠진다.
 - `MeshletVertexPacking.enabled` (기본 켬): 실행 중에 끄면 예전 48 bytes 정점으로 다시 올린다 (비교 / 진단용).
 - `Source~/Tests/msBottleneckDiag.cs`: 변형 번호 + 200 = 압축 끔. `variants=0,200` 이면 같은 세션에서 GPU 시간, 버퍼 크기, 화면 차이를 비교한다.
@@ -83,6 +84,8 @@
   Indirect 의 차이는 측정 오차 안이다. 6000.7.1f1 의 Cliff 는 편차가 컸다 (통계만 끔 6.2 ~ 10.9 ms).
 - 이벤트 칸과 인스턴스 버퍼 (7000.0.0b2 / 6000.7.1f1): `eventRingTest.cs` (따로 그린 렌더러 784 개, 카메라당 2,352 칸), `dynTest.cs`, `gbufferPassTest.cs`, `hizMeshletTest.cs` 통과, 네이티브 실패 0.
   D3D12 디버그 레이어 (7000.0.0b2, `eventRingTest.cs` / `dynTest.cs` / `hizMeshletTest.cs`): 오류 0. 새 DLL 로 플레이어를 빌드해 보지는 않았다.
+- **드로우별 배리어 제거와 PCSS 를 합친 `U7` DLL** (저장소의 DLL, 7000.0.0b2): 위 네 테스트 통과. D3D12 디버그 레이어 (`eventRingTest.cs` / `gbufferPassTest.cs` / PCSS 비교) 오류 0.
+  예전 기본값 → 지금: Gate 60 개 따로 4.09 → 0.25 ms, Gate 40 렌더러 × 25 Direct 2.89 → 0.55 ms.
 
 ### 알려진 문제
 - Indirect 인스턴싱 렌더러가 많은 장면은 여전히 느리다 (위 표: 같은 배치가 Direct 0.58 ms, Indirect 6.95 ms). 자동 배칭도 Indirect 를 쓰지만 렌더러들을 드로우 몇 개로 묶어 영향이 작을 것으로 본다 (재지 않았다).

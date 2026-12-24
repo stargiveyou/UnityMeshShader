@@ -120,7 +120,6 @@ namespace HuskyLibs.Rendering.MeshShader
         static bool s_Ssr, s_SsrIsAfterOpaque, s_SsrIsTemporal;
         static RenderPassEvent s_SsrEvent;
         static bool s_Sss;
-        static float s_SssDistance;
         static bool s_Gi;
         static bool s_NeedsIntermediate;
 
@@ -174,8 +173,6 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
             s_Sss = screenSpaceShadows && s_Deferred && asset != null && asset.supportsMainLightShadows;
-            // Deferred 조명은 그림자 거리 밖에서 화면 공간 그림자를 쓰지 않는다 (GetMainLightShadowFade = 1) → 그보다 먼 meshlet 은 프리패스에서 뺀다
-            s_SssDistance = asset != null ? asset.shadowDistance : 0f;
         }
 
         static object ParameterValue(FieldInfo field, VolumeComponent volume)
@@ -198,11 +195,13 @@ namespace HuskyLibs.Rendering.MeshShader
 
         /// <summary>
         /// 이 기능들 때문에 깊이-노멀 프리패스가 필요한가. deferredOnly = 이 렌더러의 불투명 서브메시가 모두 G 버퍼에 그려진다.
-        /// maxDepth = 프리패스가 그릴 최대 선형 깊이 (제한 없음 = 무한대).
+        /// maxDepth = 프리패스가 그릴 최대 선형 깊이 (제한 없음 = 무한대). shadowDistance = 이 카메라의 그림자 거리까지도 필요하다: Deferred 조명은 그 밖에서
+        /// 화면 공간 그림자를 쓰지 않는다 (GetMainLightShadowFade = 1). 거리는 Unity 7 에서 볼륨이 정하므로 패스를 기록할 때 cameraData 에서 읽는다.
         /// </summary>
-        internal static bool WantsPrepass(Camera camera, bool deferredOnly, out float maxDepth, out string reason)
+        internal static bool WantsPrepass(Camera camera, bool deferredOnly, out float maxDepth, out bool shadowDistance, out string reason)
         {
             maxDepth = 0f;
+            shadowDistance = false;
             reason = string.Empty;
             if (camera != s_Camera)
                 return false;
@@ -219,7 +218,7 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             if (s_Sss)
             {
-                maxDepth = Mathf.Max(maxDepth, MeshletSsao.limitDepth ? s_SssDistance : float.PositiveInfinity);
+                shadowDistance = true;
                 reason += (reason.Length > 0 ? " + " : "") + "Screen Space Shadows";
             }
             return reason.Length > 0;

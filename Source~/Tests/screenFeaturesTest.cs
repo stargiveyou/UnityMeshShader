@@ -102,7 +102,7 @@ void SetVolume(string type, params (string name, object value)[] values)
 
 ScriptableRendererFeature giFeature = null;
 // 활성 URP 에셋 / 렌더러의 임시 사본. 에셋 파일은 건드리지 않는다. direct = URP 가 타깃에 바로 그릴 수 있는 설정
-void UsePipeline(RenderingMode mode, Action<UniversalRendererData> features = null, bool accurateNormals = false, bool direct = false)
+void UsePipeline(RenderingMode mode, Action<UniversalRendererData> features = null, bool accurateNormals = false, bool direct = false, float shadowDistance = 0f)
 {
     var renderer = Temp(Object.Instantiate(sourceRenderer));
     var so = new SerializedObject(renderer);
@@ -129,6 +129,7 @@ void UsePipeline(RenderingMode mode, Action<UniversalRendererData> features = nu
     Set("m_GPUResidentDrawerMode", p => p.intValue = 0); // MeshRenderer 는 보통 경로로
     Set("m_RenderScale", p => p.floatValue = 1f);
     Set("m_MSAA", p => p.intValue = 1);
+    if (shadowDistance > 0f) Set("m_ShadowDistance", p => p.floatValue = shadowDistance);
     if (direct)
     {
         Set("m_SupportsHDR", p => p.boolValue = false);
@@ -493,14 +494,16 @@ try
     }
 
     // ---- S: Screen Space Shadows ----
-    void Sss(string label, RenderingMode mode, bool deferred)
+    void Sss(string label, RenderingMode mode, bool deferred, float shadowDistance = 0f)
     {
-        UsePipeline(mode, r => AddFeature(r, "ScreenSpaceShadows"));
-        Pair("Screen Space Shadows " + label, opaque, 2, MinPsnr, null, deferred ? on => MeshletUrpFeatures.screenSpaceShadows = on : (Action<bool>)null, deferred ? "Screen Space Shadows" : "");
+        UsePipeline(mode, r => AddFeature(r, "ScreenSpaceShadows"), false, false, shadowDistance);
+        Pair("Screen Space Shadows " + label, opaque, 2, MinPsnr, null, deferred && shadowDistance == 0f ? on => MeshletUrpFeatures.screenSpaceShadows = on : (Action<bool>)null, deferred ? "Screen Space Shadows" : "");
     }
     Sss("Deferred+", RenderingMode.DeferredPlus, true);
     Sss("Deferred without clusters", RenderingMode.Deferred, true);
     Sss("Forward+", RenderingMode.ForwardPlus, false);
+    // 에셋의 그림자 거리가 물체보다 가깝다. Unity 7 은 볼륨의 거리를 쓰므로 그림자가 그대로 있어야 하고, 6000.7 은 두 쪽 모두 그림자가 없어야 한다
+    Sss("Deferred+, shadow distance 4 m in the asset", RenderingMode.DeferredPlus, true, 4f);
 
     // ---- H: HiZ 와 SSR — 벽 뒤의 인스턴스 격자 ----
     if (urpAssembly.GetType(Urp + "ScreenSpaceReflectionRendererFeature") != null)

@@ -361,6 +361,7 @@ namespace HuskyLibs.Rendering.MeshShader
         // 이번 카메라의 깊이 프리패스 최대 선형 깊이 (무한대 = 제한 없음). SSAO Falloff 와 보이는 데칼 상자 (2026-12-02) 중 먼 쪽
         float m_PrepassMaxDepth = float.PositiveInfinity;
         bool m_PrepassForDecals;        // 이번 카메라: 프리패스가 데칼 때문에도 들어갔다 (데칼 레이어면 렌더링 레이어 텍스처에 쓴다)
+        bool m_PrepassToShadowDistance; // 이번 카메라: 프리패스를 그림자 거리까지도 그린다 (Deferred 의 Screen Space Shadows, 거리는 기록할 때 안다)
         string m_PrepassFeatures = string.Empty; // 이번 카메라: 프리패스를 넣게 한 URP 화면 공간 기능 (상태 표시용, MeshletUrpFeatures)
         string m_DecalPrepassText = string.Empty; // 이번 카메라의 데칼 프리패스 상태 (색 패스가 decalStatus 에 붙인다)
         readonly TextureHandle[] m_DBuffer = new TextureHandle[3]; // 색 패스 기록용 (URP DBuffer 핸들)
@@ -1136,17 +1137,17 @@ namespace HuskyLibs.Rendering.MeshShader
                 SetRayTracingStatus(camera, rtReason);
             // 깊이 프리패스의 최대 깊이 = 넣는 이유들 (SSAO / 데칼 / URP 화면 공간 기능) 중 가장 먼 값. 레이트레이싱 그림자는 제한 없음
             m_PrepassMaxDepth = float.PositiveInfinity;
-            m_PrepassForDecals = false;
+            m_PrepassForDecals = m_PrepassToShadowDistance = false;
             m_PrepassFeatures = string.Empty;
             bool prepass = rayTraced;
             float prepassDepth = rayTraced ? float.PositiveInfinity : 0f; // 0 = 아직 이유 없음
             bool haveBounds = TryGetWorldBounds(out Bounds prepassBounds);
             // SSR / Screen Space Shadows / Surface Cache GI (2026-12-25): 깊이, 노멀, 스무스니스를 읽는 URP 기능이 켜진 카메라
-            if (WantsFeaturePrepass(camera, gbuffer && !split, out string features, out float featureDepth) &&
-                !(haveBounds && MeshletSsao.BeyondDepth(camera, prepassBounds, featureDepth)))
+            if (WantsFeaturePrepass(camera, gbuffer && !split, out string features, out float featureDepth, out bool shadowDistance))
             {
                 prepass = true;
                 prepassDepth = Mathf.Max(prepassDepth, featureDepth);
+                m_PrepassToShadowDistance = shadowDistance;
                 m_PrepassFeatures = features;
             }
             if (WantsSsaoPrepass(data.scriptableRenderer, camera, out string ssaoReason, out float ssaoMaxDepth))
@@ -2048,12 +2049,13 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 이 카메라에 URP 화면 공간 기능 (SSR / Screen Space Shadows / Surface Cache GI) 용 프리패스를 넣을지 (2026-12-25). deferredOnly = 불투명 서브메시가
         /// 모두 G 버퍼에 그려진다. 기능과 최대 깊이는 MeshletUrpFeatures 가 정한다.
         /// </summary>
-        bool WantsFeaturePrepass(Camera camera, bool deferredOnly, out string features, out float maxDepth)
+        bool WantsFeaturePrepass(Camera camera, bool deferredOnly, out string features, out float maxDepth, out bool shadowDistance)
         {
             features = string.Empty;
             maxDepth = 0f;
+            shadowDistance = false;
             return debugMode == MeshletDebugMode.Lit && MeshShaderNative.supportsDepthNormals &&
-                   MeshletUrpFeatures.WantsPrepass(camera, deferredOnly, out maxDepth, out features);
+                   MeshletUrpFeatures.WantsPrepass(camera, deferredOnly, out maxDepth, out shadowDistance, out features);
         }
 
         /// <summary>
@@ -2574,6 +2576,16 @@ namespace HuskyLibs.Rendering.MeshShader
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return;
+                float maxDepth = o.m_PrepassMaxDepth;
+                if (o.m_PrepassToShadowDistance) // Screen Space Shadows (2026-12-25)
+                {
+                    maxDepth = Mathf.Max(maxDepth, MeshletSsao.limitDepth ? cameraData.maxShadowDistance : float.PositiveInfinity);
+                    if (o.TryGetWorldBounds(out Bounds bounds) && MeshletSsao.BeyondDepth(cameraData.camera, bounds, maxDepth))
+                    {
+                        o.SetSsaoStatus(cameraData.camera, $"넣지 않음: 렌더러가 그림자 거리 너머 (깊이 > {maxDepth:0.#} m) ({o.m_PrepassFeatures})");
+                        return;
+                    }
+                }
                 if (!MeshletSsao.TryGetTargets(renderGraph, resourceData, cameraData, out TextureHandle normals, out TextureHandle depth,
                         out bool copy, out bool snorm, out bool oct, out string targets))
                 {
@@ -2588,7 +2600,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 TextureHandle layersTarget = normals.IsValid() && resourceData.renderingLayersTexture.IsValid()
                     ? resourceData.renderingLayersTexture : TextureHandle.nullHandle;
                 uint layerValue = (uint)o.renderingLayerMask & MeshletDecals.renderingLayerMaxInt;
-                bool limited = !float.IsInfinity(o.m_PrepassMaxDepth);
+                bool limited = !float.IsInfinity(maxDepth);
                 bool smoothness = normals.IsValid() && MeshletUrpFeatures.WritesSmoothness(frameData.Get<UniversalRenderingData>()); // SSR (2026-12-25)
                 for (int i = 0; i < draws.Length; i++)
                 {
@@ -2598,7 +2610,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     {
                         // SSAO Falloff / 보이는 데칼 너머는 컬링 (AS / 인스턴스 컬링 CS 의 구 판정, 최대 깊이는 그림자 바이어스 자리)
                         draws[i].constants.passFlags |= MeshletConstants.k_PassFlagMaxDepth;
-                        draws[i].drawData.shadowDepthBias = o.m_PrepassMaxDepth;
+                        draws[i].drawData.shadowDepthBias = maxDepth;
                     }
                     draws[i].drawData.renderingLayers = layerValue;
                     if (oct)
@@ -2609,7 +2621,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (copy)
                     MeshletSsao.MarkAttachmentWritten(cameraData.camera);
                 o.SetSsaoStatus(cameraData.camera, targets + (layersTarget.IsValid() ? " + 렌더링 레이어" : "") +
-                                                   (limited ? $", 깊이 ≤ {o.m_PrepassMaxDepth:0.#} m" : "") + (o.m_PrepassForDecals ? " (데칼 포함)" : "") +
+                                                   (limited ? $", 깊이 ≤ {maxDepth:0.#} m" : "") + (o.m_PrepassForDecals ? " (데칼 포함)" : "") +
                                                    (smoothness ? " + 스무스니스" : "") + (o.m_PrepassFeatures.Length > 0 ? $" ({o.m_PrepassFeatures})" : ""));
 
                 using (var builder = renderGraph.AddUnsafePass<DepthNormalsPassData>(m_Name, out var passData, profilingSampler))

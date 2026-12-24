@@ -56,7 +56,7 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **URP DBuffer 데칼**: 데칼 투영기에 meshlet 깊이 / 노멀 (+ Decal Layers) 을 주고, 색 패스가 DBuffer 를 URP 와 같은 식으로 섞습니다
 - **그림자**: URP 메인 / 추가 라이트 섀도맵에 드리우기 + 받기, 레이트레이싱 그림자 (선택, 소프트 섀도 + 디노이즈)
 - **URP 화면 공간 기능**: Screen Space Reflection (불투명 meshlet 이 비치고 반사를 받음), Screen Space Shadows (Deferred / Deferred+), Surface Cache GI (Unity 7 에서만, 불투명 meshlet 이
-  간접광을 받음). 켜진 카메라에서 meshlet 의 깊이 / 노멀 / 매끄러움 / 모션 벡터를 URP 텍스처에 넣습니다 (`Runtime/MeshletUrpFeatures.cs`)
+  간접광을 받고 주변의 간접광을 가리거나 튕김). 켜진 카메라에서 meshlet 의 깊이 / 노멀 / 매끄러움 / 모션 벡터를 URP 텍스처에 넣습니다 (`Runtime/MeshletUrpFeatures.cs`)
 - **기타**: 모션 벡터 (TAA / DLSS 등), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스, 커스텀 셰이더 등록 (Shader Graph 를 surface 함수로 옮김 —
   현재 `Shader Graphs/VegetationSSS_Graph`), 머티리얼 텍스처 12 칸
 
@@ -114,7 +114,8 @@ DLL 의 URP Lit 셰이더는 `MAX_VISIBLE_LIGHT_COUNT_DESKTOP` (이 저장소 = 
 ## 제한 사항
 
 - Windows x64 + Direct3D12 전용. XR, 라이트맵 / APV, 라이트 쿠키, 스크린 스페이스 데칼은 지원하지 않습니다. G 버퍼 데칼은 디퍼드 카메라에서 G 버퍼에 그린 meshlet 만 받습니다.
-- 투명 meshlet 은 SSR 과 Surface Cache GI 를 받지 않습니다 (반사 프로브와 앰비언트 프로브로 그립니다). URP 렌더러의 On-Tile (타일 전용) 모드에서는 meshlet 을 그리지 않습니다.
+- 투명 meshlet 은 SSR 과 Surface Cache GI 를 받지 않습니다 (반사 프로브와 앰비언트 프로브로 그립니다). GPU 인스턴싱을 쓰는 렌더러는 Surface Cache GI 를 받기만 하고
+  주변의 간접광에는 영향을 주지 않습니다. URP 렌더러의 On-Tile (타일 전용) 모드에서는 meshlet 을 그리지 않습니다.
 - 투명은 렌더러 단위로 정렬합니다 (URP 투명 물체와 섞지 않고 meshlet 이 먼저, 한 렌더러 안의 인스턴스는 정렬 없음).
 - URP 내부 필드를 리플렉션으로 읽는 기능이 있습니다. Unity 6000.7.1f1 과 7000.0.0b2 의 URP 17.7 에 맞춰져 있고, 다른 버전에서 멤버가 없으면 콘솔에 어떤 기능이 꺼지는지 경고합니다.
 - 검증한 GPU 는 RTX 4080 과 RTX 3070 Ti 뿐입니다. AMD / Intel GPU 에서는 확인하지 않았습니다.

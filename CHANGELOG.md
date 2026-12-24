@@ -29,6 +29,9 @@
   패스가 조용히 빠졌다. 이제 meshlet 이 보이는 카메라에 중간 텍스처를 요청한다 (`requiresIntermediateTexture`). 타일 전용 (On-Tile) 모드의 렌더러는 예전과 같다.
 - **Deferred / Deferred+ 의 Screen Space Shadows 에서 meshlet 그림자가 틀리던 것**: URP 가 meshlet 이 없는 깊이로 그림자를 만들어 meshlet 픽셀에 뒤쪽 배경의 그림자가 나왔다.
   이제 meshlet 을 그림자 거리까지 깊이 프리패스에 넣는다. Forward / Forward+ 는 섀도맵을 직접 읽으므로 바뀌지 않는다.
+- **MSAA 카메라에서 화면 색을 읽는 기능에 meshlet 이 빠지던 것** (배경이 단색일 때): 플러그인이 MSAA 면에 직접 그린 것이 셰이더가 읽는 해상 (resolve) 사본에 반영되지 않았다.
+  불투명 meshlet 뒤에 빈 래스터 패스를 하나 넣어 사본을 새로 만든다 (`Runtime/MeshletMsaaResolve.cs`). MSAA 를 끈 카메라에는 넣지 않는다.
+- **Meshlet Lit / Unlit 에 Meta 패스가 없던 것**: 이 셰이더를 쓴 MeshRenderer 가 Surface Cache GI 와 라이트맵 굽기에서 빛을 튕기지 않았다. URP 의 Meta 패스 식을 그대로 부른다.
 
 ### 변경
 - **드로우마다 넣던 배리어 제거**: 통계를 모으지 않는 드로우도 통계 버퍼를, 플러그인 인스턴스 버퍼를 쓰는 드로우는 그 버퍼까지 COMMON ↔ 셰이더 상태로 바꿨다.
@@ -53,6 +56,8 @@
   Before / After Opaque, Forward / Deferred 를 모두 지원한다. 머티리얼의 `_SCREENSPACEREFLECTIONS_OFF` 를 읽는다. 투명 meshlet 은 받지 않는다.
 - **Surface Cache GI** (2026-12-25, Unity 7 만): 불투명 meshlet 이 SH 대신 URP 의 화면 공간 간접광을 받는다. C# 은 `UNITY_7000_0_OR_NEWER`, 셰이더는 `UNITY_VERSION >= 70000000` 으로
   나눠 Unity 6 빌드에는 들어가지 않는다 (6000.7 의 URP 에도 기능은 있지만 meshlet 은 받지 않는다).
+  - meshlet 이 주변의 간접광을 가리고 튕긴다 (`Runtime/MeshletSurfaceCacheGI.cs`): URP 는 씬의 MeshRenderer 만 모으므로, 에셋에서 만든 메시로 그려지지 않는 MeshRenderer 를 짝으로 세운다.
+    LOD 에셋은 거친 컷을 쓴다. GI 가 켜진 카메라가 있을 때만 만들고, 렌더러마다 `surfaceCacheGIContribution` 으로 끈다. GPU 인스턴싱 렌더러는 넣지 않는다.
 - Meshlet Lit 셰이더에 같은 기능 (`_SCREEN_SPACE_REFLECTION`, `_SCREEN_SPACE_IRRADIANCE`, `_WRITE_SMOOTHNESS`) 과 `Screen Space Reflections` 토글을 더했다.
 - **Unity 7 내장 PCSS 그림자** (2026-12-24): URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트에 URP 와 같은 필터를 쓴다 (주광 / 스폿 / 포인트). 에셋에서 끄면 예전 필터 그대로. `U7` DLL 을 다시 빌드했다.
   - Unity 6 (6000.x) 에는 적용하지 않는다: 셰이더 `UNITY_VERSION >= 70000000` (`MeshletUrpKeywords.hlsl` 한 곳), C# `UNITY_7000_0_OR_NEWER`. 6000.7.1f1 로 빌드한 셰이더 90 개는 적용 전과 바이트까지 같아 `U67` DLL 은 그대로 둔다.

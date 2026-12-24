@@ -7,7 +7,7 @@
 //   2026-12-02 추가: 패럴랙스 (_PARALLAXMAP), DBuffer 데칼 (_DBUFFER_MRT1/2/3) + DepthNormals 렌더링 레이어, 스페큘러 하이라이트 / 환경 반사 끄기,
 //   클리어코트 (URP Complex Lit 의 _CLEARCOAT / _CLEARCOATMAP), 투명 (Surface Type / Blend Mode / Preserve Specular — URP Lit 과 같은 프로퍼티).
 // - 패스: UniversalForward (공유 코드), UniversalGBuffer (공유 코드, 2026-12-24), ShadowCaster / DepthOnly / MotionVectors (URP 코드 —
-//   네이티브 패스가 같은 식을 쓴다), DepthNormals (공유 코드의 픽셀 노멀).
+//   네이티브 패스가 같은 식을 쓴다), DepthNormals (공유 코드의 픽셀 노멀), Meta (URP 식 + 공유 표면 코드, 2026-12-25).
 //   URP 의 Deferred / Deferred+ 렌더러는 불투명 물체를 UniversalGBuffer 패스로만 그린다 (UniversalForward 는 부르지 않는다).
 //   클리어코트는 G 버퍼에 담을 수 없다 → 그 렌더러의 MeshRenderer 에서는 코팅 층 없이 그려진다 (MeshletRenderer 는 Forward 로 그려 코팅이 나온다).
 // - 키워드는 머티리얼 에디터 (MeshletLitShaderGUI) 가 텍스처 / 값에서 정한다 (URP Lit 에디터와 같은 규칙).
@@ -304,6 +304,32 @@ Shader "HuskyWork/Meshlet Lit"
 
             #include "MeshletLitInput.hlsl"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
+            ENDHLSL
+        }
+
+        // 간접광용 알베도 / 이미션 (2026-12-25, URP Lit 의 Meta 패스와 같은 키워드)
+        Pass
+        {
+            Name "Meta"
+            Tags { "LightMode" = "Meta" }
+            Cull Off
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex UniversalVertexMeta
+            #pragma fragment UniversalFragmentMetaLit
+
+            #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
+            #pragma shader_feature_local_fragment _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _METALLICSPECGLOSSMAP
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma shader_feature_local_fragment _SPECULAR_SETUP
+            #pragma shader_feature EDITOR_VISUALIZATION
+
+            // URP Lit 처럼 늘 읽는다: 이미션을 쓸지는 키워드가 아니라 머티리얼의 Global Illumination 플래그로 정한다
+            #define _EMISSION 1
+
+            #include "MeshletLitMetaPass.hlsl"
             ENDHLSL
         }
     }

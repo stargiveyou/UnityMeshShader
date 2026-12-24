@@ -4,7 +4,8 @@
 //   R  Screen Space Reflection: before / after opaque, Forward+ / Deferred+ / Deferred, temporal filter, contact hardening, MSAA, accurate normals,
 //      smoothness from textures, material that turns it off, alpha test. The torus mirrors a wall and is mirrored by the floor
 //   S  Screen Space Shadows: Deferred(+) needs the meshlets in the prepass, Forward+ reads the shadow map as before
-//   G  Surface Cache GI (Unity 7): compared with the noise between two MeshRenderer runs. Also: does a MeshRenderer with forceRenderingOff still light others
+//   G  Surface Cache GI (Unity 7): meshlets take the indirect light and block / bounce it for others (MeshletSurfaceCacheGI.cs), compared with the noise
+//      between two MeshRenderer runs. Also with a LOD asset, and with surfaceCacheGIContribution off
 //   H  HiZ on = HiZ off with SSR
 //   + MeshRenderer with HuskyWork/Meshlet Lit against URP Lit in every case
 // Each case also checks that the feature changes the MeshRenderer image, and that turning the integration off (MeshletUrpFeatures switches) is worse.
@@ -317,6 +318,7 @@ try
         m.SetFloat("_Surface", 1f); m.SetFloat("_Blend", 0f); m.SetFloat("_SrcBlend", 5f); m.SetFloat("_DstBlend", 10f); m.SetFloat("_SrcBlendAlpha", 1f); m.SetFloat("_DstBlendAlpha", 10f);
         m.SetFloat("_ZWrite", 0f); m.SetFloat("_BlendModePreserveSpecular", 0f); m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
         m.SetColor("_BaseColor", new Color(0.9f, 0.95f, 1f, 0.7f)); m.SetOverrideTag("RenderType", "Transparent"); m.renderQueue = (int)RenderQueue.Transparent;
+        m.SetShaderPassEnabled("ShadowCaster", false); // URP Lit 인스펙터 (BaseShaderGUI) 가 투명 머티리얼에 하는 것. 투명 meshlet 은 그림자를 드리우지 않는다
     });
     // 셰이더만 바꾼 사본 (같은 이름의 프로퍼티 / 키워드 / 렌더 상태). 셰이더를 바꾸면 에디터가 _Surface / _Blend 에서 블렌드 값과 키워드를 다시 정한다
     var owns = new Dictionary<Material, Material>();
@@ -494,16 +496,22 @@ try
     }
 
     // ---- S: Screen Space Shadows ----
+    bool assetDistance = new SerializedObject(urpAsset).FindProperty("m_ShadowDistance") != null; // Unity 7 은 볼륨이 정한다
     void Sss(string label, RenderingMode mode, bool deferred, float shadowDistance = 0f)
     {
-        UsePipeline(mode, r => AddFeature(r, "ScreenSpaceShadows"), false, false, shadowDistance);
+        UsePipeline(mode, r =>
+        {
+            AddFeature(r, "ScreenSpaceShadows");
+            if (shadowDistance > 0f && !assetDistance) SetVolume("ShadowsVolumeOverride", ("maxShadowDistance", shadowDistance));
+        }, false, false, assetDistance ? shadowDistance : 0f);
         Pair("Screen Space Shadows " + label, opaque, 2, MinPsnr, null, deferred && shadowDistance == 0f ? on => MeshletUrpFeatures.screenSpaceShadows = on : (Action<bool>)null, deferred ? "Screen Space Shadows" : "");
     }
     Sss("Deferred+", RenderingMode.DeferredPlus, true);
     Sss("Deferred without clusters", RenderingMode.Deferred, true);
     Sss("Forward+", RenderingMode.ForwardPlus, false);
-    // 에셋의 그림자 거리가 물체보다 가깝다. Unity 7 은 볼륨의 거리를 쓰므로 그림자가 그대로 있어야 하고, 6000.7 은 두 쪽 모두 그림자가 없어야 한다
-    Sss("Deferred+, shadow distance 4 m in the asset", RenderingMode.DeferredPlus, true, 4f);
+    // 그림자 거리가 물체보다 가깝다 → 두 쪽 모두 그림자가 없어야 한다
+    Sss("Deferred+, shadow distance 4 m", RenderingMode.DeferredPlus, true, 4f);
+    Check(mrB.ssaoStatus.Contains("≤ 4 m"), $"Screen Space Shadows, shadow distance 4 m: prepass '{mrB.ssaoStatus}'");
 
     // ---- H: HiZ 와 SSR — 벽 뒤의 인스턴스 격자 ----
     if (urpAssembly.GetType(Urp + "ScreenSpaceReflectionRendererFeature") != null)
@@ -523,23 +531,23 @@ try
         foreach (RenderingMode mode in new[] { RenderingMode.ForwardPlus, RenderingMode.DeferredPlus })
         {
             UsePipeline(mode, r => { AddFeature(r, "ScreenSpaceReflectionRendererFeature"); SetVolume("ScreenSpaceReflectionVolumeSettings", ("mode", "OpaquesOnly")); });
-            var images = new Color32[2][][];
-            for (int k = 0; k < 2; k++) // 0 = HiZ 끔, 1 = 켬. 이전 프레임을 읽으므로 두 번 모두 같은 순서로 그린다
+            var images = new Color32[3][][];
+            for (int k = -1; k < 2; k++) // 0 = HiZ 끔, 1 = 켬. SSR 은 이전 프레임을 읽으므로 같은 순서로 그리고, 먼저 한 번 (-1, 끔) 돌려 두 번 모두 같은 이력에서 시작한다
             {
                 MeshletHiZ.enabled = k == 1;
                 Aim(new Vector3(0f, 1.8f, -6f), new Vector3(0f, 1.4f, 5f));
                 Color32[] front = Render(6);
                 Aim(new Vector3(8f, 4f, 1f), new Vector3(0f, 0.8f, 9f));
-                images[k] = new[] { front, Render(1), Render(3) };
+                images[k + 1] = new[] { front, Render(1), Render(3) };
             }
             MeshletGpuStats s = grid.lastStats;
             for (int v = 0; v < 3; v++)
             {
-                int n = Different(images[0][v], images[1][v], out int max);
+                int n = Different(images[1][v], images[2][v], out int max);
                 Check(n == 0, $"HiZ with SSR, {mode}, {new[] { "front", "first frame after the jump", "side" }[v]}: on against off, different pixels {n} (max {max})");
             }
             Note($"HiZ with SSR, {mode}: occluded instances {s.instancesOccluded} of {s.instancesTested}, meshlets {s.meshletsOccluded}, prepass '{grid.ssaoStatus}'");
-            Save($"HiZ {mode} front", images[1][0]); Save($"HiZ {mode} side", images[1][2]);
+            Save($"HiZ {mode} front", images[2][0]); Save($"HiZ {mode} side", images[2][2]);
         }
         root.gameObject.SetActive(false);
         Aim(new Vector3(-3.5f, 3.2f, -6f), new Vector3(0.4f, 1.1f, 0f));
@@ -562,44 +570,71 @@ try
         bufferTarget.SetValue(null, Enum.Parse(bufferTarget.PropertyType, "Raw"));
         Material matte = Lit("matte", m => { m.SetFloat("_Smoothness", 0.3f); m.SetFloat("_Metallic", 0f); });
 
-        // 캐시는 렌더러마다 쌓이므로 장면이 바뀔 때마다 새 파이프라인에서 시작한다. ghost = MeshRenderer 를 forceRenderingOff 로 장면에 남긴다
-        Color32[] Gi(RenderingMode mode, bool meshRenderer, bool meshlet, bool ghost, Material material)
+        // LOD 에셋: 짝의 메시가 거친 컷이다. 래스터는 레벨 0 으로 고정해 간접광의 차이만 본다
+        var lodSettings = new MeshletBuildSettings();
+        lodSettings.lod.enabled = true;
+        var torusLod = Temp(ScriptableObject.CreateInstance<MeshletAsset>());
+        torusLod.name = "torus LOD";
+        torusLod.SetData(HuskyLibs.Rendering.MeshShader.Editor.MeshletLodBuilder.Build(torus, lodSettings, null));
+
+        List<MeshRenderer> Hidden()
+        {
+            var found = new List<MeshRenderer>();
+            foreach (MeshRenderer m in Resources.FindObjectsOfTypeAll<MeshRenderer>())
+                if (m.name == "Meshlet Surface Cache GI" && m.gameObject.activeInHierarchy) found.Add(m);
+            return found;
+        }
+        // 캐시는 렌더러마다 쌓이므로 장면이 바뀔 때마다 새 파이프라인에서 시작한다
+        Color32[] Gi(RenderingMode mode, bool meshRenderer, bool meshlet, Material material)
         {
             UsePipeline(mode, r => { giFeature = AddFeature(r, "SurfaceCacheGIRendererFeature"); SetVolume("SurfaceCacheGIVolumeOverride", ("enabled", true)); });
             mrA.sharedMaterial = material;
-            mrA.forceRenderingOff = ghost;
             mrB.materials = new List<Material> { material };
-            Color32[] image = Shot(meshRenderer || ghost, meshlet, GiRenders);
-            mrA.forceRenderingOff = false;
-            return image;
+            return Shot(meshRenderer, meshlet, GiRenders);
         }
         foreach (RenderingMode mode in new[] { RenderingMode.ForwardPlus, RenderingMode.DeferredPlus })
         {
             string label = $"Surface Cache GI {mode}";
             ulong fails = MeshShaderNative.failCount;
             Color32[] without = Without(mode, matte);
-            Color32[] none = Gi(mode, false, false, false, matte), a = Gi(mode, true, false, false, matte), again = Gi(mode, true, false, false, matte);
-            Color32[] b = Gi(mode, false, true, true, matte);
+            Color32[] none = Gi(mode, false, false, matte), a = Gi(mode, true, false, matte), again = Gi(mode, true, false, matte), own = Gi(mode, true, false, Own(matte));
+            Check(Hidden().Count == 0, $"{label}: no hidden MeshRenderer while the meshlets are off ({Hidden().Count})");
+            Color32[] b = Gi(mode, false, true, matte);
             string prepass = mrB.ssaoStatus, motion = mrB.motionVectorStatus;
-            Color32[] alone = Gi(mode, false, true, false, matte), ghost = Gi(mode, false, false, true, matte), own = Gi(mode, true, false, false, Own(matte));
+            List<MeshRenderer> hidden = Hidden();
+            Check(hidden.Count == 1, $"{label}: hidden MeshRenderers for the meshlets {hidden.Count}, triangles {(hidden.Count == 1 ? hidden[0].GetComponent<MeshFilter>().sharedMesh.triangles.Length / 3 : 0)} of {torus.triangles.Length / 3}");
+            Color32[] ownMeshlet = Gi(mode, false, true, Own(matte));
+            mrB.asset = torusLod; mrB.lodMode = MeshletLodMode.Off;
+            Color32[] lod = Gi(mode, false, true, matte);
+            hidden = Hidden();
+            Check(hidden.Count == 1, $"{label}, LOD asset: hidden MeshRenderers {hidden.Count}, triangles {(hidden.Count == 1 ? hidden[0].GetComponent<MeshFilter>().sharedMesh.triangles.Length / 3 : 0)}");
+            mrB.asset = torusMeshlets; mrB.lodMode = MeshletLodMode.Auto;
+            mrB.surfaceCacheGIContribution = false;
+            Color32[] receiveOnly = Gi(mode, false, true, matte);
+            Check(Hidden().Count == 0, $"{label}: no hidden MeshRenderer with surfaceCacheGIContribution off ({Hidden().Count})");
+            mrB.surfaceCacheGIContribution = true;
             MeshletUrpFeatures.surfaceCacheGI = false;
-            Color32[] old = Gi(mode, false, true, true, matte);
+            Color32[] old = Gi(mode, false, true, matte);
             MeshletUrpFeatures.surfaceCacheGI = true;
             List<int> pixels = Changed(none, a, b);
             double noise = Psnr(a, again, pixels, out int maxNoise), psnr = Psnr(a, b, pixels, out int max), was = Psnr(a, old, pixels, out _);
-            double effect = Psnr(a, without, pixels, out _), shaders = Psnr(a, own, pixels, out _);
+            double effect = Psnr(a, without, pixels, out _), shaders = Psnr(a, own, pixels, out _), shadersMeshlet = Psnr(a, ownMeshlet, pixels, out _);
+            double coarse = Psnr(a, lod, pixels, out int maxLod), receive = Psnr(a, receiveOnly, pixels, out int maxReceive);
             double min = Math.Min(MinPsnr, noise) - 6.0;
             Check(pixels.Count > W * H / 20 && psnr >= min, $"{label}: final image PSNR {psnr:0.0} dB (max {max}/255) over {pixels.Count} px, two MeshRenderer runs {noise:0.0} dB (max {maxNoise}/255)");
             Check(effect + 6.0 < psnr, $"{label}: MeshRenderer with and without the feature {effect:0.0} dB");
             Check(was + 3.0 < psnr, $"{label}: meshlets with the integration off {was:0.0} dB");
+            Check(receive + 3.0 < psnr, $"{label}: meshlets that only take the light (surfaceCacheGIContribution off) {receive:0.0} dB (max {maxReceive}/255)");
+            Check(coarse >= min, $"{label}, LOD asset: {coarse:0.0} dB (max {maxLod}/255)");
             Check(shaders >= min, $"{label}: MeshRenderer with Meshlet Lit against URP Lit {shaders:0.0} dB");
+            Check(shadersMeshlet >= min, $"{label}: meshlets with Meshlet Lit against URP Lit on a MeshRenderer {shadersMeshlet:0.0} dB");
             Check(prepass.Contains("Surface Cache GI"), $"{label}: prepass '{prepass}', motion '{motion}'");
             Check(MeshShaderNative.failCount == fails, $"{label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
-            Note($"{label}: meshlets without a hidden MeshRenderer (they do not light others) {Psnr(a, alone, pixels, out int maxAlone):0.0} dB (max {maxAlone}/255)");
-            Note($"{label}: a MeshRenderer with forceRenderingOff alone changes {Changed(none, ghost).Count} px of the image without it (0 = it does not take part)");
             Save(label + "_A_MeshRenderer", a); Save(label + "_B_meshlet", b); Save(label + "_C_MeshletLit", own); Save(label + "_D_integration_off", old);
-            Save(label + "_E_without_GI", without); Save(label + "_F_forceRenderingOff_only", ghost); Save(label + "_G_none", none);
+            Save(label + "_E_without_GI", without); Save(label + "_F_receive_only", receiveOnly); Save(label + "_G_none", none); Save(label + "_H_LOD_asset", lod);
         }
+        goB.SetActive(false);
+        Check(Hidden().Count == 0, $"Surface Cache GI: hidden MeshRenderers left after the renderer was turned off {Hidden().Count}");
     }
 #else
     Note("meshlets take Surface Cache GI in Unity 7 only");

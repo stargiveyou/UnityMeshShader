@@ -17,6 +17,7 @@
 //   Surface Cache GI (SurfaceCacheGIRendererFeature. 6000.7 의 URP 에도 있지만 meshlet 은 Unity 7 에서만 받는다)
 //     - 간접광 (SH) 대신 _ScreenSpaceIrradiance 를 읽는다. C# 은 UNITY_7000_0_OR_NEWER, 셰이더는 UNITY_VERSION >= 70000000 으로 나눈다.
 //     - 투명 meshlet 은 URP 처럼 앰비언트 프로브를 쓴다 (예전과 같음).
+//     - 주변의 간접광을 가리고 튕기는 쪽은 MeshletSurfaceCacheGI.cs (숨긴 MeshRenderer 를 짝으로 세운다).
 //
 // 형식과 멤버는 URP 버전마다 있거나 없으므로 리플렉션으로 찾는다. 없으면 그 기능만 꺼진다 (있는데 못 읽으면 MeshletUrpReflection 이 알린다).
 
@@ -56,7 +57,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>전역 스위치 (기본 켬): Deferred 카메라의 Screen Space Shadows 용으로 meshlet 깊이를 프리패스에 넣는다 — 비교 / 진단용.</summary>
         public static bool screenSpaceShadows = true;
 
-        /// <summary>전역 스위치 (기본 켬): meshlet 이 Surface Cache GI (Unity 7) 의 간접광을 받는다 — 비교 / 진단용.</summary>
+        /// <summary>전역 스위치 (기본 켬): meshlet 이 Surface Cache GI (Unity 7) 의 간접광을 받고, 주변의 간접광을 가리고 튕긴다 — 비교 / 진단용.</summary>
         public static bool surfaceCacheGI = true;
 
         const string k_UrpNamespace = "UnityEngine.Rendering.Universal.";
@@ -122,6 +123,9 @@ namespace HuskyLibs.Rendering.MeshShader
         static bool s_Sss;
         static bool s_Gi;
         static bool s_NeedsIntermediate;
+
+        /// <summary>BeginCamera 뒤: 이 카메라에서 Surface Cache GI 가 돈다 (Unity 7).</summary>
+        internal static bool surfaceCacheActive => s_Gi;
 
         /// <summary>beginCameraRendering (렌더러 BeginCamera 전): 이 카메라에서 돌 기능을 정한다 (URP 기능의 AddRenderPasses 와 같은 조건).</summary>
         internal static void BeginCamera(Camera camera)

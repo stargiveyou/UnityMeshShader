@@ -166,6 +166,13 @@ namespace HuskyLibs.Rendering.MeshShader
                  "Off = 넣지 않음 (meshlet 픽셀은 AO 없음). 전역 스위치 MeshletSsao.enabled")]
         public MeshletSsaoMode screenSpaceAmbientOcclusion = MeshletSsaoMode.Auto;
 
+        [Header("Global Illumination")]
+        [Tooltip("Unity 7 의 Surface Cache GI 에서 주변의 간접광을 가리고 튕긴다 (MeshRenderer 처럼). 켜 두면 이 기능이 켜진 카메라가 있을 때 meshlet 에셋에서 " +
+                 "만든 메시로 보이지 않는 MeshRenderer 를 세운다 (에셋마다 메시 한 벌, LOD 가 있으면 거친 컷).\n" +
+                 "끄면 간접광을 받기만 한다. GPU 인스턴싱을 쓰는 렌더러는 이 값과 관계없이 받기만 한다. Unity 6 에서는 쓰지 않는다. " +
+                 "전역 스위치 MeshletUrpFeatures.surfaceCacheGI")]
+        public bool surfaceCacheGIContribution = true;
+
         [Header("Shadows")]
         [Tooltip("URP 메인 라이트(방향광) 섀도맵에 그림자를 드리운다 (MeshRenderer.shadowCastingMode 와 같은 의미).\n" +
                  "On = 단면 머티리얼은 빛에서 본 뒷면 컬링 (URP ShadowCaster 의 Cull[_Cull]), TwoSided = 컬링 없음,\n" +
@@ -403,6 +410,9 @@ namespace HuskyLibs.Rendering.MeshShader
         void OnDisable()
         {
             MeshletBatcher.Unregister(this);
+#if UNITY_7000_0_OR_NEWER
+            MeshletSurfaceCacheGI.Release(ref m_SurfaceCacheProxy);
+#endif
             m_ActiveGroup = null;
             m_Pass = null;
             m_TransparentPass = null;
@@ -618,6 +628,13 @@ namespace HuskyLibs.Rendering.MeshShader
                     return true;
             return false;
         }
+
+#if UNITY_7000_0_OR_NEWER
+        MeshletSurfaceCacheGI.Proxy m_SurfaceCacheProxy; // Surface Cache GI 에 빛을 주는 숨은 짝 (없으면 null)
+
+        /// <summary>MeshletBatcher (카메라마다): Surface Cache GI 의 숨은 짝을 맞춘다. active = 이 카메라에서 GI 가 돈다.</summary>
+        internal void SyncSurfaceCacheProxy(bool active) => MeshletSurfaceCacheGI.Sync(this, ref m_SurfaceCacheProxy, active);
+#endif
 
         /// <summary>보이는 서브메시의 불투명 / 투명 머티리얼 유무 (Lit 뷰만 투명을 따로).</summary>
         void UpdateSurfaceKinds()
@@ -1199,6 +1216,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     m_SplitCamera = camera;
                 m_Pass.renderPassEvent = forwardEvent;
                 data.scriptableRenderer.EnqueuePass(m_Pass);
+                MeshletMsaaResolve.Request(camera, forwardEvent); // MSAA 카메라: 뒤에서 색을 읽는 패스 (SSR 등) 에 meshlet 이 보이게
             }
             RenderPassEvent colorEvent = gbuffer && !split ? MeshletGBuffer.k_Event : forwardEvent; // 불투명 서브메시를 다 그린 이벤트
             // HiZ 2 단계 참여 (HiZ 이벤트의 색 패스 또는 G 버퍼 패스). Indirect 는 HiZ 를 만들게 하고, Direct / 인스턴싱 끔은 만드는 카메라에서만

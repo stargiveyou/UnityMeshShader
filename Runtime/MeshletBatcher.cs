@@ -148,6 +148,11 @@ namespace HuskyLibs.Rendering.MeshShader
             {
                 MeshletDecals.BeginCamera(camera); // DBuffer 데칼 (2026-12-02): 보이는 데칼 깊이 — 렌더러 BeginCamera 가 프리패스 판단에 쓴다
                 MeshletUrpFeatures.BeginCamera(camera); // SSR / Screen Space Shadows / Surface Cache GI (2026-12-25): 프리패스 / 모션 벡터 판단
+#if UNITY_7000_0_OR_NEWER
+                for (int i = 0; i < s_Renderers.Count; i++) // 화면 밖의 렌더러도 간접광을 가리고 튕긴다
+                    if (s_Renderers[i] != null)
+                        s_Renderers[i].SyncSurfaceCacheProxy(MeshletUrpFeatures.surfaceCacheActive);
+#endif
             }
             // URP Lit 셰이딩 (2026-11-26): 카메라당 URP 전역 값 스냅샷을 모든 meshlet 색 패스보다 먼저 (가장 이른 passEvent 에 먼저 넣는다)
             bool urp = false;
@@ -183,6 +188,8 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             // 모든 1차 색 패스 뒤 (같은 이벤트): HiZ 빌드 → 참여 렌더러의 2차 패스
             MeshletHiZ.EndCamera(camera);
+            // MSAA 카메라: 불투명 meshlet 을 다 그린 뒤 색의 해상 사본을 새로 (2026-12-25)
+            MeshletMsaaResolve.EndCamera(camera);
             // Deferred: G 버퍼에 그린 meshlet 의 깊이를 조명이 읽는 _CameraDepthTexture 로 (HiZ 2차 뒤, 같은 이벤트)
             MeshletGBuffer.EndCamera(camera);
             // 모든 SSAO 프리패스 뒤 (같은 이벤트): 깊이 프라이밍이면 카메라 깊이 첨부 → _CameraDepthTexture 다시 복사

@@ -6,8 +6,10 @@
 //   같은 식. meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵 / 섀도마스크, 라이트 쿠키, LOD 크로스페이드, 디버그 뷰) 은 이 셰이더에도 없다.
 //   2026-12-02 추가: 패럴랙스 (_PARALLAXMAP), DBuffer 데칼 (_DBUFFER_MRT1/2/3) + DepthNormals 렌더링 레이어, 스페큘러 하이라이트 / 환경 반사 끄기,
 //   클리어코트 (URP Complex Lit 의 _CLEARCOAT / _CLEARCOATMAP), 투명 (Surface Type / Blend Mode / Preserve Specular — URP Lit 과 같은 프로퍼티).
-// - 패스: UniversalForward (공유 코드), ShadowCaster / DepthOnly / MotionVectors (URP 코드 — 네이티브 패스가 같은 식을 쓴다),
-//   DepthNormals (공유 코드의 픽셀 노멀).
+// - 패스: UniversalForward (공유 코드), UniversalGBuffer (공유 코드, 2026-12-24), ShadowCaster / DepthOnly / MotionVectors (URP 코드 —
+//   네이티브 패스가 같은 식을 쓴다), DepthNormals (공유 코드의 픽셀 노멀).
+//   URP 의 Deferred / Deferred+ 렌더러는 불투명 물체를 UniversalGBuffer 패스로만 그린다 (UniversalForward 는 부르지 않는다).
+//   클리어코트는 G 버퍼에 담을 수 없다 → 그 렌더러의 MeshRenderer 에서는 코팅 층 없이 그려진다 (MeshletRenderer 는 Forward 로 그려 코팅이 나온다).
 // - 키워드는 머티리얼 에디터 (MeshletLitShaderGUI) 가 텍스처 / 값에서 정한다 (URP Lit 에디터와 같은 규칙).
 Shader "HuskyWork/Meshlet Lit"
 {
@@ -142,6 +144,58 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma multi_compile_instancing
 
             #include "MeshletLitForwardPass.hlsl"
+            ENDHLSL
+        }
+
+        Pass
+        {
+            // URP Deferred / Deferred+ (2026-12-24). 이름은 "GBuffer" 여야 한다: URP 가 이 이름으로 Deferred 렌더러가 없는 빌드에서 변형을 뺀다.
+            // 스텐실 (Lit) 은 URP 가 SubShader 의 UniversalMaterialType 태그로 정한다
+            Name "GBuffer"
+            Tags { "LightMode" = "UniversalGBuffer" }
+
+            ZWrite [_ZWrite]
+            ZTest LEqual
+            Cull [_Cull]
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma exclude_renderers gles3 glcore
+            #pragma vertex MeshletLitForwardVertex
+            #pragma fragment MeshletLitGBufferFragment
+
+            // 머티리얼 키워드 (불투명만 — 투명 / 클리어코트 키워드는 여기서 쓰지 않는다)
+            #pragma shader_feature_local _NORMALMAP
+            #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
+            #pragma shader_feature_local_fragment _RECEIVE_SHADOWS_OFF
+            #pragma shader_feature_local_fragment _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _EMISSION
+            #pragma shader_feature_local_fragment _METALLICSPECGLOSSMAP
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma shader_feature_local_fragment _OCCLUSIONMAP
+            #pragma shader_feature_local_fragment _SPECULAR_SETUP
+            #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
+            #pragma shader_feature_local_fragment _ENVIRONMENTREFLECTIONS_OFF
+
+            // URP 전역 키워드: URP Lit 의 GBuffer 패스 중 ForwardLit 이 지원하는 기능만. 직접광 / 그림자 / SSAO / 포그는 URP 가 Deferred 조명에서 계산한다.
+            // _REFLECTION_PROBE_ATLAS 는 URP Lit 처럼 선언하지 않는다 (선언하지 않으면 URP 가 클러스터에서 늘 아틀라스를 쓴다)
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _EXPOSURE
+            #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
+            // G 버퍼 구성 (타깃 수 / 번호 / 노멀 인코딩): URP GBufferCommon.hlsl 이 이 키워드들로 정한다
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            #pragma multi_compile_fragment _ _RENDER_PASS_ENABLED
+            #pragma multi_compile_fragment _ LIGHTMAP_SHADOW_MIXING
+            #pragma multi_compile_fragment _ SHADOWS_SHADOWMASK
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
+
+            #pragma multi_compile_instancing
+            #pragma instancing_options renderinglayer
+
+            #include "MeshletLitGBufferPass.hlsl"
             ENDHLSL
         }
 

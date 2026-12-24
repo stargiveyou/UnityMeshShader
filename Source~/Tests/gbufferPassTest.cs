@@ -3,6 +3,7 @@
 //   P  same torus, same place, MeshRenderer against meshlets in the G-buffer, final image: SSAO (before / after opaque, accurate normals, object beyond the
 //      falloff distance, GTAO on URP 17.7+), decals (DBuffer / G-buffer technique, decal layers), alpha test, Deferred without clusters
 //      + the depth texture that deferred lighting reads equals the depth target of the G-buffer
+//      + MeshRenderer with the same material on HuskyWork/Meshlet Lit against MeshRenderer with URP Lit (2026-12-24)
 //   H  HiZ on = HiZ off, first frame after a camera jump included: everything in the G-buffer, mixed with forward renderers, all forward, with SSAO, Forward+
 //   B  batching on = off, renderers with another shading path go to another group
 //   S  one renderer with submeshes that fit into the G-buffer and submeshes that do not (Unlit, clear coat): MeshRenderer, HiZ on = off, batching on = off
@@ -334,6 +335,15 @@ try
         return m;
     }
     Material opaque = Lit("opaque", false), cutout = Lit("cutout", true);
+    // 셰이더만 바꾼 사본 (같은 이름의 프로퍼티 / 키워드)
+    Material Own(Material source, string shader)
+    {
+        var m = Temp(new Material(source) { shader = Shader.Find(shader) });
+        m.shaderKeywords = source.shaderKeywords;
+        m.renderQueue = source.renderQueue;
+        return m;
+    }
+    Material opaqueOwn = Own(opaque, "HuskyWork/Meshlet Lit"), cutoutOwn = Own(cutout, "HuskyWork/Meshlet Lit");
 
     MeshletRenderer Meshlet(string name, MeshletAsset asset, Material material, Transform parent, Vector3 position, Quaternion rotation, float scale)
     {
@@ -436,8 +446,12 @@ try
             Check(wrong == 0, $"{label}: depth texture before deferred lighting differs from the G-buffer depth in {wrong} px");
         }
         else Check(false, $"{label}: no depth texture / G-buffer to compare");
+        mrA.sharedMaterial = clip ? cutoutOwn : opaqueOwn;
+        Color32[] own = Shot(true, false);
+        double shaders = Psnr(a, own, pixels, out int maxShaders);
+        Check(shaders >= min, $"{label}: MeshRenderer with Meshlet Lit against URP Lit {shaders:0.0} dB (max {maxShaders}/255)");
         Check(MeshShaderNative.failCount == fails, $"{label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
-        Save(label + "_A_MeshRenderer", a); Save(label + "_B_meshlet", b);
+        Save(label + "_A_MeshRenderer", a); Save(label + "_B_meshlet", b); Save(label + "_C_MeshletLit", own);
     }
 
     log.AppendLine($"Unity {Application.unityVersion}, {MeshShaderNative.dllName}, {SystemInfo.graphicsDeviceName}, SSAO settings from {(ssaoVolumeType != null ? "a volume" : "the feature")}");
@@ -499,6 +513,28 @@ try
         UsePipeline(RenderingMode.DeferredPlus);
         cameraMode = "Deferred+";
     }
+    // Meshlet Lit / Unlit 셰이더의 MeshRenderer. Lit 은 클리어코트를 G 버퍼에 담지 못해 코팅 없이 그려진다 (알려진 문제) → 보이는지만 확인하고 값은 기록만
+    void OwnShader(string label, Material source, string shader, double min)
+    {
+        ShadowCastingMode castWas = mrA.shadowCastingMode;
+        mrA.shadowCastingMode = ShadowCastingMode.Off; // URP Unlit 은 그림자를 드리우지 않는다
+        mrA.sharedMaterial = source;
+        Color32[] none = Shot(false, false), a = Shot(true, false);
+        mrA.sharedMaterial = Own(source, shader);
+        Color32[] b = Shot(true, false);
+        mrA.shadowCastingMode = castWas;
+        var pixels = new List<int>();
+        int drawn = 0;
+        for (int i = 0; i < none.Length; i++)
+        {
+            if (a[i].r != none[i].r || a[i].g != none[i].g || a[i].b != none[i].b) pixels.Add(i);
+            if (b[i].r != none[i].r || b[i].g != none[i].g || b[i].b != none[i].b) drawn++;
+        }
+        double psnr = Psnr(a, b, pixels, out int max);
+        Check(drawn * 20 > pixels.Count * 19 && psnr >= min, $"MeshRenderer in a Deferred+ camera, {label}: {drawn} of {pixels.Count} px drawn, {psnr:0.0} dB (max {max}/255)");
+    }
+    OwnShader("Meshlet Unlit against URP Unlit", unlit, "HuskyWork/Meshlet Unlit", MinPsnr);
+    if (coat != null) OwnShader("Meshlet Lit against Complex Lit, clear coat (drawn without the coat)", coat, "HuskyWork/Meshlet Lit", 0.0);
     Forward("shadingPath = Forward", opaque, MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
     // 빈 텍스처 칸은 URP 의 빈 칸과 같은 Unity 기본 텍스처를 쓴다 (디버그 레이어로 리소스 상태를 볼 때 필요한 경우)
     Forward("material without textures", Temp(new Material(Shader.Find("Universal Render Pipeline/Lit"))), MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);

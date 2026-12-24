@@ -493,6 +493,8 @@ try
         cameraMode = "Deferred+";
     }
     Forward("shadingPath = Forward", opaque, MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
+    // 빈 텍스처 칸은 URP 의 빈 칸과 같은 Unity 기본 텍스처를 쓴다 (디버그 레이어로 리소스 상태를 볼 때 필요한 경우)
+    Forward("material without textures", Temp(new Material(Shader.Find("Universal Render Pipeline/Lit"))), MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
     Forward("debug view", opaque, MeshletShadingPath.Auto, MeshletDebugMode.MeshletId, false);
     MeshletGBuffer.enabled = false;
     Forward("global switch off", opaque, MeshletShadingPath.Auto, MeshletDebugMode.Lit, false);

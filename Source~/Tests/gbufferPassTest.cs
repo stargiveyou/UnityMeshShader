@@ -482,6 +482,10 @@ try
         coat.SetTexture("_BaseMap", albedo); coat.SetFloat("_ClearCoat", 1f); coat.SetFloat("_ClearCoatMask", 0.8f); coat.SetFloat("_ClearCoatSmoothness", 0.9f);
         coat.EnableKeyword("_CLEARCOAT");
         Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+        // Complex Lit 의 MeshRenderer 는 G 버퍼 패스로 깊이를 먼저 쓰고 그 위에 Forward 로 그린다. 두 패스의 깊이가 어긋난 픽셀을 가려내는 기준
+        coat.SetShaderPassEnabled("UniversalGBuffer", false);
+        Forward("clear coat material, MeshRenderer without its G-buffer pass", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+        coat.SetShaderPassEnabled("UniversalGBuffer", true);
         UsePipeline(RenderingMode.ForwardPlus); // 기준: 같은 머티리얼이 원래 Forward 인 카메라에서 얼마나 다른가
         cameraMode = "Forward+";
         Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);

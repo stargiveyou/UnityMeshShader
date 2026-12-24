@@ -1,8 +1,11 @@
 // Motion vectors of meshlets drawn into the G-buffer (unity script eval, EDIT mode, 2026-12-24). No scene or project assets.
 // MeshRenderers (camera A) against a MeshletRenderer (camera B) at the same place in a Deferred+ camera, separated by layers. Camera, object and
 // instances move between frames. Same idea as mvTest.cs (Forward), but with its own mesh and pipeline copy. Instanced steps run with HiZ on.
-// URP and the meshlets keep their history per frame, so an EditorApplication.update state machine renders one step per Time.frameCount:
+// URP and the meshlets keep their history per frame, so an EditorApplication.update state machine renders one step per frame:
 // the script returns "RUNNING", the result is written to %TEMP%/hms-gbuffermotion/report.txt at the end (batch mode: the editor exits then).
+// URP 17.7 counts frames with the engine's motion vector frame index instead of Time.frameCount, and so does the engine for the MeshRenderers'
+// previous matrices. It only advances when an editor view repaints, so the test repaints a SceneView between the steps; if the index still doesn't
+// move (no window can be drawn), nothing can be judged and the result is "SKIP".
 using UnityEngine;
 using UnityEditor;
 using UnityEngine.Rendering;
@@ -257,7 +260,24 @@ var steps = new List<(string name, int compare, Action act)>
     ("instanced: nothing moves", 2, () => { }),
 };
 
-int step = 0, lastFrame = -1;
+Func<int> engineFrame = null; // null = 이 URP 는 Time.frameCount 를 쓴다
+foreach (System.Reflection.Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+{
+    Type bridge = a.GetType("Unity.RenderPipelines.Core.Runtime.Shared.RendererUpdateManagerBridge") ?? a.GetType("UnityEngine.Rendering.RendererUpdateManagerBridge");
+    var get = bridge?.GetMethod("GetMotionVectorFrameIndex", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ??
+              bridge?.GetProperty("motionVectorFrameIndex", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetGetMethod(true);
+    if (get != null) engineFrame = () => Convert.ToInt32(get.Invoke(null, null));
+}
+SceneView view = null;
+bool ownView = false, skipped = false;
+if (engineFrame != null)
+{
+    view = SceneView.lastActiveSceneView;
+    if (view == null) { view = EditorWindow.CreateWindow<SceneView>(); view.Show(); ownView = true; }
+}
+
+int step = 0, lastFrame = -1, lastEngineFrame = -1;
+double waitSince = EditorApplication.timeSinceStartup;
 ulong failsBefore = MeshShaderNative.failCount;
 EditorApplication.CallbackFunction tick = null;
 void Finish()
@@ -267,9 +287,10 @@ void Finish()
     QualitySettings.renderPipeline = pipelineWas;
     ShaderUtil.allowAsyncCompilation = asyncWas;
     foreach (HmsMotionCopy c in copies) c.target?.Release();
+    if (ownView) view.Close();
     for (int i = temps.Count - 1; i >= 0; i--)
         if (temps[i] != null) Object.DestroyImmediate(temps[i]);
-    string report = (failed == 0 ? "PASS" : $"FAIL ({failed})") + "\n" + log;
+    string report = (failed > 0 ? $"FAIL ({failed})" : skipped ? "SKIP" : "PASS") + "\n" + log;
     File.WriteAllText(outDir + "report.txt", report);
     Debug.Log("[HMS GBuffer motion] " + report);
     if (Application.isBatchMode) EditorApplication.Exit(failed == 0 ? 0 : 1);
@@ -278,7 +299,20 @@ tick = () =>
 {
     EditorApplication.QueuePlayerLoopUpdate(); // 편집 모드에서도 프레임 번호가 올라가게
     if (Time.frameCount == lastFrame) return;
+    if (engineFrame != null && step > 0 && engineFrame() == lastEngineFrame)
+    {
+        if (EditorApplication.timeSinceStartup - waitSince > 30)
+        {
+            skipped = true;
+            log.AppendLine($"SKIP the engine's motion vector frame index stays {lastEngineFrame} (step {step}): run this in an editor with a window");
+            Finish();
+        }
+        else
+            view.Repaint();
+        return;
+    }
     lastFrame = Time.frameCount;
+    waitSince = EditorApplication.timeSinceStartup;
     try
     {
         if (step == steps.Count)
@@ -292,6 +326,7 @@ tick = () =>
         act();
         foreach (HmsMotionCopy c in copies) c.valid = false;
         foreach (Camera c in cameras) c.Render();
+        if (engineFrame != null) { lastEngineFrame = engineFrame(); view.Repaint(); }
         if (compare != 0) Compare(name, compare == 1);
     }
     catch (Exception e)
@@ -300,7 +335,7 @@ tick = () =>
         Finish();
     }
 };
-log.AppendLine($"Unity {Application.unityVersion}, {MeshShaderNative.dllName}, {SystemInfo.graphicsDeviceName}");
+log.AppendLine($"Unity {Application.unityVersion}, {MeshShaderNative.dllName}, {SystemInfo.graphicsDeviceName}, frames counted by {(engineFrame != null ? "the engine" : "Time.frameCount")}");
 ShaderUtil.allowAsyncCompilation = false;
 QualitySettings.renderPipeline = pipeline;
 RenderPipelineManager.beginCameraRendering += OnBegin;

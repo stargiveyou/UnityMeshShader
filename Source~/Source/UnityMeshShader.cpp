@@ -31,7 +31,7 @@
 //  - 그림자 받기 (색 패스, 2026-11-26 M3-2): MeshletDrawParams.shadowReceiver (C# MeshletShadowReceiver: 섀도맵 UnityRenderBuffer +
 //    URP 수신 상수 480 B) 가 있고 drawFlags bit0 이면 섀도맵 SRV 를 테이블 t12 에, 상수를 슬롯 +512 (root CBV b2) 에 쓴다.
 //    받지 않는 드로우는 b2 의 cascadeCount = 0 (셰이더가 섀도맵에 접근하지 않음). 비교 샘플러 s2/s3 는 정적.
-//  - HiZ 오클루전 컬링 (2026-11-27, Indirect): 카메라마다 플러그인 소유 HiZ (R32_FLOAT mip 피라미드, 쉬는 상태 NON_PIXEL_SHADER_RESOURCE).
+//  - HiZ 오클루전 컬링 (2026-11-27, Indirect): 카메라마다 플러그인 소유 HiZ (R32_FLOAT mip 피라미드, 쉬는 상태 kHiZRestState).
 //    색 패스 1차 (hizMode Main): CSCullInstances 가 이전 프레임 HiZ + 그 viewProj (DrawData +240 에 넣음) 로 가려진 인스턴스를 보류 목록에 →
 //    kEventHiZ 가 지금 깊이 (URP 불투명 + 1차 meshlet) 로 HiZ 를 다시 만듦 → 2차 (Post): 보류 목록을 이번 HiZ 로 다시 판정해 그린다.
 //    모션 벡터 패스 (Test): 이번 HiZ 로 판정만. HiZ 가 무효 (첫 프레임 / 빌드 실패 / 번호 불일치) 면 판정 없이 그린다 (2차는 보류 전부).
@@ -171,6 +171,8 @@ constexpr uint32_t kHiZModeMain = 1; // 색 패스 1차: 이전 HiZ 로 보류 (
 constexpr uint32_t kHiZModePost = 2; // 색 패스 2차: 보류 목록 → 이번 HiZ (hizSeq 일치) 로 판정 (불일치면 전부 그림)
 constexpr uint32_t kHiZModeTest = 3; // 판정만 (모션 벡터 패스): 이번 HiZ (hizSeq 일치) 에 가려지면 버림
 constexpr UINT kHiZGroupSize = 8;    // MeshletHiZ.hlsl numthreads(8, 8, 1)
+// HiZ 텍스처의 쉬는 상태: 드로우의 디스크립터 테이블은 픽셀 셰이더에도 보이므로 (읽지 않아도) 두 상태가 모두 필요하다
+constexpr D3D12_RESOURCE_STATES kHiZRestState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr UINT kHiZConstantCount = 8;
 // 슬롯 = [0, 672) DrawData (b1) | [768, 1248) 그림자 받기 상수 (b2) | [1248, 1260) Indirect 인자 초기값 | [1280, 2016) URP UnityPerDraw (space1).
 // CBV 주소는 256 정렬. (2026-11-27 커스텀 셰이더: DrawData 512 → 640 이라 b2 / UnityPerDraw 를 256 씩 뒤로)
@@ -696,7 +698,7 @@ struct State
     std::atomic<uint64_t>           instanceUploadBytes{0};
     std::atomic<uint64_t>           instanceUploadCount{0};
 
-    // HiZ 오클루전 (2026-11-27). 카메라마다 텍스처 1개 (플러그인 소유, Unity 상태 추적 밖). 쉬는 상태 = NON_PIXEL_SHADER_RESOURCE:
+    // HiZ 오클루전 (2026-11-27). 카메라마다 텍스처 1개 (플러그인 소유, Unity 상태 추적 밖). 쉬는 상태 = kHiZRestState:
     // 빌드 이벤트만 UAV 로 바꿨다가 되돌리고, 컬링 CS / AS 는 그 상태로 읽는다 (어떤 커맨드 리스트 순서로 실행돼도 상태가 맞는다).
     struct HiZ
     {
@@ -2950,7 +2952,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     WriteBufferSrv(instances, kInstanceStride, tableEntry(kTableInstances));
     WriteBufferSrv(cull, kCullStride, tableEntry(kTableCullIn));
     WriteBufferSrv(lods, kLodStride, tableEntry(kTableLod)); // LOD 가 꺼져 있으면 null SRV (AS 는 lodScale == 0 이면 읽지 않음, LodLevel 뷰는 0)
-    WriteHiZSrv(hizTexture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 NON_PIXEL_SHADER_RESOURCE
+    WriteHiZSrv(hizTexture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 kHiZRestState
     WriteBufferSrv(vertexColors, kVertexColorStride, tableEntry(kTableVertexColors));
     // t12 섀도맵 + b2 상수. 받지 않으면 null SRV + cascadeCount 0 (셰이더가 첫 uint 만 읽고 1 을 돌려준다)
     if (shadowMap && !WriteShadowMapSrv(shadowMap, tableEntry(kTableShadowMap)))
@@ -3318,7 +3320,7 @@ void BuildHiZ(const HiZEventParams* e)
             td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
             td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
             ComPtr<ID3D12Resource> created;
-            HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &td, kHiZRestState,
                 nullptr, IID_PPV_ARGS(&created));
             if (FAILED(hr))
             {
@@ -3382,7 +3384,7 @@ void BuildHiZ(const HiZEventParams* e)
         b.Transition.StateAfter = after;
         cl->ResourceBarrier(1, &b);
     };
-    transition(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    transition(kHiZRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     {
         HeapHookScope hookScope(cl);
         ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
@@ -3405,7 +3407,7 @@ void BuildHiZ(const HiZEventParams* e)
             cl->ResourceBarrier(1, &uav);
         }
     }
-    transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kHiZRestState);
     g.d3d12->NotifyResourceState(depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
 
     std::lock_guard<std::mutex> lock(g.hizMutex);

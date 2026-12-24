@@ -129,7 +129,7 @@ void AddSsao(UniversalRendererData renderer, bool gtao, bool afterOpaque, float 
     VolumeComponent component = Temp(profile.Add(ssaoVolumeType, false));
     void Param(string name, object value)
     {
-        object p = ssaoVolumeType.GetProperty(name).GetValue(component);
+        object p = Field(component, "m_" + char.ToUpperInvariant(name[0]) + name.Substring(1)); // 같은 이름의 프로퍼티는 값만 돌려준다
         PropertyInfo v = p.GetType().GetProperty("value");
         ((VolumeParameter)p).overrideState = true;
         v.SetValue(p, value is string s ? Enum.Parse(v.PropertyType, s) : value);
@@ -395,7 +395,9 @@ try
     void Pair(string label, RenderingMode mode, bool accurate, bool clip, bool decalsOn, bool changesImage, Action<UniversalRendererData> features, double min = MinPsnr)
     {
         UsePipeline(mode, accurate, features);
-        Decals(decalsOn);
+        // 데칼 투영기는 URP 데칼 시스템이 생긴 뒤 (이 파이프라인의 첫 렌더) 켠다 — 먼저 켜 둔 DontSave 투영기는 URP 가 찾지 못한다
+        Decals(false);
+        if (decalsOn) { Shot(false, false); Decals(true); }
         mrA.sharedMaterial = clip ? cutout : opaque;
         mrB.materials = new List<Material> { clip ? cutout : opaque };
         ulong fails = MeshShaderNative.failCount;
@@ -405,6 +407,7 @@ try
         for (int i = 0; i < none.Length; i++)
             if (a[i].r != none[i].r || a[i].g != none[i].g || a[i].b != none[i].b || b[i].r != none[i].r || b[i].g != none[i].g || b[i].b != none[i].b) pixels.Add(i);
         double psnr = Psnr(a, b, pixels, out int max);
+        Check(!mrB.ssaoStatus.Contains("읽을 수 없음"), $"{label}: SSAO settings can be read");
         Check(pixels.Count > W * H / 20 && psnr >= min, $"{label}: final image PSNR {psnr:0.0} dB (max {max}/255) over {pixels.Count} px");
         if (reference == null) reference = a;
         if (changesImage)
@@ -442,6 +445,7 @@ try
     Pair("SSAO before opaque, alpha test", RenderingMode.DeferredPlus, false, true, false, false, r => AddSsao(r, false, false, 100f));
     Pair("SSAO before opaque, object beyond the falloff", RenderingMode.DeferredPlus, false, false, false, false, r => AddSsao(r, false, false, 4f));
     Pair("SSAO after opaque", RenderingMode.DeferredPlus, false, false, false, true, r => AddSsao(r, false, true, 100f));
+    Check(mrB.ssaoStatus.Contains("After Opaque"), $"SSAO after opaque: no prepass, '{mrB.ssaoStatus}'");
     if (ssaoVolumeType != null)
         Pair("GTAO", RenderingMode.DeferredPlus, false, false, false, true, r => AddSsao(r, true, false, 100f));
     Pair("DBuffer decals", RenderingMode.DeferredPlus, false, false, true, true, r => AddDecals(r, "DBuffer", false));
@@ -452,6 +456,7 @@ try
 
     // ---- F: G 버퍼에 넣을 수 없는 것은 같은 카메라에서 Forward ----
     UsePipeline(RenderingMode.DeferredPlus);
+    string cameraMode = "Deferred+";
     void Forward(string label, Material material, MeshletShadingPath path, MeshletDebugMode debug, bool compare)
     {
         mrA.sharedMaterial = material;
@@ -462,12 +467,14 @@ try
         for (int i = 0; i < none.Length; i++) if (b[i].r != none[i].r || b[i].g != none[i].g || b[i].b != none[i].b) pixels.Add(i);
         double psnr = Psnr(a, b, pixels, out int max);
         Check(mrB.shadingPathStatus.StartsWith("Forward") && pixels.Count > W * H / 20 && (!compare || psnr >= MinPsnr),
-            $"forward in a Deferred+ camera, {label}: '{mrB.shadingPathStatus}', {pixels.Count} px drawn" + (compare ? $", MeshRenderer {psnr:0.0} dB (max {max}/255)" : ""));
+            $"forward in a {cameraMode} camera, {label}: '{mrB.shadingPathStatus}', {pixels.Count} px drawn" + (compare ? $", MeshRenderer {psnr:0.0} dB (max {max}/255)" : ""));
         mrB.shadingPath = MeshletShadingPath.Auto; mrB.debugMode = MeshletDebugMode.Lit;
     }
     var unlit = Temp(new Material(Shader.Find("Universal Render Pipeline/Unlit")));
     unlit.SetTexture("_BaseMap", albedo);
+    mrB.shadowCasting = ShadowCastingMode.Off; // URP Unlit 의 MeshRenderer 는 그림자를 드리우지 않는다 (meshlet 은 렌더러 설정을 따른다)
     Forward("Unlit material", unlit, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+    mrB.shadowCasting = ShadowCastingMode.On;
     Shader complexLit = Shader.Find("Universal Render Pipeline/Complex Lit");
     if (complexLit != null)
     {
@@ -475,6 +482,11 @@ try
         coat.SetTexture("_BaseMap", albedo); coat.SetFloat("_ClearCoat", 1f); coat.SetFloat("_ClearCoatMask", 0.8f); coat.SetFloat("_ClearCoatSmoothness", 0.9f);
         coat.EnableKeyword("_CLEARCOAT");
         Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+        UsePipeline(RenderingMode.ForwardPlus); // 기준: 같은 머티리얼이 원래 Forward 인 카메라에서 얼마나 다른가
+        cameraMode = "Forward+";
+        Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
+        UsePipeline(RenderingMode.DeferredPlus);
+        cameraMode = "Deferred+";
     }
     Forward("shadingPath = Forward", opaque, MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
     Forward("debug view", opaque, MeshletShadingPath.Auto, MeshletDebugMode.MeshletId, false);

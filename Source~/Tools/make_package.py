@@ -44,8 +44,8 @@ CHANGELOG = os.path.join(MODULE, "CHANGELOG.md")                   # 버전별 �
 DEFAULT_NAME = "com.huskylibs.rendering.meshshader"
 DISPLAY_NAME = "HuskyLibs Mesh Shader (Meshlet Renderer)"   # "Unity …" 는 공식 패키지로 보여 바꿈 (2026-11-30)
 BASE_DLL = "UnityMeshShader"
-UNITY = "6000.6"
-URP_VERSION = "17.6.0"
+UNITY = "6000.7"            # 기준 에디터 = 6000.7.1f1 (2026-12-24, 전에는 6000.6.9f1)
+URP_VERSION = "17.7.0"
 
 COPY_DIRS = ["Runtime", "Editor", "Resources", "Shaders"]
 SOURCE_EXCLUDE = {"Build", "Tests", "SceneBackup", "__pycache__"}
@@ -211,11 +211,16 @@ def main():
     plugins = os.path.join(MODULE, "Plugins")
     dll_src = os.path.join(plugins, "x86_64", dll + ".dll")
     release = os.path.abspath(a.release_build) if a.release_build else None
+    no_base = False
     if release:
         dll_src = os.path.join(release, BASE_DLL + ".dll")
+        # 6000.7 프로젝트의 릴리스 빌드에는 6000.6 용 기본 DLL 이 없다 → 기본 DLL 없이 만든다 (패키지 최소 버전이 6000.7, 2026-12-24)
+        no_base = not os.path.isfile(dll_src) and os.path.isfile(os.path.join(release, BASE_DLL + "U67.dll"))
         # 릴리스 DLL 과 같이 생성된 C# / 컴퓨트 (URP 설정에 따라 달라지는 것) 로 덮어쓴다. .meta 는 모듈 것 그대로
         for rel_dst, fname in (("Runtime", "MeshletUrpLayout.cs"), ("Runtime", "MeshletShaderIds.cs"), ("Resources", "MeshletUrpSnapshot.compute")):
             src = os.path.join(release, fname)
+            if no_base and fname != "MeshletShaderIds.cs":
+                continue
             if not os.path.isfile(src):
                 errors.append(f"--release-build 에 {fname} 가 없습니다 (build_release.bat 결과가 아님)")
                 continue
@@ -228,13 +233,15 @@ def main():
     else:
         notes.append("모듈의 개발 DLL (이 프로젝트의 URP 설정으로 빌드) 을 넣었습니다 — 배포용은 build_release.bat 후 --release-build Source~/Build/release")
     base_meta = os.path.join(plugins, "x86_64", BASE_DLL + ".dll.meta")
-    if not os.path.isfile(dll_src):
+    dst_dir = os.path.join(stage, "Plugins", "x86_64")
+    os.makedirs(dst_dir)
+    shutil.copy2(plugins + ".meta", os.path.join(stage, "Plugins.meta"))
+    shutil.copy2(os.path.join(plugins, "x86_64.meta"), os.path.join(stage, "Plugins", "x86_64.meta"))
+    if no_base:
+        notes.append("6000.6 용 기본 DLL 은 넣지 않았습니다 (릴리스 빌드에 없음)")
+    elif not os.path.isfile(dll_src):
         errors.append(f"{dll_src} 가 없습니다 (build.bat 으로 빌드)")
     else:
-        dst_dir = os.path.join(stage, "Plugins", "x86_64")
-        os.makedirs(dst_dir)
-        shutil.copy2(plugins + ".meta", os.path.join(stage, "Plugins.meta"))
-        shutil.copy2(os.path.join(plugins, "x86_64.meta"), os.path.join(stage, "Plugins", "x86_64.meta"))
         shutil.copy2(dll_src, os.path.join(dst_dir, BASE_DLL + ".dll"))
         guid = meta_guid(base_meta) if os.path.isfile(base_meta) else BASE_DLL_GUID
         write(os.path.join(dst_dir, BASE_DLL + ".dll.meta"), plugin_meta(guid))
@@ -259,7 +266,8 @@ def main():
         gen_src = os.path.join(release, gen_dll + ".dll") if release else ""
         from_release = os.path.isfile(gen_src)
         if not from_release and not gen_name.startswith(gen_dll):
-            notes.append(f"주의: {editor} 용 DLL 이 없습니다 — {editor} 에서는 URP 17.6 으로 빌드한 DLL 을 써서 화면이 URP Lit 과 다를 수 있습니다")
+            notes.append(f"주의: {editor} 용 DLL 이 없습니다 — " + (f"{editor} 에서는 이 패키지를 쓸 수 없습니다" if no_base else
+                         f"{editor} 에서는 URP 17.6 으로 빌드한 DLL 을 써서 화면이 URP Lit 과 다를 수 있습니다"))
             continue
         if from_release:
             for rel_dst, fname in (("Runtime", f"MeshletUrpLayout{gen}.cs"), ("Resources", f"MeshletUrpSnapshot{gen}.compute")):
@@ -306,7 +314,7 @@ def main():
             copy_tree(os.path.join(docs, "images"), os.path.join(dst, "images"))
 
     # ---- 생성 파일 ----
-    layout = read(os.path.join(stage, "Runtime", "MeshletUrpLayout.cs"))
+    layout = read(os.path.join(stage, "Runtime", "MeshletUrpLayoutU67.cs" if no_base else "MeshletUrpLayout.cs"))
     m = re.search(r"MaxVisibleLights\s*=\s*(\d+)", layout)
     max_lights = int(m.group(1)) if m else None
     if max_lights is None:
@@ -430,14 +438,14 @@ def generated_docs(a, max_lights):
     readme = f"""# {DISPLAY_NAME}
 
 `{a.name}` {a.version} — D3D12 메시 셰이더 (Amplification Shader + Mesh Shader) 로 Mesh 를 meshlet (기본 ≤ 64 정점 / 124 삼각형 묶음) 단위로
-그리는 URP 렌더러. Unity 6.6 에는 메시 셰이더 API 가 없어서 네이티브 플러그인 (`Plugins/x86_64/UnityMeshShader.dll`) 이 Unity 의
+그리는 URP 렌더러. Unity 에는 메시 셰이더 API 가 없어서 네이티브 플러그인 (`Plugins/x86_64/UnityMeshShaderU67.dll`) 이 Unity 의
 D3D12 커맨드 리스트에 직접 `DispatchMesh` 를 기록한다.
 
 ## 요구 사항
 
 | 항목 | 값 |
 |---|---|
-| Unity | {UNITY} (6000.6.9f1 에서 검증) |
+| Unity | {UNITY} 이상 (6000.7.1f1 에서 검증) |
 | URP | {URP_VERSION} |
 | 플랫폼 | Windows x64 (에디터 + Standalone Win64) |
 | 그래픽 API | Direct3D12 (Player Settings → Graphics APIs 맨 위). D3D11 등에서는 아무것도 그리지 않는다 |
@@ -571,8 +579,8 @@ SOFTWARE.
 
 ## Universal Render Pipeline ShaderLibrary
 
-`Plugins/x86_64/UnityMeshShader.dll` 의 URP Lit 픽셀 셰이더와 `Resources/MeshletUrpSnapshot.compute` 는
-`com.unity.render-pipelines.universal` 17.6.0 의 ShaderLibrary 를 include 해 컴파일했다.
+`Plugins/x86_64/UnityMeshShaderU67.dll` 의 URP Lit 픽셀 셰이더와 `Resources/MeshletUrpSnapshotU67.compute` 는
+`com.unity.render-pipelines.universal` 17.7.0 의 ShaderLibrary 를 include 해 컴파일했다.
 com.unity.render-pipelines.universal copyright © 2020 Unity Technologies ApS — Unity Companion License
 (http://www.unity3d.com/legal/licenses/Unity_Companion_License) 에 따라 Unity 를 쓰는 프로젝트에서만 사용할 수 있다.
 """

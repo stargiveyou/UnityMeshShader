@@ -26,6 +26,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public Vector4 plane0, plane1, plane2, plane3; // 슬라이스 측면 평면 (좌, 우, 아래, 위), xyz·p + w >= 0 이면 안쪽
         public Vector4 farPlane;           // 슬라이스 먼 평면 (빛에서 가장 먼 쪽). 근평면은 쓰지 않는다 (빛 쪽 캐스터는 근평면에 붙여 그림)
         public Vector4 shadowBias;         // URP _ShadowBias (x 깊이, y 노멀 — 월드 단위)
+        public float slopeBias;            // 하드웨어 경사 바이어스 (URP 17.7+ 는 라이트마다, 2026-12-23). 0 = 예전 고정값 2.5
         // ---- 추가 라이트 (점 / 스폿) 슬라이스 (2026-11-27, TryGetAdditionalSlices) ----
         public bool punctual;              // 점 / 스폿 라이트 (원근 슬라이스, 빛 방향 = 라이트 위치 − 정점, 근평면 클램프 없음)
         public Vector3 lightPosition;      // URP _LightPosition
@@ -45,6 +46,26 @@ namespace HuskyLibs.Rendering.MeshShader
 
     public static class MeshletShadows
     {
+        // 경사 바이어스 (URP 17.7+, 2026-12-23): Depth Bias Mode 가 Slope Scale 이면 URP 캐스터는 라이트의 바이어스와 소프트 섀도 커널 크기로 구한 값을 쓴다.
+        // 17.6 이하에는 함수가 없고 항상 2.5 다 (0 을 돌려주면 플러그인이 2.5 를 쓴다)
+        delegate float SlopeBiasFunction(ref VisibleLight light, UniversalShadowData shadowData, int visibleLightIndex);
+        static readonly SlopeBiasFunction s_SlopeBias = CreateSlopeBiasFunction();
+
+        static SlopeBiasFunction CreateSlopeBiasFunction()
+        {
+            var method = typeof(ShadowUtils).GetMethod("GetSlopeScaleDepthBias", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+                new[] { typeof(VisibleLight).MakeByRefType(), typeof(UniversalShadowData), typeof(int) }, null);
+            return method != null && method.ReturnType == typeof(float)
+                ? (SlopeBiasFunction)Delegate.CreateDelegate(typeof(SlopeBiasFunction), method) : null;
+        }
+
+        /// <summary>경사 바이어스 설정이 없는 URP 이거나, 있으면 그 값을 구할 수 있다 (MeshletUrpReflection 의 경고용).</summary>
+        internal static bool canReadSlopeBias => s_SlopeBias != null ||
+            typeof(ShadowUtils).Assembly.GetType("UnityEngine.Rendering.Universal.ShadowDepthBiasMode") == null;
+
+        static float SlopeBias(ref VisibleLight light, UniversalShadowData shadowData, int visibleLightIndex) =>
+            s_SlopeBias != null ? s_SlopeBias(ref light, shadowData, visibleLightIndex) : 0f;
+
         public const int k_MaxCascades = 4;
         static readonly Plane[] s_Planes = new Plane[6];
 
@@ -127,6 +148,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     plane3 = ToVector(s_Planes[3]),
                     farPlane = ToVector(s_Planes[5]),
                     shadowBias = ShadowUtils.GetShadowBias(ref visibleLight, lightIndex, shadowData, slice.projectionMatrix, slice.resolution),
+                    slopeBias = SlopeBias(ref visibleLight, shadowData, lightIndex),
                     shadowLayerMask = (uint)light.renderingLayerMask,
                 };
             }
@@ -149,8 +171,20 @@ namespace HuskyLibs.Rendering.MeshShader
         // 공개 API 로 같은 배치를 다시 계산할 수 없어 (요청 정렬 / 축소 / 빼기가 모두 internal) 패스의 private 필드를 리플렉션으로 읽는다.
         // 패스 Setup 은 그림자 패스들 기록 전에 끝나므로 AfterRenderingShadows 의 RecordRenderGraph 에서는 이번 카메라 값이다.
         const BindingFlags k_Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        // 패스 위치: URP 17.6 = UniversalRenderer.m_AdditionalLightsShadowCasterPass. URP 17.7+ (Unity 6.7 / 7, 2026-12-23) 는 카메라 스택 순번별
+        // ShadowPassGroup 으로 옮겼고, 이번 카메라의 묶음을 UniversalShadowData.shadowPassGroup 에 넣는다.
         static readonly FieldInfo s_AdditionalPass = typeof(UniversalRenderer).GetField("m_AdditionalLightsShadowCasterPass", k_Any);
-        static FieldInfo s_AddSlices, s_AddSliceToLight, s_AddLightToVisible, s_AddShadowParams, s_AddEmpty, s_AddWidth, s_AddHeight;
+        static readonly FieldInfo s_ShadowPassGroup = typeof(UniversalShadowData).GetField("shadowPassGroup", k_Any);
+        static readonly PropertyInfo s_GroupAdditionalPass = s_ShadowPassGroup?.FieldType.GetProperty("additionalLightShadowmapPass", k_Any);
+        static FieldInfo s_AddSlices, s_AddSliceToLight, s_AddLightToVisible, s_AddShadowParams, s_AddEmpty, s_AddMode, s_AddWidth, s_AddHeight;
+
+        static object GetAdditionalPass(UniversalRenderer renderer, UniversalShadowData shadowData)
+        {
+            if (s_AdditionalPass != null)
+                return s_AdditionalPass.GetValue(renderer);
+            object group = s_ShadowPassGroup?.GetValue(shadowData);
+            return group != null ? s_GroupAdditionalPass?.GetValue(group) : null;
+        }
         static bool s_AddFieldsResolved;
         static float s_ReferenceHandedness;
 
@@ -182,12 +216,18 @@ namespace HuskyLibs.Rendering.MeshShader
                 s_AddLightToVisible = passType.GetField("m_AdditionalLightIndexToVisibleLightIndex", k_Any);
                 s_AddShadowParams = passType.GetField("m_AdditionalLightIndexToShadowParams", k_Any);
                 s_AddEmpty = passType.GetField("m_CreateEmptyShadowmap", k_Any);
-                s_AddWidth = passType.GetField("renderTargetWidth", k_Any);
-                s_AddHeight = passType.GetField("renderTargetHeight", k_Any);
+                s_AddMode = passType.GetField("m_ShadowPassMode", k_Any); // URP 17.7+: m_CreateEmptyShadowmap 대신 (DrawGeometry / ReuseCachedAtlas / Empty)
+                s_AddWidth = passType.GetField("renderTargetWidth", k_Any) ?? passType.GetField("m_RenderTargetWidth", k_Any); // 뒤의 것 = Unity 7 이름
+                s_AddHeight = passType.GetField("renderTargetHeight", k_Any) ?? passType.GetField("m_RenderTargetHeight", k_Any);
             }
             return s_AddSlices != null && s_AddSliceToLight != null && s_AddLightToVisible != null && s_AddShadowParams != null &&
-                   s_AddEmpty != null && s_AddWidth != null && s_AddHeight != null;
+                   (s_AddEmpty != null || s_AddMode != null) && s_AddWidth != null && s_AddHeight != null;
         }
+
+        /// <summary>추가 라이트 섀도 슬라이스를 읽는 데 필요한 URP 멤버가 모두 있는가 (MeshletUrpReflection 점검).</summary>
+        internal static bool canReadAdditionalSlices =>
+            (s_AdditionalPass != null || s_GroupAdditionalPass != null) &&
+            ResolveAdditionalFields(typeof(UnityEngine.Rendering.Universal.Internal.AdditionalLightsShadowCasterPass));
 
         /// <summary>
         /// 이번 카메라에서 URP 가 그리는 추가 라이트 섀도 슬라이스 (스폿 1개 / 점 6개씩, 아틀라스 타일) 를 채운다. 없으면 false.
@@ -209,7 +249,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 reason = "URP 추가 라이트 그림자 꺼짐 (에셋/카메라 설정)";
                 return false;
             }
-            if (cameraData.renderer is not UniversalRenderer renderer || s_AdditionalPass?.GetValue(renderer) is not object pass)
+            if (cameraData.renderer is not UniversalRenderer renderer || GetAdditionalPass(renderer, shadowData) is not object pass)
             {
                 reason = "URP 추가 라이트 섀도 패스를 찾을 수 없음 (URP 버전)";
                 return false;
@@ -219,7 +259,13 @@ namespace HuskyLibs.Rendering.MeshShader
                 reason = "URP 추가 라이트 섀도 패스의 필드를 읽을 수 없음 (URP 버전)";
                 return false;
             }
-            if ((bool)s_AddEmpty.GetValue(pass))
+            string mode = s_AddMode?.GetValue(pass)?.ToString();
+            if (mode == "ReuseCachedAtlas")
+            {
+                reason = "URP 가 앞 카메라 패스의 추가 라이트 섀도 아틀라스를 다시 씀 (XR 쿼드 뷰 — 지원 안 함)";
+                return false;
+            }
+            if (mode == "Empty" || (s_AddEmpty != null && (bool)s_AddEmpty.GetValue(pass)))
             {
                 reason = "URP 가 빈 추가 라이트 섀도맵 사용 (그림자 라이트 / 캐스터 없음)";
                 return false;
@@ -265,6 +311,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     plane3 = ToVector(s_Planes[3]),
                     farPlane = ToVector(s_Planes[5]),
                     shadowBias = ShadowUtils.GetShadowBias(ref visibleLight, visibleIndex, shadowData, slice.projectionMatrix, slice.resolution),
+                    slopeBias = SlopeBias(ref visibleLight, shadowData, visibleIndex),
                     punctual = true,
                     lightPosition = visibleLight.localToWorldMatrix.GetColumn(3),
                     flipWinding = Mathf.Sign(gpuViewProj.determinant) != referenceHandedness,

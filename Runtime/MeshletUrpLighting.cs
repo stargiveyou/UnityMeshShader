@@ -7,7 +7,7 @@
 //    반사 프로브 데이터가 PS 레이아웃 그대로 GraphicsBuffer 에 들어간다 → 플러그인이 CBV 로 묶는다.
 //  - UnityPerDraw: 렌더러별 (Unity 엔진이 MeshRenderer 마다 채우는 값). 라이트 프로브 / 앰비언트 SH, 렌더링 레이어, 라이트 데이터.
 //  - 카메라 텍스처: 메인 라이트 섀도맵, SSAO, 환경 큐브맵 (ReflectionProbe.defaultTexture), 추가 라이트 섀도맵,
-//    DBuffer 데칼 (2026-12-02, _DBufferTexture0..2 — 0 은 sRGB 뷰).
+//    DBuffer 데칼 (2026-12-02, _DBufferTexture0..2 — 0 은 sRGB 뷰), 노출 배율 (2026-12-23, URP 17.7+ 의 Use Exposure).
 
 using System;
 using System.Reflection;
@@ -21,7 +21,7 @@ namespace HuskyLibs.Rendering.MeshShader
 {
     public static class MeshletUrpLighting
     {
-        const string k_ComputeName = "MeshletUrpSnapshot";
+        const string k_ComputeName = MeshletUrpLayout.SnapshotCompute;
         static ComputeShader s_Compute;
         static int s_Kernel = -1;
         static GraphicsBuffer s_Buffer;
@@ -254,6 +254,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public RenderTexture probeAtlas;    // Forward+ 반사 프로브 아틀라스 (URP 내부, GetProbeAtlas)
             // DBuffer 데칼 (2026-12-02): URP DBuffer 패스가 이번 카메라에 그린 색 렌더 버퍼 (없으면 0 — 셰이더는 urpFlags 의 텍스처 수만큼만 읽는다)
             public IntPtr dbuffer0, dbuffer1, dbuffer2;
+            public IntPtr exposure;             // URP 17.7+ _ExposureMultiplierTexture (1×1 RG32F, 없으면 0 — 셰이더는 urpFlags 의 노출 비트가 있을 때만 읽는다)
             public bool dbuffer0Srgb;           // _DBufferTexture0 이 sRGB 렌더 텍스처 (선형 색 공간: R8G8B8A8_SRGB)
         }
 
@@ -287,6 +288,28 @@ namespace HuskyLibs.Rendering.MeshShader
                 return null;
             }
         }
+
+        // 노출 (URP 17.7+, 2026-12-23): UniversalResourceData.exposureMultiplier (internal). Use Exposure 가 꺼져 있으면 URP 가 만들지 않는다 (무효 핸들)
+        static readonly Func<UniversalResourceData, TextureHandle> s_GetExposure = CreateExposureGetter();
+
+        static readonly bool s_HasExposureSrv = MeshletUrpLayout.Srv_ExposureMultiplierTexture >= 0;
+
+        static Func<UniversalResourceData, TextureHandle> CreateExposureGetter()
+        {
+            const BindingFlags k_Flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            MethodInfo getter = typeof(UniversalResourceData).GetProperty("exposureMultiplier", k_Flags)?.GetGetMethod(true);
+            return getter != null && getter.ReturnType == typeof(TextureHandle)
+                ? (Func<UniversalResourceData, TextureHandle>)Delegate.CreateDelegate(typeof(Func<UniversalResourceData, TextureHandle>), getter)
+                : null;
+        }
+
+        /// <summary>노출 기능이 없는 URP 이거나, 있으면 노출 텍스처를 찾을 수 있다 (MeshletUrpReflection 의 경고용).</summary>
+        internal static bool canReadExposure =>
+            s_GetExposure != null || typeof(UniversalResourceData).Assembly.GetType("UnityEngine.Rendering.Universal.URPExposureSettings") == null;
+
+        /// <summary>색 패스 기록: 이 카메라의 노출 텍스처. 노출이 꺼져 있거나 DLL 의 셰이더에 노출이 없으면 무효 핸들.</summary>
+        internal static TextureHandle GetExposureTexture(UniversalResourceData resourceData) =>
+            s_GetExposure != null && s_HasExposureSrv ? s_GetExposure(resourceData) : TextureHandle.nullHandle;
 
         /// <summary>렌더 함수에서: 카메라 블록을 이벤트 링에 쓴다.</summary>
         public static IntPtr WriteFrame(in FrameTextures t)
@@ -330,6 +353,7 @@ namespace HuskyLibs.Rendering.MeshShader
             Set(MeshletUrpLayout.Srv_DBufferTexture0, t.dbuffer0, k_SrvRenderBuffer | (t.dbuffer0Srgb ? k_SrvSrgb : 0u));
             Set(MeshletUrpLayout.Srv_DBufferTexture1, t.dbuffer1, k_SrvRenderBuffer);
             Set(MeshletUrpLayout.Srv_DBufferTexture2, t.dbuffer2, k_SrvRenderBuffer);
+            Set(MeshletUrpLayout.Srv_ExposureMultiplierTexture, t.exposure, k_SrvRenderBuffer);
             return block;
         }
 

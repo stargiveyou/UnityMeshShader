@@ -11,6 +11,12 @@
 #define _REFLECTION_PROBE_ATLAS 1
 #define _SCREEN_SPACE_OCCLUSION 1
 #define _LIGHT_LAYERS 1
+// Unity 7 URP (2026-12-23): 그림자 노멀 바이어스를 받는 쪽에서 (새 프로젝트의 기본값). 캐스터 방식이면 URP 가 바이어스 값을 0 으로 두므로 켜 둬도 같다.
+// 이 키워드가 없는 URP (17.7 이하) 는 읽지 않는다
+#define _SHADOW_RECEIVER_NORMAL_BIAS 1
+// Unity 6.7 / 7 URP 의 노출 (Use Exposure, 2026-12-23): 늘 켜고, 실제로 곱할지는 D.urpFlags 로 정한다 (MeshletUrpLit.hlsl MeshletPreExposure).
+// 이 키워드가 없는 URP (17.6 이하) 는 읽지 않는다
+#define _EXPOSURE 1
 // DBuffer 데칼 (2026-12-02): URP DBuffer.hlsl 이 텍스처 3 개 (_DBufferTexture0..2) 를 선언하게 MRT3 로 고정. 실제 텍스처 수 (URP 렌더러의
 // DBuffer Surface Data: 1 Albedo / 2 + Normal / 3 + MAOS, 0 = 데칼 없음) 는 D.urpFlags 로 런타임에 (MeshletLitShared.hlsl MeshletLitApplyDecals).
 #define _DBUFFER_MRT3 1

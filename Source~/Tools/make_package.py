@@ -20,8 +20,7 @@ usage: python -I make_package.py [--release-build DIR] [--out DIR] [--name ID] [
           Plugins 의 다른 DLL (build.bat 의 _N 개발 빌드)
 DLL     : Runtime/MeshShaderNativeName.cs 가 가리키는 DLL (C# 과 같이 빌드된 것) 을 UnityMeshShader.dll 로 넣고, 패키지 안의
           MeshShaderNativeName.Dll 을 "UnityMeshShader" 로 바꾼다. .meta 는 모듈의 UnityMeshShader.dll.meta GUID 에 PluginImporter
-          설정 (Editor + Windows x64) 을 채워 쓴다 (모듈의 .meta 는 GUID 만 있고 설정은 임포트 후처리기가 매번 넣는다 — 읽기 전용
-          패키지에서는 그 방식에 기대지 않는다).
+          설정 (Editor + Windows x64) 을 채워 쓴다. 모듈의 .meta 는 build.bat 이 같은 설정으로 만든다 (--dll-meta).
 GUID    : 모듈의 .meta 를 그대로 복사한다 → Assets/_HuskyWork/MeshShader 를 지우고 패키지를 설치하면 씬 / 프리팹 참조가 그대로 이어진다.
           새로 만드는 파일 (package.json 등) 의 .meta 는 패키지 이름 + 경로의 MD5 (매번 같은 값).
 """
@@ -88,7 +87,8 @@ def text_meta(guid, importer="TextScriptImporter"):
             f"  assetBundleName: \n  assetBundleVariant: \n")
 
 
-def plugin_meta(guid):
+def plugin_meta(guid, define_constraints=()):
+    constraints = "".join(f"\n  - '{c}'" for c in define_constraints) or " []"
     return f"""fileFormatVersion: 2
 guid: {guid}
 PluginImporter:
@@ -96,7 +96,7 @@ PluginImporter:
   serializedVersion: 2
   iconMap: {{}}
   executionOrder: {{}}
-  defineConstraints: []
+  defineConstraints:{constraints}
   isPreloaded: 0
   isOverridable: 0
   isExplicitlyReferenced: 0
@@ -164,7 +164,13 @@ def main():
     ap.add_argument("--release-build", metavar="DIR",
                     help="build_release.bat 결과 폴더 (Source~/Build/release): 그 DLL 과 생성 파일 (MeshletUrpLayout.cs / MeshletShaderIds.cs / "
                          "MeshletUrpSnapshot.compute) 로 넣는다. 없으면 모듈의 개발 DLL (이 프로젝트의 URP 설정)")
+    ap.add_argument("--dll-meta", metavar="PATH", help="이 .dll.meta 가 없으면 플러그인 설정을 넣어 만들고 끝냄 (build.bat)")
     a = ap.parse_args()
+    if a.dll_meta:
+        name = os.path.basename(a.dll_meta)[:-len(".dll.meta")]
+        if not os.path.isfile(a.dll_meta):
+            write(a.dll_meta, plugin_meta(BASE_DLL_GUID if name == BASE_DLL else guid_for(DEFAULT_NAME, name + ".dll")))
+        return 0
 
     # ---- 버전 = CHANGELOG.md 맨 위 항목 ----
     if not os.path.isfile(CHANGELOG):
@@ -241,6 +247,39 @@ def main():
         cs_time, dll_time = os.path.getmtime(name_cs), os.path.getmtime(dll_src)
         if not release and abs(cs_time - dll_time) > 600:
             notes.append(f"주의: {dll}.dll 과 MeshShaderNativeName.cs 의 수정 시각이 {abs(cs_time - dll_time) / 60:.0f} 분 차이 납니다")
+
+    # ---- 다른 Unity 세대용 DLL (2026-12-23, 구분은 build_env.py): 릴리스 폴더에 있으면 그 DLL 과 생성 파일, 없으면 모듈의 DLL.
+    #      둘 다 없으면 그 세대도 위 DLL 을 쓴다 ----
+    for gen, editor, constraints in (("U67", "Unity 6000.7", ["UNITY_6000_7_OR_NEWER", "!UNITY_7000_0_OR_NEWER"]),
+                                     ("U7", "Unity 7", ["UNITY_7000_0_OR_NEWER"])):
+        gen_dll = BASE_DLL + gen
+        gen_cs = os.path.join(MODULE, "Runtime", f"MeshShaderNativeName{gen}.cs")
+        gen_m = re.search(r'Dll\s*=\s*"([^"]+)"', read(gen_cs)) if os.path.isfile(gen_cs) else None
+        gen_name = gen_m.group(1) if gen_m else BASE_DLL
+        gen_src = os.path.join(release, gen_dll + ".dll") if release else ""
+        from_release = os.path.isfile(gen_src)
+        if not from_release and not gen_name.startswith(gen_dll):
+            notes.append(f"주의: {editor} 용 DLL 이 없습니다 — {editor} 에서는 URP 17.6 으로 빌드한 DLL 을 써서 화면이 URP Lit 과 다를 수 있습니다")
+            continue
+        if from_release:
+            for rel_dst, fname in (("Runtime", f"MeshletUrpLayout{gen}.cs"), ("Resources", f"MeshletUrpSnapshot{gen}.compute")):
+                src = os.path.join(release, fname)
+                if not os.path.isfile(src):
+                    errors.append(f"--release-build 에 {fname} 가 없습니다")
+                    continue
+                shutil.copy2(src, os.path.join(stage, rel_dst, fname))
+        else:
+            gen_src = os.path.join(plugins, "x86_64", gen_name + ".dll")
+            if not os.path.isfile(gen_src):
+                errors.append(f"{gen_src} 가 없습니다 ({editor} 프로젝트에서 build.bat 으로 빌드)")
+                continue
+        dst = os.path.join(stage, "Plugins", "x86_64", gen_dll + ".dll")
+        shutil.copy2(gen_src, dst)
+        gen_meta = os.path.join(plugins, "x86_64", gen_dll + ".dll.meta")
+        write(dst + ".meta", plugin_meta(meta_guid(gen_meta) if os.path.isfile(gen_meta) else guid_for(a.name, gen_dll + ".dll"), constraints))
+        staged = os.path.join(stage, "Runtime", f"MeshShaderNativeName{gen}.cs")
+        raw = io.open(staged, encoding="utf-8", newline="").read()
+        io.open(staged, "w", encoding="utf-8", newline="").write(raw.replace(f'"{gen_name}"', f'"{gen_dll}"'))
 
     # ---- 샘플 ----
     samples = []
@@ -472,12 +511,11 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
   `ThirdParty/meshoptimizer`, `Meshopt/` (에디터 LOD 빌더 `HuskyMeshopt.dll` 소스), `build.bat`, `build_release.bat`. 빌드 결과 / 테스트 / 씬 백업은 뺐다.
 - `Source~/build.bat [DLL 이름]`: 셰이더 (DXC) → DLL (MSVC) → `Plugins/x86_64/` 와 `Runtime/` (생성 C#) 에 쓴다. 에디터가 열려 있으면 로드된 DLL 이
   잠겨 있으므로 새 이름으로 (`build.bat UnityMeshShader_2`). `Source~/build_release.bat` 은 URP 기본 설정으로 `Source~/Build/release` 에만 빌드.
-- 필요: Visual Studio 2022 (MSVC), Windows SDK 10.0.26100 (`dxc.exe`), Unity 6000.6.9f1 (PluginAPI), Python 3. 경로는 `build.bat` 맨 위에
-  고정돼 있으니 다르면 고친다.
+- 필요: Visual Studio (C++ x64 도구), Windows SDK (`dxc.exe`), 프로젝트와 같은 버전의 Unity 에디터 (PluginAPI), Python 3. 경로는
+  `Tools/build_env.py` 가 찾는다 (바꾸려면 환경 변수 `HMS_UNITY_DATA` / `HMS_DXC` / `HMS_VCVARS`).
 - 패키지 폴더에 쓰므로 쓰기 가능한 위치 (`Packages/` 에 임베드) 에서만 쓸 수 있다.
-- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 을 include 한다. 그 파일이 없는
-  프로젝트에서는 빌드가 실패하므로 같은 경로에 두거나, `Shaders/MeshletShaders.hlsl` 목록과 C# 정의 (`Runtime/CustomShaders/VegetationSSS.cs`,
-  `MeshletShaderRegistry`) 에서 VegetationSSS 를 뺀다.
+- `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있으면 include 한다. 없는
+  프로젝트에서도 빌드되며, 이 셰이더의 추가 라이트 산란만 빠진다.
 - `Shaders/MeshletLit/MeshletLitShared.hlsl` 은 네이티브와 Meshlet Lit / Unlit 셰이더가 같이 쓴다 — 고치면 DLL 도 다시 빌드한다.
 
 ## URP 라이트 수

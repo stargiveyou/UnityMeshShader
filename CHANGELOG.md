@@ -28,6 +28,11 @@
 - `make_package.py`: 패키지 최소 버전을 6000.7 / URP 17.7.0 으로 올리고, 6000.6 용 DLL 이 없는 릴리스 빌드로도 패키지를 만든다.
 
 ### 추가
+- **Unity 7 내장 PCSS 그림자** (2026-12-24): URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트에 URP 와 같은 필터를 쓴다 (주광 / 스폿 / 포인트). 에셋에서 끄면 예전 필터 그대로. `U7` DLL 을 다시 빌드했다.
+  - Unity 6 (6000.x) 에는 적용하지 않는다: 셰이더 `UNITY_VERSION >= 70000000` (`MeshletUrpKeywords.hlsl` 한 곳), C# `UNITY_7000_0_OR_NEWER`. 6000.7.1f1 로 빌드한 셰이더 90 개는 적용 전과 바이트까지 같아 `U67` DLL 은 그대로 둔다.
+  - `U7` 의 섀도맵 비교를 Unity 와 같은 GREATER (깊이가 같으면 그림자) 로 바꿨다 (PCSS 를 꺼도 적용). GREATER_EQUAL 이면 스폿 라이트 PCSS 의 반그림자가 원본보다 밝다.
+  - 원본 MeshRenderer 와 비교 (7000.0.0b2, URP Lit 평면, Forward+ / Deferred+, 캐스케이드 1 / 4 / 스폿 / 포인트): PCSS 켬 84 dB 이상, 끔 90 dB 이상, D3D12 디버그 레이어 오류 0. GPU 시간은 재지 않았다.
+  - `U7` DLL 은 URP 예제의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있는 프로젝트에서 빌드해야 한다. 없으면 빌드는 되지만 VegetationSSS 의 추가 라이트 산란이 빠진다.
 - `MeshletVertexPacking.enabled` (기본 켬): 실행 중에 끄면 예전 48 bytes 정점으로 다시 올린다 (비교 / 진단용).
 - `Source~/Tests/msBottleneckDiag.cs`: 변형 번호 + 200 = 압축 끔. `variants=0,200` 이면 같은 세션에서 GPU 시간, 버퍼 크기, 화면 차이를 비교한다.
 
@@ -153,7 +158,7 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 ### 알려진 문제
 - `U7` / `U67` DLL 은 7000.0.0b2 / 6000.7.1f1 의 URP 로 빌드한 것이다. 같은 세대라도 다른 에디터 버전에서 URP 셰이더가 바뀌었으면 밝기나 그림자가 다르거나 meshlet 이 검게 나올 수 있다. 그 프로젝트에서 `build.bat` 으로 다시 빌드한다.
 - 플레이어에는 쓰지 않는 세대의 `UnityMeshShader*.dll` 도 함께 들어간다 (`make_package.py` 로 만든 패키지는 define 제약으로 뺀다, Unity 에서는 확인하지 않았다).
-- Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+- Unity 7 의 새 옵션 중 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
 - Forward 로 그리는 meshlet 은 점 / 스폿 라이트를 Forward+ / Deferred+ 의 클러스터에서 읽는다. 클러스터가 없는 Forward / Deferred 렌더러에서는 방향광만 받는다
   (예: Deferred 카메라의 클리어코트 서브메시). G 버퍼에 그린 서브메시는 URP 의 디퍼드 조명이 계산하므로 Deferred 에서도 모두 받는다.
 

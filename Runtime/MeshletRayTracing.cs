@@ -1039,8 +1039,21 @@ namespace HuskyLibs.Rendering.MeshShader
             float distance = real ? cameraData.maxShadowDistance * cameraData.maxShadowDistance : cameraData.maxShadowDistance;
             bool softShadows = light.shadows == LightShadows.Soft && shadowData.supportsSoftShadows;
             MeshletShadows.GetScaleAndBiasForLinearDistanceFade(distance, shadowData.mainLightShadowCascadeBorder, out float fadeScale, out float fadeBias);
-            return new Vector4(light.shadowStrength, MeshletShadows.SoftShadowQualityToShaderProperty(light, softShadows), fadeScale, fadeBias);
+            float softQuality = MeshletShadows.SoftShadowQualityToShaderProperty(light, softShadows);
+#if UNITY_7000_0_OR_NEWER
+            if (real && softQuality >= (int)SoftShadowQuality.High && mainLightPCSS)
+                softQuality = (int)SoftShadowQuality.High + 1; // Shadows.hlsl SOFT_SHADOW_QUALITY_PCSS
+#endif
+            return new Vector4(light.shadowStrength, softQuality, fadeScale, fadeBias);
         }
+
+#if UNITY_7000_0_OR_NEWER
+        static readonly PropertyInfo s_MainLightPCSS =
+            typeof(UniversalRenderPipelineAsset).GetProperty("mainLightShadowsPCSS", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+        /// <summary>현재 URP 에셋의 Main Light Shadows PCSS (Unity 7, internal 속성 리플렉션). 읽지 못하면 false.</summary>
+        static bool mainLightPCSS => UniversalRenderPipeline.asset != null && s_MainLightPCSS?.GetValue(UniversalRenderPipeline.asset) is true;
+#endif
 
         // ------------------------------------------------------------------
         // 가속 구조

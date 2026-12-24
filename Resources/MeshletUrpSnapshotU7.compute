@@ -11,6 +11,12 @@
 //      SSAO, 라이트 레이어). 메인 라이트 캐스케이드는 C# 이 넘기는 수로 런타임 처리 (MeshletShadowCoord) ----
 #define _MAIN_LIGHT_SHADOWS_CASCADE 1
 #define _SHADOWS_SOFT 1
+// Unity 7 내장 PCSS (URP 에셋의 Main / Additional Light Shadows PCSS, 2026-12-24): 늘 켜고, 실제로 쓸지는 URP 처럼 라이트의 소프트 품질 값
+// (_MainLightShadowParams.y / _AdditionalShadowParams.y = 4) 이 정한다. 에셋에서 끄면 값이 3 이하라 예전 필터 그대로.
+// Unity 6 의 URP 에는 PCSS 가 없다 → 정의하지 않는다. 이 키워드로 나뉘는 코드는 모두 #if defined(_SHADOWS_PCSS) 안에 있다
+#if UNITY_VERSION >= 70000000
+#define _SHADOWS_PCSS 1
+#endif
 #define _CLUSTER_LIGHT_LOOP 1
 #define _ADDITIONAL_LIGHT_SHADOWS 1
 #define _REFLECTION_PROBE_BLENDING 1
@@ -40,7 +46,7 @@ RWByteAddressBuffer _MeshletUrpSnapshot;
 [numthreads(64, 1, 1)]
 void CSMeshletUrpSnapshot(uint id : SV_DispatchThreadID)
 {
-    // ---- $Globals (스냅샷 오프셋 0, 5824 B) ----
+    // ---- $Globals (스냅샷 오프셋 0, 18112 B) ----
     if (id == 0) _MeshletUrpSnapshot.Store(0, asuint(_AlphaToMaskAvailable));
     if (id == 0) _MeshletUrpSnapshot.Store4(16, asuint(_AmbientOcclusionParam));
     if (id == 0) _MeshletUrpSnapshot.Store4(32, asuint(_ScreenSpaceReflectionParam));
@@ -171,120 +177,121 @@ void CSMeshletUrpSnapshot(uint id : SV_DispatchThreadID)
     if (id == 0) _MeshletUrpSnapshot.Store4(5696, asuint(_ShadowBias));
     if (id == 0) _MeshletUrpSnapshot.Store(5712, asuint(_ZClip));
     if (id == 0) _MeshletUrpSnapshot.Store4(5728, asuint(_MeshletRtSlotLights));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5792, asuint(_ScreenSpaceReflectionParam2));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5808, asuint(_ScreenSpaceReflectionParam3));
-    // ---- GlobalShaderVariables (스냅샷 오프셋 5888, 1424 B) ----
-    if (id == 0) _MeshletUrpSnapshot.Store4(5888, asuint(_Time));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5904, asuint(_SinTime));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5920, asuint(_CosTime));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5936, asuint(unity_DeltaTime));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5952, asuint(_TimeParameters));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5968, asuint(_LastTimeParameters));
-    if (id == 0) _MeshletUrpSnapshot.Store4(5984, asuint(_ScreenParams));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6000, asuint(_ZBufferParams));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6016, asuint(_RTHandleScale));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6032, asuint(_ScreenSize));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6048, asuint(_ScreenSizeOverride));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6064, asuint(_ScreenCoordScaleBias));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6080, asuint(unity_AmbientSky));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6096, asuint(unity_AmbientEquator));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6112, asuint(unity_AmbientGround));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6128, asuint(_GlossyEnvironmentColor));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6144, asuint(unity_OrthoParams));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6160, asuint(_ScaledScreenParams));
-    if (id == 0) _MeshletUrpSnapshot.Store2(6176, asuint(_GlobalMipBias));
-    if (id == 0) _MeshletUrpSnapshot.Store(6184, asuint(_DitheringTextureInvSize));
-    if (id == 0) _MeshletUrpSnapshot.Store(6188, asuint(_URPPadding1));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6192, asuint(_SubtractiveShadowColor));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6208, asuint(_GlossyEnvironmentCubeMap_HDR));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6224, asuint(_MainLightPosition));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6240, asuint(_MainLightColor));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6256, asuint(_MainLightOcclusionProbes));
-    if (id == 0) _MeshletUrpSnapshot.Store(6272, asuint(_MainLightLayerMask));
-    if (id == 0) _MeshletUrpSnapshot.Store(6276, asuint(_RenderingLayerMaxInt));
-    if (id == 0) _MeshletUrpSnapshot.Store(6280, asuint(_EnableProbeVolumes));
-    if (id == 0) _MeshletUrpSnapshot.Store(6284, asuint(_MainLightCookieTextureFormat));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6288, asuint(_FPParams0));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6304, asuint(_FPParams1));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6320, asuint(_FPParams2));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6336, asuint(_AdditionalLightsCount));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6352, asuint(_CascadeShadowSplitSpheres0));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6368, asuint(_CascadeShadowSplitSpheres1));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6384, asuint(_CascadeShadowSplitSpheres2));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6400, asuint(_CascadeShadowSplitSpheres3));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6416, asuint(_CascadeShadowSplitSphereRadii));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6432, asuint(_MainLightShadowOffset0));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6448, asuint(_MainLightShadowOffset1));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6464, asuint(_MainLightShadowmapSize));
-    if (id < 5) _MeshletUrpSnapshot.Store4(6480 + id * 16, asuint(_MainLightPCSSParams0[id]));
-    if (id < 5) _MeshletUrpSnapshot.Store4(6560 + id * 16, asuint(_MainLightPCSSParams1[id]));
-    if (id < 5) _MeshletUrpSnapshot.Store4(6640 + id * 16, asuint(_MainLightPCSSAtlas[id]));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6720, asuint(_MainLightPCSSScalars));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6736, asuint(_AdditionalShadowOffset0));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6752, asuint(_AdditionalShadowOffset1));
-    if (id == 0) _MeshletUrpSnapshot.Store4(6768, asuint(_AdditionalShadowmapSize));
+    if (id < 768) _MeshletUrpSnapshot.Store4(5792 + id * 16, asuint(_AdditionalLightsPCSSData[id]));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18080, asuint(_ScreenSpaceReflectionParam2));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18096, asuint(_ScreenSpaceReflectionParam3));
+    // ---- GlobalShaderVariables (스냅샷 오프셋 18176, 1424 B) ----
+    if (id == 0) _MeshletUrpSnapshot.Store4(18176, asuint(_Time));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18192, asuint(_SinTime));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18208, asuint(_CosTime));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18224, asuint(unity_DeltaTime));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18240, asuint(_TimeParameters));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18256, asuint(_LastTimeParameters));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18272, asuint(_ScreenParams));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18288, asuint(_ZBufferParams));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18304, asuint(_RTHandleScale));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18320, asuint(_ScreenSize));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18336, asuint(_ScreenSizeOverride));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18352, asuint(_ScreenCoordScaleBias));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18368, asuint(unity_AmbientSky));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18384, asuint(unity_AmbientEquator));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18400, asuint(unity_AmbientGround));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18416, asuint(_GlossyEnvironmentColor));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18432, asuint(unity_OrthoParams));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18448, asuint(_ScaledScreenParams));
+    if (id == 0) _MeshletUrpSnapshot.Store2(18464, asuint(_GlobalMipBias));
+    if (id == 0) _MeshletUrpSnapshot.Store(18472, asuint(_DitheringTextureInvSize));
+    if (id == 0) _MeshletUrpSnapshot.Store(18476, asuint(_URPPadding1));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18480, asuint(_SubtractiveShadowColor));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18496, asuint(_GlossyEnvironmentCubeMap_HDR));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18512, asuint(_MainLightPosition));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18528, asuint(_MainLightColor));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18544, asuint(_MainLightOcclusionProbes));
+    if (id == 0) _MeshletUrpSnapshot.Store(18560, asuint(_MainLightLayerMask));
+    if (id == 0) _MeshletUrpSnapshot.Store(18564, asuint(_RenderingLayerMaxInt));
+    if (id == 0) _MeshletUrpSnapshot.Store(18568, asuint(_EnableProbeVolumes));
+    if (id == 0) _MeshletUrpSnapshot.Store(18572, asuint(_MainLightCookieTextureFormat));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18576, asuint(_FPParams0));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18592, asuint(_FPParams1));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18608, asuint(_FPParams2));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18624, asuint(_AdditionalLightsCount));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18640, asuint(_CascadeShadowSplitSpheres0));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18656, asuint(_CascadeShadowSplitSpheres1));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18672, asuint(_CascadeShadowSplitSpheres2));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18688, asuint(_CascadeShadowSplitSpheres3));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18704, asuint(_CascadeShadowSplitSphereRadii));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18720, asuint(_MainLightShadowOffset0));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18736, asuint(_MainLightShadowOffset1));
+    if (id == 0) _MeshletUrpSnapshot.Store4(18752, asuint(_MainLightShadowmapSize));
+    if (id < 5) _MeshletUrpSnapshot.Store4(18768 + id * 16, asuint(_MainLightPCSSParams0[id]));
+    if (id < 5) _MeshletUrpSnapshot.Store4(18848 + id * 16, asuint(_MainLightPCSSParams1[id]));
+    if (id < 5) _MeshletUrpSnapshot.Store4(18928 + id * 16, asuint(_MainLightPCSSAtlas[id]));
+    if (id == 0) _MeshletUrpSnapshot.Store4(19008, asuint(_MainLightPCSSScalars));
+    if (id == 0) _MeshletUrpSnapshot.Store4(19024, asuint(_AdditionalShadowOffset0));
+    if (id == 0) _MeshletUrpSnapshot.Store4(19040, asuint(_AdditionalShadowOffset1));
+    if (id == 0) _MeshletUrpSnapshot.Store4(19056, asuint(_AdditionalShadowmapSize));
     if (id < 5) {
-        _MeshletUrpSnapshot.Store4(6784 + id * 64 + 0, asuint(transpose(_MainLightWorldToShadow[id])[0]));
-        _MeshletUrpSnapshot.Store4(6784 + id * 64 + 16, asuint(transpose(_MainLightWorldToShadow[id])[1]));
-        _MeshletUrpSnapshot.Store4(6784 + id * 64 + 32, asuint(transpose(_MainLightWorldToShadow[id])[2]));
-        _MeshletUrpSnapshot.Store4(6784 + id * 64 + 48, asuint(transpose(_MainLightWorldToShadow[id])[3]));
+        _MeshletUrpSnapshot.Store4(19072 + id * 64 + 0, asuint(transpose(_MainLightWorldToShadow[id])[0]));
+        _MeshletUrpSnapshot.Store4(19072 + id * 64 + 16, asuint(transpose(_MainLightWorldToShadow[id])[1]));
+        _MeshletUrpSnapshot.Store4(19072 + id * 64 + 32, asuint(transpose(_MainLightWorldToShadow[id])[2]));
+        _MeshletUrpSnapshot.Store4(19072 + id * 64 + 48, asuint(transpose(_MainLightWorldToShadow[id])[3]));
     }
     if (id == 0) {
-        _MeshletUrpSnapshot.Store4(7104, asuint(transpose(_MainLightWorldToLight)[0]));
-        _MeshletUrpSnapshot.Store4(7120, asuint(transpose(_MainLightWorldToLight)[1]));
-        _MeshletUrpSnapshot.Store4(7136, asuint(transpose(_MainLightWorldToLight)[2]));
-        _MeshletUrpSnapshot.Store4(7152, asuint(transpose(_MainLightWorldToLight)[3]));
+        _MeshletUrpSnapshot.Store4(19392, asuint(transpose(_MainLightWorldToLight)[0]));
+        _MeshletUrpSnapshot.Store4(19408, asuint(transpose(_MainLightWorldToLight)[1]));
+        _MeshletUrpSnapshot.Store4(19424, asuint(transpose(_MainLightWorldToLight)[2]));
+        _MeshletUrpSnapshot.Store4(19440, asuint(transpose(_MainLightWorldToLight)[3]));
     }
     if (id == 0) {
-        _MeshletUrpSnapshot.Store4(7168, asuint(transpose(_NonJitteredViewProjMatrix)[0]));
-        _MeshletUrpSnapshot.Store4(7184, asuint(transpose(_NonJitteredViewProjMatrix)[1]));
-        _MeshletUrpSnapshot.Store4(7200, asuint(transpose(_NonJitteredViewProjMatrix)[2]));
-        _MeshletUrpSnapshot.Store4(7216, asuint(transpose(_NonJitteredViewProjMatrix)[3]));
+        _MeshletUrpSnapshot.Store4(19456, asuint(transpose(_NonJitteredViewProjMatrix)[0]));
+        _MeshletUrpSnapshot.Store4(19472, asuint(transpose(_NonJitteredViewProjMatrix)[1]));
+        _MeshletUrpSnapshot.Store4(19488, asuint(transpose(_NonJitteredViewProjMatrix)[2]));
+        _MeshletUrpSnapshot.Store4(19504, asuint(transpose(_NonJitteredViewProjMatrix)[3]));
     }
     if (id == 0) {
-        _MeshletUrpSnapshot.Store4(7232, asuint(transpose(_PrevViewProjMatrix)[0]));
-        _MeshletUrpSnapshot.Store4(7248, asuint(transpose(_PrevViewProjMatrix)[1]));
-        _MeshletUrpSnapshot.Store4(7264, asuint(transpose(_PrevViewProjMatrix)[2]));
-        _MeshletUrpSnapshot.Store4(7280, asuint(transpose(_PrevViewProjMatrix)[3]));
+        _MeshletUrpSnapshot.Store4(19520, asuint(transpose(_PrevViewProjMatrix)[0]));
+        _MeshletUrpSnapshot.Store4(19536, asuint(transpose(_PrevViewProjMatrix)[1]));
+        _MeshletUrpSnapshot.Store4(19552, asuint(transpose(_PrevViewProjMatrix)[2]));
+        _MeshletUrpSnapshot.Store4(19568, asuint(transpose(_PrevViewProjMatrix)[3]));
     }
-    if (id == 0) _MeshletUrpSnapshot.Store(7296, asuint(_AdditionalLightsCookieAtlasTextureFormat));
-    if (id == 0) _MeshletUrpSnapshot.Store(7300, asuint(_URPPadding2));
-    if (id == 0) _MeshletUrpSnapshot.Store(7304, asuint(_URPPadding3));
-    if (id == 0) _MeshletUrpSnapshot.Store(7308, asuint(_URPPadding4));
-    // ---- AdditionalLights (스냅샷 오프셋 7424, 20480 B) ----
-    if (id < 256) _MeshletUrpSnapshot.Store4(7424 + id * 16, asuint(_AdditionalLightsPosition[id]));
-    if (id < 256) _MeshletUrpSnapshot.Store4(11520 + id * 16, asuint(_AdditionalLightsColor[id]));
-    if (id < 256) _MeshletUrpSnapshot.Store4(15616 + id * 16, asuint(_AdditionalLightsAttenuation[id]));
-    if (id < 256) _MeshletUrpSnapshot.Store4(19712 + id * 16, asuint(_AdditionalLightsSpotDir[id]));
-    if (id < 256) _MeshletUrpSnapshot.Store4(23808 + id * 16, asuint(_AdditionalLightsOcclusionProbes[id]));
-    // ---- urp_ZBinBuffer (스냅샷 오프셋 27904, 16384 B) ----
+    if (id == 0) _MeshletUrpSnapshot.Store(19584, asuint(_AdditionalLightsCookieAtlasTextureFormat));
+    if (id == 0) _MeshletUrpSnapshot.Store(19588, asuint(_URPPadding2));
+    if (id == 0) _MeshletUrpSnapshot.Store(19592, asuint(_URPPadding3));
+    if (id == 0) _MeshletUrpSnapshot.Store(19596, asuint(_URPPadding4));
+    // ---- AdditionalLights (스냅샷 오프셋 19712, 20480 B) ----
+    if (id < 256) _MeshletUrpSnapshot.Store4(19712 + id * 16, asuint(_AdditionalLightsPosition[id]));
+    if (id < 256) _MeshletUrpSnapshot.Store4(23808 + id * 16, asuint(_AdditionalLightsColor[id]));
+    if (id < 256) _MeshletUrpSnapshot.Store4(27904 + id * 16, asuint(_AdditionalLightsAttenuation[id]));
+    if (id < 256) _MeshletUrpSnapshot.Store4(32000 + id * 16, asuint(_AdditionalLightsSpotDir[id]));
+    if (id < 256) _MeshletUrpSnapshot.Store4(36096 + id * 16, asuint(_AdditionalLightsOcclusionProbes[id]));
+    // ---- urp_ZBinBuffer (스냅샷 오프셋 40192, 16384 B) ----
 #if defined(LoadZBin) // URP 17.7+ (Unity 7): urp_ZBins 가 StructuredBuffer<uint> 일 수 있음 → LoadZBin 로 4 워드씩
-    if (id < 1024) _MeshletUrpSnapshot.Store4(27904 + id * 16, uint4(LoadZBin(id * 4), LoadZBin(id * 4 + 1), LoadZBin(id * 4 + 2), LoadZBin(id * 4 + 3)));
+    if (id < 1024) _MeshletUrpSnapshot.Store4(40192 + id * 16, uint4(LoadZBin(id * 4), LoadZBin(id * 4 + 1), LoadZBin(id * 4 + 2), LoadZBin(id * 4 + 3)));
 #else
-    if (id < 1024) _MeshletUrpSnapshot.Store4(27904 + id * 16, asuint(urp_ZBins[id]));
+    if (id < 1024) _MeshletUrpSnapshot.Store4(40192 + id * 16, asuint(urp_ZBins[id]));
 #endif
-    // ---- urp_TileBuffer (스냅샷 오프셋 44288, 65536 B) ----
+    // ---- urp_TileBuffer (스냅샷 오프셋 56576, 65536 B) ----
 #if defined(LoadTileWord) // URP 17.7+ (Unity 7): urp_Tiles 가 StructuredBuffer<uint> 일 수 있음 → LoadTileWord 로 4 워드씩
-    if (id < 4096) _MeshletUrpSnapshot.Store4(44288 + id * 16, uint4(LoadTileWord(id * 4), LoadTileWord(id * 4 + 1), LoadTileWord(id * 4 + 2), LoadTileWord(id * 4 + 3)));
+    if (id < 4096) _MeshletUrpSnapshot.Store4(56576 + id * 16, uint4(LoadTileWord(id * 4), LoadTileWord(id * 4 + 1), LoadTileWord(id * 4 + 2), LoadTileWord(id * 4 + 3)));
 #else
-    if (id < 4096) _MeshletUrpSnapshot.Store4(44288 + id * 16, asuint(urp_Tiles[id]));
+    if (id < 4096) _MeshletUrpSnapshot.Store4(56576 + id * 16, asuint(urp_Tiles[id]));
 #endif
-    // ---- urp_ReflectionProbeBuffer (스냅샷 오프셋 109824, 12288 B) ----
-    if (id < 64) _MeshletUrpSnapshot.Store4(109824 + id * 16, asuint(urp_ReflProbes_BoxMax[id]));
-    if (id < 64) _MeshletUrpSnapshot.Store4(110848 + id * 16, asuint(urp_ReflProbes_BoxMin[id]));
-    if (id < 64) _MeshletUrpSnapshot.Store4(111872 + id * 16, asuint(urp_ReflProbes_ProbePosition[id]));
-    if (id < 448) _MeshletUrpSnapshot.Store4(112896 + id * 16, asuint(urp_ReflProbes_MipScaleOffset[id]));
-    if (id < 64) _MeshletUrpSnapshot.Store4(120064 + id * 16, asuint(urp_ReflProbes_Rotation[id]));
-    if (id < 64) _MeshletUrpSnapshot.Store4(121088 + id * 16, asuint(urp_ReflProbes_ExposureMultipliers[id]));
-    // ---- AdditionalLightShadows (스냅샷 오프셋 122112, 22528 B) ----
+    // ---- urp_ReflectionProbeBuffer (스냅샷 오프셋 122112, 12288 B) ----
+    if (id < 64) _MeshletUrpSnapshot.Store4(122112 + id * 16, asuint(urp_ReflProbes_BoxMax[id]));
+    if (id < 64) _MeshletUrpSnapshot.Store4(123136 + id * 16, asuint(urp_ReflProbes_BoxMin[id]));
+    if (id < 64) _MeshletUrpSnapshot.Store4(124160 + id * 16, asuint(urp_ReflProbes_ProbePosition[id]));
+    if (id < 448) _MeshletUrpSnapshot.Store4(125184 + id * 16, asuint(urp_ReflProbes_MipScaleOffset[id]));
+    if (id < 64) _MeshletUrpSnapshot.Store4(132352 + id * 16, asuint(urp_ReflProbes_Rotation[id]));
+    if (id < 64) _MeshletUrpSnapshot.Store4(133376 + id * 16, asuint(urp_ReflProbes_ExposureMultipliers[id]));
+    // ---- AdditionalLightShadows (스냅샷 오프셋 134400, 22528 B) ----
     if (id < 256) {
-        _MeshletUrpSnapshot.Store4(122112 + id * 64 + 0, asuint(transpose(_AdditionalLightsWorldToShadow[id])[0]));
-        _MeshletUrpSnapshot.Store4(122112 + id * 64 + 16, asuint(transpose(_AdditionalLightsWorldToShadow[id])[1]));
-        _MeshletUrpSnapshot.Store4(122112 + id * 64 + 32, asuint(transpose(_AdditionalLightsWorldToShadow[id])[2]));
-        _MeshletUrpSnapshot.Store4(122112 + id * 64 + 48, asuint(transpose(_AdditionalLightsWorldToShadow[id])[3]));
+        _MeshletUrpSnapshot.Store4(134400 + id * 64 + 0, asuint(transpose(_AdditionalLightsWorldToShadow[id])[0]));
+        _MeshletUrpSnapshot.Store4(134400 + id * 64 + 16, asuint(transpose(_AdditionalLightsWorldToShadow[id])[1]));
+        _MeshletUrpSnapshot.Store4(134400 + id * 64 + 32, asuint(transpose(_AdditionalLightsWorldToShadow[id])[2]));
+        _MeshletUrpSnapshot.Store4(134400 + id * 64 + 48, asuint(transpose(_AdditionalLightsWorldToShadow[id])[3]));
     }
-    if (id < 256) _MeshletUrpSnapshot.Store4(138496 + id * 16, asuint(_AdditionalShadowParams[id]));
-    if (id < 64) _MeshletUrpSnapshot.Store4(142592 + id * 16, asuint(_AdditionalShadowReceiverNormalBias[id]));
-    if (id < 64) _MeshletUrpSnapshot.Store4(143616 + id * 16, asuint(_AdditionalShadowSoftShadowKernelRadius[id]));
+    if (id < 256) _MeshletUrpSnapshot.Store4(150784 + id * 16, asuint(_AdditionalShadowParams[id]));
+    if (id < 64) _MeshletUrpSnapshot.Store4(154880 + id * 16, asuint(_AdditionalShadowReceiverNormalBias[id]));
+    if (id < 64) _MeshletUrpSnapshot.Store4(155904 + id * 16, asuint(_AdditionalShadowSoftShadowKernelRadius[id]));
 }
 #endif // UNITY_VERSION

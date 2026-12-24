@@ -129,6 +129,9 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #if UNITY_VERSION >= 70000000
+            #pragma multi_compile_fragment _ _SHADOWS_PCSS   // Unity 7 내장 PCSS (2026-12-24, 네이티브: 고정 + 라이트 값으로 판정). Unity 6 URP 에는 없다
+            #endif
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile _ _LIGHT_LAYERS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP

@@ -50,6 +50,13 @@
 //   (C# MeshletRayTracing 이 깊이 텍스처에서 픽셀마다 그림자 레이를 쏴 만든 R8 — 같은 픽셀 좌표, 라이트 강도 반영됨).
 //   텍스처는 URP 가 선언해 둔 _ScreenSpaceShadowmapTexture 자리를 쓴다 (space1 자동 배치 → 플러그인이 URP SRV 로 건다).
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#if defined(_SHADOWS_PCSS)
+// PCSS 의 가림 탐색이 쓰는 점 샘플러. 색 PS 와 G 버퍼 PS 는 루트 시그니처를 같이 쓰므로 샘플러 번호가 같아야 하는데, DXC 는 쓰는 샘플러에
+// 선언 순서로 번호를 준다. URP 의 sampler_PointClamp 는 색 PS 만 쓰면서 앞 번호를 차지해 나머지를 민다 → 맨 뒤 번호로 고정한 것으로 바꿔 쓴다
+// (앞의 s0..s2 = LinearClamp, TrilinearClamp, LinearClampCompare. URP 샘플러 수가 바뀌면 urp_bindings.py 가 빌드를 멈춘다)
+SamplerState sampler_MeshletShadowPointClamp : register(s3, space1);
+#define sampler_PointClamp sampler_MeshletShadowPointClamp
+#endif
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
 #define URP_FLAG_RT_SHADOW 16u
@@ -113,7 +120,50 @@ half MeshletAdditionalLightShadow(int lightIndex, float3 positionWS, half3 light
 // MainLightShadow / AdditionalLightShadow 의 인자가 버전마다 달라졌다 (17.7.0 안에서도 Unity 7 베타와 Graphics 저장소가 다르다: 수신 노멀, 화면 좌표, PCSS).
 // 그 함수들 대신 한 단계 위의 GetMainLight / GetAdditionalLight 를 바꾼다 (이쪽 인자는 6.7 부터 그대로) — 레이트레이싱 그림자를 읽는 라이트는
 // receiveShadows = false 로 불러 섀도맵 샘플을 건너뛰고 shadowAttenuation 을 텍스처 값으로 채운다.
+#if defined(_SHADOWS_PCSS)
+// ---- Unity 7 PCSS (2026-12-24) ----
+// 메인 라이트: URP GetMainLight(InputData) 가 캐스케이드 인덱스로 _MainLightPCSS* 를 읽는다. 이 PS 는 _MAIN_LIGHT_SHADOWS_CASCADE 를 늘 켜 두므로
+// 캐스케이드가 하나뿐인 카메라에서는 URP 함수가 빈 칸 (4) 을 골라 그림자가 사라진다 → MeshletShadowCoord 처럼 실제 캐스케이드 수로 고른다.
+half MeshletMainLightCascadeIndex(float3 positionWS)
+{
+    return (D.urpFlags & 7u) > 1u ? ComputeCascadeIndex(positionWS) : half(0.0);
+}
+#define GetMainLightCascadeIndex MeshletMainLightCascadeIndex
+#endif
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RealtimeLights.hlsl"
+
+#if defined(_SHADOWS_PCSS)
+// 추가 라이트: URP 는 라이트별 값을 StructuredBuffer (_AdditionalLightsPCSSData) 로 넘기는데 플러그인은 space1 에 텍스처만 건다.
+// 스냅샷 컴퓨트가 같은 값을 이 배열로 복사하고 (urp_bindings.py COPY_FROM), 아래 함수가 URP 대신 읽는다. 배열 순서는 Shadows.hlsl 선언과 같다.
+float4 _MeshletAdditionalLightsPCSSData[3 * MAX_VISIBLE_LIGHTS];
+
+// Shadows.hlsl AdditionalLightShadow → SampleAdditionalLightRealtimeShadow → SampleShadowmapPCSSPunctual 의 PCSS 경로
+half MeshletAdditionalLightShadowPCSS(int lightIndex, float3 positionWS, half3 lightDirection, half4 shadowMask, float3 normalWS, float2 positionSS)
+{
+    half4 shadowParams = GetAdditionalLightShadowParams(lightIndex);
+    half realtimeShadow = half(1.0);
+    int slice = int(shadowParams.w);
+    if (slice >= 0)
+    {
+        if (shadowParams.z != half(0.0))   // 점 라이트: 큐브 면마다 슬라이스 하나
+            slice += int(CubeMapFaceID(-lightDirection));
+        float3 biasedWS = positionWS + normalWS * GetAdditionalLightShadowReceiverNormalBias(lightIndex);
+        float4 shadowCoord = mul(_AdditionalLightsWorldToShadow[slice], float4(biasedWS, 1.0));
+        shadowCoord.xyz /= shadowCoord.w;
+        float4 pcss = _MeshletAdditionalLightsPCSSData[lightIndex];
+        float4 atlas = _MeshletAdditionalLightsPCSSData[2 * MAX_VISIBLE_LIGHTS + slice];
+        if (atlas.z > 0.0)                 // 0 = 그려지지 않은 슬라이스
+        {
+            realtimeShadow = half(SampleShadow_PCSS_Punctual(shadowCoord.xyz, positionSS, atlas.zw, atlas.xy, pcss.x, pcss.y, int(pcss.z), int(pcss.w),
+                _MeshletAdditionalLightsPCSSData[MAX_VISIBLE_LIGHTS + lightIndex], _AdditionalShadowmapSize.zw, uint(_AdditionalShadowFadeParams.z), 0.0,
+                _AdditionalLightsShadowmapTexture, sampler_LinearClampCompare, sampler_PointClamp));
+            realtimeShadow = BEYOND_SHADOW_FAR(shadowCoord) ? half(1.0) : half(LerpWhiteTo(realtimeShadow, shadowParams.x));
+        }
+    }
+    half bakedShadow = BakedShadowsAvailable() ? BakedShadow(shadowMask, half4(_AdditionalLightsOcclusionProbes[lightIndex]), shadowParams) : half(1.0);
+    return MixRealtimeAndBakedShadows(realtimeShadow, bakedShadow, GetAdditionalLightShadowFade(positionWS));
+}
+#endif
 
 bool MeshletRtShadow() { return (D.urpFlags & URP_FLAG_RT_SHADOW) != 0u; }
 Light MeshletRtMainShadow(Light light)
@@ -149,6 +199,9 @@ Light MeshletGetMainLight(float4 shadowCoord, float3 positionWS, half4 shadowMas
 }
 Light MeshletGetMainLight(InputData inputData, half4 shadowMask, AmbientOcclusionFactor aoFactor, bool receiveShadows, bool transparent)
 {
+#if defined(_SHADOWS_PCSS)
+    receiveShadows = receiveShadows && (D.urpFlags & 7u) != 0u;   // 받지 않는 드로우 (캐스케이드 0): PCSS 샘플을 건너뛴다. 결과 (감쇠 1) 는 같다
+#endif
     return MeshletRtMainShadow(GetMainLight(inputData, shadowMask, aoFactor, receiveShadows && !MeshletRtShadow(), transparent));
 }
 Light MeshletGetAdditionalLight(uint i, float3 positionWS) { return GetAdditionalLight(i, positionWS); }
@@ -160,7 +213,20 @@ Light MeshletGetAdditionalLight(uint i, float3 positionWS, half4 shadowMask, boo
 Light MeshletGetAdditionalLight(uint i, InputData inputData, half4 shadowMask, AmbientOcclusionFactor aoFactor, bool receiveShadows, bool transparent)
 {
     float4 slot = MeshletRtSlot(i);
+#if defined(_SHADOWS_PCSS)
+    // URP 의 같은 함수와 같은 순서. PCSS 라이트의 그림자만 위 함수로 (URP 쪽은 usePCSS = false 라 StructuredBuffer 를 읽지 않는다)
+    receiveShadows = receiveShadows && !any(slot > 0.5);
+    bool pcss = receiveShadows && _AdditionalShadowParams[i].y == SOFT_SHADOW_QUALITY_PCSS;
+    Light light = GetAdditionalLight(i, inputData.positionWS, shadowMask, receiveShadows && !pcss, inputData.geometricNormalWS, inputData.positionCS.xy, false);
+    UNITY_BRANCH
+    if (pcss)
+        light.shadowAttenuation = MeshletAdditionalLightShadowPCSS(int(i), inputData.positionWS, light.direction, shadowMask, inputData.geometricNormalWS, inputData.positionCS.xy);
+    if (!transparent && ScreenSpaceOcclusionAvailable() && IsLightingFeatureEnabled(DEBUGLIGHTINGFEATUREFLAGS_AMBIENT_OCCLUSION))
+        light.color *= aoFactor.directAmbientOcclusion;
+    return MeshletRtAdditionalShadow(light, slot);
+#else
     return MeshletRtAdditionalShadow(GetAdditionalLight(i, inputData, shadowMask, aoFactor, receiveShadows && !any(slot > 0.5), transparent), slot);
+#endif
 }
 // 예전 인자 (URP *.deprecated.hlsl) — 커스텀 셰이더와 프로젝트 HLSL 이 쓴다
 Light MeshletGetMainLight(float4 shadowCoord) { return MeshletGetMainLight(shadowCoord, true, false); }

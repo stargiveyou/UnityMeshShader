@@ -87,6 +87,7 @@ const int W = 640, H = 360;
 const int ForceIds = 10, NoLean = 11;       // kPerfDiag* (UnityMeshShader.cpp)
 const double MaxBadPixels = 1.0;            // % — 실루엣 / 텍스처 경계에서 래스터가 한 픽셀 어긋나는 몫
 const double MinFinalPsnr = 60.0;           // dB, 물체 픽셀 (Forward 경로의 MeshRenderer 비교가 약 65)
+const double MinParallaxPsnr = 55.0;        // dB, 패럴랙스: meshlet 은 뷰 방향을 픽셀에서, URP Lit 은 정점에서 구해 보간한다 (0.6.0 의 parallaxTest 도 52 ~ 59 dB)
 const double MinShaderPsnr = 70.0;          // dB, 두 셰이더의 MeshRenderer 끼리 (래스터가 같다)
 const uint Layers = 5;
 
@@ -455,7 +456,7 @@ try
             Check(bad <= MaxBadPixels, $"{label}: target {i} {(i < 5 ? names[i] : "layers / mask")} {formats[i]} differs in {bad:0.000} % of the pixels, PSNR {psnr:0.0} dB");
         }
         double final = FinalPsnr(a.final, b.final, pixels, out int max);
-        Check(final >= MinFinalPsnr, $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
+        Check(final >= (label.StartsWith("parallax") ? MinParallaxPsnr : MinFinalPsnr), $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
         forwardCases.Add((label, material, pixels));
         foreach (int diag in clip ? new[] { ForceIds } : new[] { ForceIds, NoLean })
         {
@@ -520,7 +521,7 @@ try
         mrA.sharedMaterial = material;
         mrB.materials = new List<Material> { material };
         double psnr = FinalPsnr(Shot(true, false, false).final, Shot(false, true, false).final, pixels, out int max);
-        Check(psnr >= MinFinalPsnr, $"{label}: Forward+ camera, drawn forward: final image PSNR {psnr:0.0} dB (max {max}/255)");
+        Check(psnr >= (label.StartsWith("parallax") ? MinParallaxPsnr : MinFinalPsnr), $"{label}: Forward+ camera, drawn forward: final image PSNR {psnr:0.0} dB (max {max}/255)");
         Color32[] urpLit = Shot(true, false, false).final;
         mrA.sharedMaterial = ToMeshletLit(material);
         psnr = FinalPsnr(urpLit, Shot(true, false, false).final, pixels, out max);

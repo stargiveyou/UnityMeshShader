@@ -81,6 +81,9 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   Forward 비교 장면은 두 버전 모두 변경 전과 픽셀까지 같음 (12 개 / 10 개).
 - 모션 벡터 (`PlayerTest/MeshletPlayerMotionTest.cs`, 두 버전의 Windows 플레이어): Deferred+ / Forward+ × 인스턴싱 끔 / Direct / Indirect (HiZ) / 배칭에서
   카메라, 물체, 인스턴스가 움직일 때 MeshRenderer 와 최대 0.02 픽셀 차이.
+- 디퍼드 카메라의 GPU 시간 (`Source~/Tests/gbufferPerf.cs`, RTX 4080, 카메라 전체, 점광원 0 / 64 / 200 개): G 버퍼가 Forward 보다 느린 장면은 없었다 (가장 나쁜 칸 +2 %,
+  측정 오차 안). 겹쳐 그리는 픽셀이 많을수록 빠르다 — 나무 14,400 그루 땅 높이 -11 ~ -14 % (4K -21 %), 절벽 2,500 개 낮은 시점 -15 ~ -33 %, 나머지는 -14 ~ +2 %.
+  Unity 7000.0.0b2 와 6000.7.1f1 이 같은 경향. LOD 를 끈 물체 (성문 2,500 개) 는 어느 방식이든 MeshRenderer 가 더 빠르다 (meshlet 이 6 ~ 32 % 느림).
 - Rendering Layers 를 끈 에셋의 Forward+ (MeshRenderer 와 비교, 수정 전 → 후): 7000.0.0b2 18.8 → 91.3 dB, 6000.7.1f1 17.3 → 79.8 dB. 켠 에셋의 결과는 픽셀까지 그대로.
   6000.6 이하용 코드는 컴파일만 확인했다.
 

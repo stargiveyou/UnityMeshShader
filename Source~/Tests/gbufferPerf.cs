@@ -5,7 +5,7 @@
 //   P  Forward+ 카메라, 같은 meshlet
 //   M  Deferred+ 카메라, 같은 물체를 MeshRenderer 로 (SRP Batcher, LOD 없는 내용만)
 //   E  Deferred+ 카메라, 물체 없이 지면만      Q  Forward+ 카메라, 물체 없이 지면만  → 물체가 더하는 시간을 구할 때 뺀다
-// 측정값 = Recorder GPU 시간 p10: 카메라 전체 (디퍼드 조명, 깊이 복사, HiZ 가 모두 들어가야 견줄 수 있다) + 참고용 패스별 시간.
+// 측정값 = Recorder GPU 시간 p10, 반복 사이는 중앙값: 카메라 전체 (디퍼드 조명, 깊이 복사, HiZ 가 모두 들어가야 견줄 수 있다) + 참고용 패스별 시간.
 // 활성 URP 에셋의 메모리 사본 (렌더러 0 Deferred+, 1 Forward+, 렌더러 기능 없음, 렌더 스케일 1, MSAA 없음) 을 쓰고 끝나면 되돌린다.
 //   방향광 1 개 (소프트 섀도, 드리우는 것은 상자 몇 개) + 점광원 N 개 (그림자 없음, 시점마다 화면 안에 고르게, 화면 높이의 약 1/4 크기).
 //   meshlet 은 그림자를 드리우지 않고 받는다. 모션 벡터 / SSAO / 후처리 / AA 없음. HiZ 는 기본값 (켬).
@@ -235,11 +235,14 @@ catch (Exception e)
 log.Insert(0, $"dll={MeshShaderNative.dllName} gpu={SystemInfo.graphicsDeviceName} {SystemInfo.graphicsDeviceType} unity={Application.unityVersion} {W}x{H} reps={reps} warmup={warmup} frames={measureFrames} manual={manual} sync={sync} batchmode={Application.isBatchMode} HiZ={MeshletHiZ.enabled}\n");
 var steps = new List<(int c, int v, int l, int rep, char k)>();
 for (int c = 0; c < contents.Count; c++)
+{
+    steps.Add((c, viewSel[0], lightSel[0], -1, variants[0])); // 내용이 바뀐 직후의 첫 측정은 느리게 나온다 → 한 번 재고 버린다
     foreach (int v in viewSel)
         foreach (int l in lightSel)
             for (int r = 0; r < reps; r++)
                 foreach (char k in r % 2 == 0 ? variants : Enumerable.Reverse(variants).ToArray())
                     if (k != 'M' || contents[c].meshRenderers != null) steps.Add((c, v, l, r, k));
+}
 
 string camSampler = "UniversalRenderPipeline.RenderSingleCameraInternal: " + cam.name;
 string[] SamplerNames(int c, char k)
@@ -264,6 +267,7 @@ for (int i = 0; i < kTimes; i++) samples[i] = new List<double>();
 var results = new Dictionary<(int c, int v, int l, char k), List<double[]>>();
 var status = new Dictionary<(int c, char k), string>();
 int step = 0, frames = 0, lastFrame = Time.frameCount, bad = 0;
+double Median(IEnumerable<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? double.NaN : (s[(s.Count - 1) / 2] + s[s.Count / 2]) / 2; }
 double P10(List<double> l) { if (l.Count == 0) return 0; var s = l.OrderBy(x => x).ToList(); return s[s.Count / 10]; }
 string F(double x) => x.ToString("0.000", inv);
 
@@ -304,14 +308,14 @@ void Report()
         log.AppendLine($"\n== {contents[g.c].name} — {viewNames[g.v]}");
         foreach (int l in lightSel)
         {
-            double Time(char k) => results.TryGetValue((g.c, g.v, l, k), out var r) ? r.Average(x => x[0]) : double.NaN;
+            double Time(char k) => results.TryGetValue((g.c, g.v, l, k), out var r) ? Median(r.Select(x => x[0])) : double.NaN;
             string Pct(double a, double b) => double.IsNaN(a) || double.IsNaN(b) ? "-" : ((a / b - 1) * 100).ToString("+0.0;-0.0", inv) + " %";
             log.AppendLine($"  점광원 {l}: G 버퍼 {F(Time('G'))}  Forward {F(Time('F'))}  | G / F {Pct(Time('G'), Time('F'))}, 지면 뺀 값 {F(Time('G') - Time('E'))} / {F(Time('F') - Time('E'))} ({Pct(Time('G') - Time('E'), Time('F') - Time('E'))})" +
                            $"  | Forward+ 카메라 {F(Time('P'))}  MeshRenderer {F(Time('M'))}  지면만 {F(Time('E'))} / {F(Time('Q'))}");
             foreach (char k in variants)
                 if (results.TryGetValue((g.c, g.v, l, k), out var r))
-                    log.AppendLine($"     {k}: 카메라 {string.Join(" / ", r.Select(x => F(x[0])))}  meshlet {F(r.Average(x => x[2]))}  HiZ 빌드 {F(r.Average(x => x[3]))} 2차 {F(r.Average(x => x[4]))}" +
-                                   $"  깊이 복사 {F(r.Average(x => x[5]))}  URP G 버퍼 {F(r.Average(x => x[6]))}  디퍼드 조명 {F(r.Average(x => x[7]))}  URP 불투명 {F(r.Average(x => x[8]))}");
+                    log.AppendLine($"     {k}: 카메라 {string.Join(" / ", r.Select(x => F(x[0])))}  meshlet {F(Median(r.Select(x => x[2])))}  HiZ 빌드 {F(Median(r.Select(x => x[3])))} 2차 {F(Median(r.Select(x => x[4])))}" +
+                                   $"  깊이 복사 {F(Median(r.Select(x => x[5])))}  URP G 버퍼 {F(Median(r.Select(x => x[6])))}  디퍼드 조명 {F(Median(r.Select(x => x[7])))}  URP 불투명 {F(Median(r.Select(x => x[8])))}");
         }
     }
 }
@@ -359,9 +363,12 @@ tick = () =>
         row[0] = P10(samples[0]);
         row[1] = samples[0].Count > 0 ? samples[0].Average() : 0;
         for (int i = 1; i < kTimes; i++) row[i + 1] = i <= 4 && !hiz ? 0 : P10(samples[i]);
-        if (!results.TryGetValue((c, v, l, k), out var list)) results[(c, v, l, k)] = list = new List<double[]>();
-        list.Add(row);
-        csv.AppendLine($"\"{contents[c].name}\",{viewNames[v]},{l},{k},{rep},{string.Join(",", row.Select(F))}");
+        if (rep >= 0)
+        {
+            if (!results.TryGetValue((c, v, l, k), out var list)) results[(c, v, l, k)] = list = new List<double[]>();
+            list.Add(row);
+            csv.AppendLine($"\"{contents[c].name}\",{viewNames[v]},{l},{k},{rep},{string.Join(",", row.Select(F))}");
+        }
         if (rep == 0 && opt["images"] == "1")
         {
             var prev = RenderTexture.active; RenderTexture.active = rt;

@@ -2,10 +2,11 @@
 // MeshRenderers (camera A) against a MeshletRenderer (camera B) at the same place in a Deferred+ camera, separated by layers. Camera, object and
 // instances move between frames. Same idea as mvTest.cs (Forward), but with its own mesh and pipeline copy. Instanced steps run with HiZ on.
 // URP and the meshlets keep their history per frame, so an EditorApplication.update state machine renders one step per frame:
-// the script returns "RUNNING", the result is written to %TEMP%/hms-gbuffermotion/report.txt at the end (batch mode: the editor exits then).
+// the script returns "RUNNING", the result is written to %TEMP%/hms-gbuffermotion/report.txt at the end (started with -executeMethod: the editor
+// exits then, 0 = PASS, 1 = FAIL, 2 = SKIP).
 // URP 17.7 counts frames with the engine's motion vector frame index instead of Time.frameCount, and so does the engine for the MeshRenderers'
-// previous matrices. It only advances when an editor view repaints, so the test repaints a SceneView between the steps; if the index still doesn't
-// move (no window can be drawn), nothing can be judged and the result is "SKIP".
+// previous matrices. It only advances when an editor view repaints, so the test repaints a SceneView between the steps. With -batchmode it stays 0
+// even with a SceneView (7000.0.0b2, 6000.7.1f1): nothing can be judged, the result is "SKIP". Start the editor with a window instead.
 using UnityEngine;
 using UnityEditor;
 using UnityEngine.Rendering;
@@ -63,6 +64,17 @@ foreach (ScriptableRendererData r in urpAsset.rendererDataList)
     if (sourceRenderer == null && r is UniversalRendererData u) sourceRenderer = u;
 if (sourceRenderer == null)
     return "FAIL the active URP asset has no Universal Renderer";
+
+Func<int> engineFrame = null; // null = 이 URP 는 Time.frameCount 를 쓴다
+foreach (System.Reflection.Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+{
+    Type bridge = a.GetType("Unity.RenderPipelines.Core.Runtime.Shared.RendererUpdateManagerBridge") ?? a.GetType("UnityEngine.Rendering.RendererUpdateManagerBridge");
+    var get = bridge?.GetMethod("GetMotionVectorFrameIndex", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ??
+              bridge?.GetProperty("motionVectorFrameIndex", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetGetMethod(true);
+    if (get != null) engineFrame = () => Convert.ToInt32(get.Invoke(null, null));
+}
+if (engineFrame != null && Application.isBatchMode)
+    return "SKIP this URP counts motion vector frames with the engine's index, which does not advance with -batchmode: run this in an editor with a window";
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-gbuffermotion") + "/";
 Directory.CreateDirectory(outDir);
@@ -260,14 +272,6 @@ var steps = new List<(string name, int compare, Action act)>
     ("instanced: nothing moves", 2, () => { }),
 };
 
-Func<int> engineFrame = null; // null = 이 URP 는 Time.frameCount 를 쓴다
-foreach (System.Reflection.Assembly a in AppDomain.CurrentDomain.GetAssemblies())
-{
-    Type bridge = a.GetType("Unity.RenderPipelines.Core.Runtime.Shared.RendererUpdateManagerBridge") ?? a.GetType("UnityEngine.Rendering.RendererUpdateManagerBridge");
-    var get = bridge?.GetMethod("GetMotionVectorFrameIndex", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ??
-              bridge?.GetProperty("motionVectorFrameIndex", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetGetMethod(true);
-    if (get != null) engineFrame = () => Convert.ToInt32(get.Invoke(null, null));
-}
 SceneView view = null;
 bool ownView = false, skipped = false;
 if (engineFrame != null)
@@ -293,7 +297,7 @@ void Finish()
     string report = (failed > 0 ? $"FAIL ({failed})" : skipped ? "SKIP" : "PASS") + "\n" + log;
     File.WriteAllText(outDir + "report.txt", report);
     Debug.Log("[HMS GBuffer motion] " + report);
-    if (Application.isBatchMode) EditorApplication.Exit(failed == 0 ? 0 : 1);
+    if (Array.IndexOf(Environment.GetCommandLineArgs(), "-executeMethod") >= 0) EditorApplication.Exit(failed > 0 ? 1 : skipped ? 2 : 0);
 }
 tick = () =>
 {

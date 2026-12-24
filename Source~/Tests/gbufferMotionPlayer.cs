@@ -2,11 +2,12 @@
 // MeshRenderers in a Deferred+ and a Forward+ camera. URP 17.7 counts motion vector frames with an engine index that stays 0 with -batchmode in the
 // editor, so the comparison runs in a player.
 //   build: this script. Output <project>/Builds/HmsMotionPlayer/MotionTest.exe, build_report.txt next to it.
-//   run:   MotionTest.exe -batchmode -hmsMotion <output folder> -logFile <log>     -> <output folder>/report.txt, exit code 0 PASS, 1 FAIL, 2 SKIP
-//          (if the index doesn't advance without a window: -screen-fullscreen 0 -screen-width 320 -screen-height 180 instead of -batchmode)
+//   run:   MotionTest.exe -screen-fullscreen 0 -screen-width 320 -screen-height 180 -hmsMotion <output folder> -logFile <log>
+//          -> <output folder>/report.txt, exit code 0 PASS, 1 FAIL, 2 SKIP. About 6 s. With -batchmode the player draws no camera (SKIP).
 // It needs a pipeline asset with a Deferred+ and a Forward+ renderer in the build, or URP strips their shader variants: copies of the active asset go to
 // Assets/HmsMotionPlayer, every quality level uses them during the build, then the settings are put back and the folder is deleted.
-// The active scene must be saved; it is opened again at the end.
+// The active scene must be saved; it is opened again at the end. Building a player can make Unity save other project settings in a newer format.
+// PlayerTest needs the built-in modules Image Conversion and Screen Capture in the project.
 using UnityEngine;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
@@ -40,12 +41,12 @@ if (AssetDatabase.IsValidFolder(kFolder))
 string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../Builds/HmsMotionPlayer")) + "/";
 Directory.CreateDirectory(outDir);
 var log = new StringBuilder();
-RenderPipelineAsset defaultWas = GraphicsSettings.defaultRenderPipeline;
+string defaultWas = AssetDatabase.GetAssetPath(GraphicsSettings.defaultRenderPipeline); // 경로로 기억한다: 씬을 열거나 빌드하면 에셋 참조가 끊긴다
 var quality = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
 SerializedProperty levels = quality.FindProperty("m_QualitySettings");
-var levelsWere = new List<Object>();
+var levelsWere = new List<string>();
 for (int i = 0; i < levels.arraySize; i++)
-    levelsWere.Add(levels.GetArrayElementAtIndex(i).FindPropertyRelative("customRenderPipeline").objectReferenceValue);
+    levelsWere.Add(AssetDatabase.GetAssetPath(levels.GetArrayElementAtIndex(i).FindPropertyRelative("customRenderPipeline").objectReferenceValue));
 
 bool ok = false;
 AssetDatabase.CreateFolder("Assets", Path.GetFileName(kFolder));
@@ -84,6 +85,8 @@ try
     AssetDatabase.CreateAsset(material, kFolder + "/Lit.mat");
 
     var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+    pipeline = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(kFolder + "/Pipeline.asset");
+    material = AssetDatabase.LoadAssetAtPath<Material>(kFolder + "/Lit.mat");
     var template = GameObject.CreatePrimitive(PrimitiveType.Cube);
     template.name = "HMS Motion Template";
     template.GetComponent<MeshRenderer>().sharedMaterial = material;
@@ -126,16 +129,23 @@ catch (Exception e)
 }
 finally
 {
-    GraphicsSettings.defaultRenderPipeline = defaultWas;
+    GraphicsSettings.defaultRenderPipeline = AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(defaultWas);
     quality.Update();
     for (int i = 0; i < levels.arraySize; i++)
-        levels.GetArrayElementAtIndex(i).FindPropertyRelative("customRenderPipeline").objectReferenceValue = levelsWere[i];
+        levels.GetArrayElementAtIndex(i).FindPropertyRelative("customRenderPipeline").objectReferenceValue =
+            AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(levelsWere[i]);
     quality.ApplyModifiedPropertiesWithoutUndo();
     if (string.IsNullOrEmpty(sceneWas)) EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
     else EditorSceneManager.OpenScene(sceneWas, OpenSceneMode.Single);
     AssetDatabase.DeleteAsset(kFolder);
     AssetDatabase.SaveAssets();
 }
-string result = (ok ? "PASS" : "FAIL") + "\n" + log;
+quality.Update();
+bool restored = AssetDatabase.GetAssetPath(GraphicsSettings.defaultRenderPipeline) == defaultWas;
+for (int i = 0; i < levels.arraySize; i++)
+    restored &= AssetDatabase.GetAssetPath(levels.GetArrayElementAtIndex(i).FindPropertyRelative("customRenderPipeline").objectReferenceValue) == levelsWere[i];
+if (!restored)
+    log.AppendLine("the render pipelines of the Graphics / Quality settings were NOT restored: " + defaultWas + "; " + string.Join("; ", levelsWere));
+string result = (ok && restored ? "PASS" : "FAIL") + "\n" + log;
 File.WriteAllText(outDir + "build_report.txt", result);
 return result;

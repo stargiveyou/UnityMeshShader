@@ -25,6 +25,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - **Rendering Layers 가 꺼진 URP 에셋 (URP 기본값) 에서 meshlet 의 직접광이 모두 빠지던 것** (Unity 6, 7 공통). URP 는 이 옵션이 켜져 있을 때만 라이트의
   레이어 마스크를 채우는데 URP Lit PS 는 늘 레이어로 걸러 마스크 0 인 라이트를 버렸다. 이제 URP 가 `_LIGHT_LAYERS` 를 켜는 카메라에서만 거른다.
 - HiZ 텍스처의 리소스 상태에 `PIXEL_SHADER_RESOURCE` 가 빠져 D3D12 디버그 레이어가 HiZ 드로우마다 오류를 내던 것 (화면에는 차이가 없었다).
+- 텍스처 칸이 빈 머티리얼에서 Unity 기본 흰 텍스처의 리소스 상태가 어긋나 디버그 레이어가 오류를 내던 것. 머티리얼 (모든 셰이더) 과 URP (픽셀 셰이더)
+  가 같은 텍스처를 서로 다른 상태로 요청했다.
 
 ### 추가
 - URP 내부 멤버 점검 (`MeshletUrpReflection`): 없는 멤버와 꺼지는 기능, DLL 을 빌드한 버전과 에디터 버전이 다른 경우를 콘솔에 한 번 경고.
@@ -71,7 +73,7 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   물체 영역에서 2/255 넘게 다른 픽셀: 방향광, SSAO, GTAO, 앰비언트, 반사 프로브, Unlit, 포그 0 %, 점 / 스폿 그림자 0.001 %, 데칼 0.007 %, 방향광 그림자 (Caster 바이어스) 0.028 %.
   Use Exposure 를 켜도 같다 (최대 0.032 %). Play 모드와 Windows x64 플레이어에서도 표시되고 네이티브 오류 0.
 - Unity 6000.7.1f1: 방향광 0 %, 그림자 0.029 %, SSAO / GTAO 0.028 % 이하. Unlit, 데칼, 프로브, LOD, HiZ, 플레이어는 확인하지 않았다.
-- 레이트레이싱, 모션 벡터 / TAA, MSAA 는 두 버전 모두 확인하지 않았고, 이번 변경 뒤의 6000.6 실행도 확인하지 않았다.
+- 레이트레이싱, TAA, MSAA 는 두 버전 모두 확인하지 않았고, 이번 변경 뒤의 6000.6 실행도 확인하지 않았다.
 - G 버퍼 패스: 이 변경 전후로 URP 헤더가 필요 없는 셰이더 50 개의 컴파일 결과가 바이트 단위로 같음. Unity 7000.0.0b2 (RTX 4080) 에서 새로 빌드한 DLL 로
   `Source~/Tests/gbufferTargetsTest.cs` 통과 (타깃 5 ~ 7 개, 빈 타깃, 스텐실 비트, 거절해야 하는 구성), Forward 비교 장면 12 개의 meshlet 이미지는 변경 전 DLL 과 픽셀까지 같음.
   Unity 6000.7.1f1 에서도 같은 테스트 통과, Forward 비교 장면 10 개 픽셀까지 같음. 6000.6 이하에서는 확인하지 않음.
@@ -79,7 +81,12 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   (선언 순서만 다름), URP 헤더가 필요 없는 셰이더 50 개는 바이트까지 같음.
   `Source~/Tests/gbufferLitTest.cs` 를 Unity 7000.0.0b2 와 6000.7.1f1 (RTX 4080, Deferred+) 에서 실행: 머티리얼 / 렌더러 설정 8 가지에서 MeshRenderer 와 비교해
   모든 타깃이 허용 오차 안, 최종 화면 81.9 ~ 84.6 dB (최대 차이 3/255). D3D12 디버그 레이어 (7000.0.0b2) 오류 0.
-  SSAO / 데칼 / 라이트맵이 있는 디퍼드 장면, 커스텀 셰이더, 6000.6 이하에서는 확인하지 않았다.
+  라이트맵이 있는 디퍼드 장면, 커스텀 셰이더, 6000.6 이하에서는 확인하지 않았다.
+- 디퍼드 렌더러 지원: `Source~/Tests/gbufferPassTest.cs` 를 Unity 7000.0.0b2 와 6000.7.1f1 (RTX 4080) 에서 실행. 7000.0.0b2 의 최종 화면은 MeshRenderer 와 비교해
+  Deferred / Deferred+ 82 dB, SSAO / GTAO 77.9 ~ 84.8 dB, 데칼 82.9 ~ 84.3 dB. HiZ 켬 / 끔, 배칭 켬 / 끔, 조명 직전의 깊이 텍스처는 다른 픽셀 0. 디버그 레이어 오류 0.
+  Forward 비교 장면은 두 버전 모두 변경 전과 픽셀까지 같음 (12 개 / 10 개).
+- 모션 벡터 (`PlayerTest/MeshletPlayerMotionTest.cs`, 두 버전의 Windows 플레이어): Deferred+ / Forward+ × 인스턴싱 끔 / Direct / Indirect (HiZ) / 배칭에서
+  카메라, 물체, 인스턴스가 움직일 때 MeshRenderer 와 최대 0.02 픽셀 차이.
 - Rendering Layers 를 끈 에셋의 Forward+ (MeshRenderer 와 비교, 수정 전 → 후): 7000.0.0b2 18.8 → 91.3 dB, 6000.7.1f1 17.3 → 79.8 dB. 켠 에셋의 결과는 픽셀까지 그대로.
   6000.6 이하용 코드는 컴파일만 확인했다.
 - Meshlet 단위 HiZ (Unity 7000.0.0b2 와 6000.7.1f1, RTX 4080): `Source~/Tests/hizMeshletTest.cs` 를 7000.0.0b2 에서 세 번, 6000.7.1f1 에서 두 번 실행해 26 가지 경우 (Indirect / Direct / 인스턴싱 끔, LOD, 크로스페이드,

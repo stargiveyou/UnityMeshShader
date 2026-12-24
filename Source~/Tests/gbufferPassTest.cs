@@ -6,7 +6,7 @@
 //   H  HiZ on = HiZ off, first frame after a camera jump included: everything in the G-buffer, mixed with forward renderers, all forward, with SSAO, Forward+
 //   B  batching on = off, renderers with another shading path go to another group
 //   F  materials that do not fit into a G-buffer (Unlit, clear coat) and debug views are drawn forward in the same Deferred+ camera
-// Motion vectors are in gbufferMotionTest.cs (needs real frames). Material variants of the G-buffer shader itself: gbufferLitTest.cs.
+// Motion vectors: PlayerTest/MeshletPlayerMotionTest.cs (needs real frames). Material variants of the G-buffer shader itself: gbufferLitTest.cs.
 // Uses temporary copies of the active URP asset and its renderer (QualitySettings.renderPipeline is set while it runs and restored at the end).
 // Output: report (returned + %TEMP%/hms-gbufferpass/report.txt), images of the cases alongside.
 using UnityEngine;
@@ -493,6 +493,8 @@ try
         cameraMode = "Deferred+";
     }
     Forward("shadingPath = Forward", opaque, MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
+    // 빈 텍스처 칸은 URP 의 빈 칸과 같은 Unity 기본 텍스처를 쓴다 (디버그 레이어로 리소스 상태를 볼 때 필요한 경우)
+    Forward("material without textures", Temp(new Material(Shader.Find("Universal Render Pipeline/Lit"))), MeshletShadingPath.Forward, MeshletDebugMode.Lit, false);
     Forward("debug view", opaque, MeshletShadingPath.Auto, MeshletDebugMode.MeshletId, false);
     MeshletGBuffer.enabled = false;
     Forward("global switch off", opaque, MeshletShadingPath.Auto, MeshletDebugMode.Lit, false);

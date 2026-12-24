@@ -1,7 +1,8 @@
 // 모션 벡터 비교 (플레이어 빌드, 2026-12-24): 같은 자리의 MeshRenderer (카메라 A) 와 MeshletRenderer (카메라 B) 가 쓴 URP 모션 벡터 텍스처를 견준다.
 // HMS_PLAYER_TEST 정의가 있는 빌드에서만 컴파일된다. 빌드: Source~/Tests/gbufferMotionPlayer.cs
 //
-// 실행: MotionTest.exe -batchmode -hmsMotion <출력 폴더> -logFile <log>     (-hmsMotion 이 없으면 아무것도 하지 않는다)
+// 실행: MotionTest.exe -screen-fullscreen 0 -screen-width 320 -screen-height 180 -hmsMotion <출력 폴더> -logFile <log>
+//   (-hmsMotion 이 없으면 아무것도 하지 않는다. -batchmode 플레이어는 카메라를 그리지 않아 SKIP)
 //   결과: <출력 폴더>/report.txt, 종료 코드 0 = PASS, 1 = FAIL, 2 = SKIP
 // 플레이어에서 하는 이유: URP 17.7 은 Time.frameCount 가 아니라 엔진의 모션 벡터 프레임 번호로 이전 프레임을 정한다. -batchmode 에디터에서는
 //   이 번호가 0 에 머물러 견줄 수 없다. 번호가 단계마다 오르지 않으면 SKIP.
@@ -399,7 +400,9 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
         {
             if (m_DrawnFrame[0] != Time.frameCount - 1 || m_DrawnFrame[1] != Time.frameCount - 1)
             {
-                Check(false, $"{step.name}: the cameras were not drawn in the last frame ({m_DrawnFrame[0]}, {m_DrawnFrame[1]}, now {Time.frameCount})");
+                m_Skipped = Application.isBatchMode;
+                Check(m_Skipped, $"{step.name}: the cameras were not drawn in the last frame ({m_DrawnFrame[0]}, {m_DrawnFrame[1]}, now {Time.frameCount})" +
+                                 (m_Skipped ? " - run without -batchmode" : ""));
                 Finish();
                 return false;
             }

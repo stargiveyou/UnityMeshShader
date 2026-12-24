@@ -3128,6 +3128,11 @@ void DrawMeshlets(const MeshletDrawParams* p)
         }
     }
 
+    // 머티리얼과 URP 가 같은 텍스처를 쓸 때 (둘 다 비어 Unity 기본 흰 텍스처) PIXEL 을 뒤에 알리면 Unity 가 실제 상태 (ALL) 와 다르게 기억한다
+    for (ID3D12Resource*& r : urpTextures)
+        if (r && std::find(std::begin(textures), std::end(textures), r) != std::end(textures))
+            r = nullptr; // 디스크립터는 이미 썼고, 상태는 아래 textures 쪽에서 다룬다
+
     for (ID3D12Resource* r : srvs)
         g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     for (ID3D12Resource* r : textures)

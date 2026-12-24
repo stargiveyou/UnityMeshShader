@@ -21,6 +21,10 @@
   - 카메라 하나가 2,048 칸보다 많이 쓰면 (묶지 않은 렌더러 784 개) 렌더 스레드가 아직 읽지 않은 값을 덮었다. 이제 256 칸씩 늘리고, 뒤 카메라의 이벤트가
     실행된 것을 확인한 칸만 다시 쓴다 (새 export `HMS_GetLastEventData`).
   - 칸 번호가 int 라 2^31 번째 칸부터 버퍼 앞의 메모리에 썼다 (프레임당 300 칸, 60 fps 면 약 33 시간 뒤).
+- **Meshlet Lit 셰이더를 쓴 MeshRenderer 가 Deferred / Deferred+ 에서 그려지지 않던 것** (그림자만 남았다). URP 는 디퍼드 카메라에서 불투명 물체를
+  `UniversalGBuffer` 패스로만 그리는데 이 패스가 없었다. meshlet 과 같은 식 (`MeshletLitGBufferPack`) 으로 쓰는 GBuffer 패스를 더했다 (`MeshletLitGBufferPass.hlsl`). DLL 은 그대로다.
+- **Meshlet Lit / Unlit 의 알파 클립이 그림자와 깊이에 적용되지 않던 것** (URP 17.7). URP 의 ShadowCaster / DepthOnly (Unlit 은 DepthNormalsOnly 도) 패스가 새로 부르는
+  `SampleBaseMap` 이 없어 알파 클립 변형이 컴파일되지 않았다. 카메라 경로 (Forward / Deferred) 와는 관계없다.
 
 ### 변경
 - **드로우마다 넣던 배리어 제거**: 통계를 모으지 않는 드로우도 통계 버퍼를, 플러그인 인스턴스 버퍼를 쓰는 드로우는 그 버퍼까지 COMMON ↔ 셰이더 상태로 바꿨다.

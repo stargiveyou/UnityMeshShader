@@ -527,21 +527,29 @@ try
         Check(psnr >= MinShaderPsnr, $"{label}: Forward+ camera, Meshlet Lit MeshRenderer: final image PSNR {psnr:0.0} dB (max {max}/255)");
     }
 
-    // 투명은 Deferred 카메라에서도 Forward 패스로 그린다 → G 버퍼 패스가 끼어들면 안 된다
+    // 투명은 Deferred 카메라에서도 Forward 패스로 그린다 → G 버퍼 패스가 끼어들면 안 된다.
+    // 셰이더를 바꾸면 Unity 가 MeshletLitShaderGUI.ValidateMaterial 을 불러 블렌드 값을 _Surface / _BlendModePreserveSpecular 에서 다시 정한다
+    // → 원본 재질도 URP 에디터가 만드는 값 그대로 둔다 (Preserve Specular 끔: SrcAlpha, 켬: One + _ALPHAPREMULTIPLY_ON)
     UsePipeline(RenderingMode.DeferredPlus, false, false);
-    Material transparent = Lit("transparent", false, false, "_SURFACE_TYPE_TRANSPARENT");
-    transparent.SetFloat("_Surface", 1f); transparent.SetFloat("_ZWrite", 0f); transparent.SetColor("_BaseColor", new Color(0.9f, 0.95f, 1f, 0.6f));
-    transparent.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha); transparent.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
-    transparent.SetOverrideTag("RenderType", "Transparent"); transparent.renderQueue = (int)RenderQueue.Transparent;
-    mrA.sharedMaterial = transparent;
-    Color32[] transparentUrp = Shot(true, false, false).final, empty = Shot(false, false, false).final;
-    mrA.sharedMaterial = ToMeshletLit(transparent);
-    var transparentPixels = new List<int>();
-    for (int i = 0; i < empty.Length; i++)
-        if (empty[i].r != transparentUrp[i].r || empty[i].g != transparentUrp[i].g || empty[i].b != transparentUrp[i].b) transparentPixels.Add(i);
-    double transparentPsnr = FinalPsnr(transparentUrp, Shot(true, false, false).final, transparentPixels, out int transparentMax);
-    Check(transparentPixels.Count > W * H / 20 && transparentPsnr >= MinShaderPsnr,
-        $"transparent: Deferred+ camera, Meshlet Lit MeshRenderer: final image PSNR {transparentPsnr:0.0} dB (max {transparentMax}/255) over {transparentPixels.Count} px");
+    foreach (bool preserveSpecular in new[] { false, true })
+    {
+        Material transparent = Lit("transparent", false, false, "_SURFACE_TYPE_TRANSPARENT");
+        transparent.SetFloat("_Surface", 1f); transparent.SetFloat("_ZWrite", 0f); transparent.SetColor("_BaseColor", new Color(0.9f, 0.95f, 1f, 0.6f));
+        transparent.SetFloat("_BlendModePreserveSpecular", preserveSpecular ? 1f : 0f);
+        if (preserveSpecular) transparent.EnableKeyword("_ALPHAPREMULTIPLY_ON");
+        transparent.SetFloat("_SrcBlend", (float)(preserveSpecular ? BlendMode.One : BlendMode.SrcAlpha)); transparent.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+        transparent.SetFloat("_SrcBlendAlpha", (float)BlendMode.One); transparent.SetFloat("_DstBlendAlpha", (float)BlendMode.OneMinusSrcAlpha);
+        transparent.SetOverrideTag("RenderType", "Transparent"); transparent.renderQueue = (int)RenderQueue.Transparent;
+        mrA.sharedMaterial = transparent;
+        Color32[] transparentUrp = Shot(true, false, false).final, empty = Shot(false, false, false).final;
+        mrA.sharedMaterial = ToMeshletLit(transparent);
+        var transparentPixels = new List<int>();
+        for (int i = 0; i < empty.Length; i++)
+            if (empty[i].r != transparentUrp[i].r || empty[i].g != transparentUrp[i].g || empty[i].b != transparentUrp[i].b) transparentPixels.Add(i);
+        double transparentPsnr = FinalPsnr(transparentUrp, Shot(true, false, false).final, transparentPixels, out int transparentMax);
+        Check(transparentPixels.Count > W * H / 20 && transparentPsnr >= MinShaderPsnr,
+            $"transparent, preserve specular {(preserveSpecular ? "on" : "off")}: Deferred+ camera, Meshlet Lit MeshRenderer: final image PSNR {transparentPsnr:0.0} dB (max {transparentMax}/255) over {transparentPixels.Count} px");
+    }
 
     // Forward+ 카메라에는 G 버퍼가 없다 → GBuffer 로 정해도 Forward 로 그린다
     UsePipeline(RenderingMode.ForwardPlus, false, false);

@@ -90,7 +90,7 @@ bool MeshletReflectionOn() { return (D.urpFlags & (URP_FLAG_REFLECTION | URP_FLA
 #define _SCREEN_SPACE_REFLECTION MeshletReflectionOn()
 #if UNITY_VERSION >= 70000000
 // Surface Cache GI (Unity 7 URP _SCREEN_SPACE_IRRADIANCE, 2026-12-25): D.urpFlags bit14 = 이 카메라의 텍스처가 묶였다. 키워드는 SH 경로를 컴파일에서
-// 빼므로 켜지 않고, 텍스처만 여기서 선언해 런타임에 고른다 (MeshletLitShared.hlsl MeshletLitBakedGI). Unity 6 에는 이 기능이 없다.
+// 빼므로 켜지 않고, 텍스처만 여기서 선언해 런타임에 고른다 (MeshletLitShared.hlsl MeshletLitBakedGI). Unity 6 에는 넣지 않는다 (6000.7 의 URP 에는 기능이 있다).
 #define URP_FLAG_IRRADIANCE 16384u
 TEXTURE2D_X(_ScreenSpaceIrradiance);
 #define MESHLET_SCREEN_SPACE_IRRADIANCE ((D.urpFlags & URP_FLAG_IRRADIANCE) != 0u)

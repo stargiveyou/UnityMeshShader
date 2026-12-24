@@ -140,7 +140,7 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _SCREEN_SPACE_REFLECTION   // SSR (2026-12-25, 네이티브: 런타임 판정)
             #if UNITY_VERSION >= 70000000
-            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE   // Unity 7 Surface Cache GI (2026-12-25, 네이티브: 런타임 판정). Unity 6 URP 에는 없다
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE   // Unity 7 Surface Cache GI (2026-12-25, 네이티브: 런타임 판정). Unity 6 에는 넣지 않는다 (네이티브와 같음)
             #endif
             #pragma multi_compile _ _LIGHT_LAYERS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
@@ -193,7 +193,7 @@ Shader "HuskyWork/Meshlet Lit"
             #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile_fragment _ _SCREEN_SPACE_REFLECTION   // SSR (2026-12-25, 네이티브: 런타임 판정)
             #if UNITY_VERSION >= 70000000
-            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE   // Unity 7 Surface Cache GI (2026-12-25, 네이티브: 런타임 판정). Unity 6 URP 에는 없다
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE   // Unity 7 Surface Cache GI (2026-12-25, 네이티브: 런타임 판정). Unity 6 에는 넣지 않는다 (네이티브와 같음)
             #endif
             #pragma multi_compile_fragment _ _EXPOSURE
             #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3

@@ -602,7 +602,7 @@ try
         }
     }
 #else
-    Note("Surface Cache GI is Unity 7 only");
+    Note("meshlets take Surface Cache GI in Unity 7 only");
 #endif
 }
 catch (Exception e)

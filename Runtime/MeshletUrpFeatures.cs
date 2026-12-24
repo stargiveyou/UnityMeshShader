@@ -14,7 +14,7 @@
 //   Screen Space Shadows (ScreenSpaceShadows)
 //     - Deferred: 조명이 화면 공간 그림자를 읽고, 그 그림자는 깊이 텍스처에서 만든다 → 프리패스가 있어야 meshlet 그림자가 맞다.
 //     - Forward: meshlet 은 섀도맵을 직접 읽는다 (같은 섀도맵, 같은 필터). 프리패스를 넣지 않는다.
-//   Surface Cache GI (SurfaceCacheGIRendererFeature, Unity 7)
+//   Surface Cache GI (SurfaceCacheGIRendererFeature. 6000.7 의 URP 에도 있지만 meshlet 은 Unity 7 에서만 받는다)
 //     - 간접광 (SH) 대신 _ScreenSpaceIrradiance 를 읽는다. C# 은 UNITY_7000_0_OR_NEWER, 셰이더는 UNITY_VERSION >= 70000000 으로 나눈다.
 //     - 투명 meshlet 은 URP 처럼 앰비언트 프로브를 쓴다 (예전과 같음).
 //

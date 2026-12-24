@@ -123,7 +123,7 @@ HDR, 후처리, MSAA 를 모두 끈 Forward 카메라처럼 URP 가 화면에 �
 - **SSAO:** 카메라의 URP 렌더러에 SSAO 가 있으면 자동으로 들어갑니다. 지오메트리를 한 번 더 그리므로, 필요 없는 물체는 `Screen Space Ambient Occlusion` 을 Off 로 둡니다.
 - **SSR (Screen Space Reflection):** URP 렌더러에 기능이 있고 볼륨에서 켜져 있으면 불투명 meshlet 이 다른 물체에 비치고 스스로도 반사를 받습니다. 머티리얼의 `Screen Space Reflections` 를 끄면 그 물체는 반사를 받지 않습니다. 투명 meshlet 은 반사 프로브만 씁니다.
 - **Screen Space Shadows:** Deferred / Deferred+ 에서는 meshlet 깊이를 그림자 거리까지 미리 그려 URP 의 화면 공간 그림자에 넣습니다. Forward / Forward+ 에서는 meshlet 이 섀도맵을 직접 읽으므로 그림자 모양이 같고 추가 비용이 없습니다.
-- **Surface Cache GI (Unity 7 만):** URP 렌더러에 기능이 있고 볼륨에서 켜져 있으면 불투명 meshlet 이 이 간접광을 받습니다. Unity 6 에는 이 기능이 없습니다.
+- **Surface Cache GI (Unity 7 만):** URP 렌더러에 기능이 있고 볼륨에서 켜져 있으면 불투명 meshlet 이 이 간접광을 받습니다. 6000.7 의 URP 에도 이 기능이 있지만 meshlet 은 받지 않고 앰비언트 프로브를 씁니다.
 - SSR 과 Surface Cache GI, Deferred 의 Screen Space Shadows 는 SSAO 처럼 meshlet 을 한 번 더 그립니다. SSAO 와 함께 켜도 한 번만 더 그립니다.
 - **데칼:** Forward+ 는 URP Decal 의 DBuffer 기법만 됩니다. Deferred 는 DBuffer 와 G 버퍼 기법이 됩니다 (G 버퍼 기법은 G 버퍼에 그린 meshlet 만).
 

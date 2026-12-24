@@ -55,7 +55,7 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그, 투명)
 - **URP DBuffer 데칼**: 데칼 투영기에 meshlet 깊이 / 노멀 (+ Decal Layers) 을 주고, 색 패스가 DBuffer 를 URP 와 같은 식으로 섞습니다
 - **그림자**: URP 메인 / 추가 라이트 섀도맵에 드리우기 + 받기, 레이트레이싱 그림자 (선택, 소프트 섀도 + 디노이즈)
-- **URP 화면 공간 기능**: Screen Space Reflection (불투명 meshlet 이 비치고 반사를 받음), Screen Space Shadows (Deferred / Deferred+), Surface Cache GI (Unity 7, 불투명 meshlet 이
+- **URP 화면 공간 기능**: Screen Space Reflection (불투명 meshlet 이 비치고 반사를 받음), Screen Space Shadows (Deferred / Deferred+), Surface Cache GI (Unity 7 에서만, 불투명 meshlet 이
   간접광을 받음). 켜진 카메라에서 meshlet 의 깊이 / 노멀 / 매끄러움 / 모션 벡터를 URP 텍스처에 넣습니다 (`Runtime/MeshletUrpFeatures.cs`)
 - **기타**: 모션 벡터 (TAA / DLSS 등), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스, 커스텀 셰이더 등록 (Shader Graph 를 surface 함수로 옮김 —
   현재 `Shader Graphs/VegetationSSS_Graph`), 머티리얼 텍스처 12 칸

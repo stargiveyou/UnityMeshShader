@@ -52,7 +52,7 @@
   매끄러움을 쓰고 (URP `_WRITE_SMOOTHNESS`), 색 / G 버퍼 셰이더가 URP 와 같은 식으로 반사 프로브와 섞는다. 이전 프레임을 쓰는 설정이면 모션 벡터도 SSR 앞에 그린다.
   Before / After Opaque, Forward / Deferred 를 모두 지원한다. 머티리얼의 `_SCREENSPACEREFLECTIONS_OFF` 를 읽는다. 투명 meshlet 은 받지 않는다.
 - **Surface Cache GI** (2026-12-25, Unity 7 만): 불투명 meshlet 이 SH 대신 URP 의 화면 공간 간접광을 받는다. C# 은 `UNITY_7000_0_OR_NEWER`, 셰이더는 `UNITY_VERSION >= 70000000` 으로
-  나눠 Unity 6 빌드에는 들어가지 않는다.
+  나눠 Unity 6 빌드에는 들어가지 않는다 (6000.7 의 URP 에도 기능은 있지만 meshlet 은 받지 않는다).
 - Meshlet Lit 셰이더에 같은 기능 (`_SCREEN_SPACE_REFLECTION`, `_SCREEN_SPACE_IRRADIANCE`, `_WRITE_SMOOTHNESS`) 과 `Screen Space Reflections` 토글을 더했다.
 - **Unity 7 내장 PCSS 그림자** (2026-12-24): URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트에 URP 와 같은 필터를 쓴다 (주광 / 스폿 / 포인트). 에셋에서 끄면 예전 필터 그대로. `U7` DLL 을 다시 빌드했다.
   - Unity 6 (6000.x) 에는 적용하지 않는다: 셰이더 `UNITY_VERSION >= 70000000` (`MeshletUrpKeywords.hlsl` 한 곳), C# `UNITY_7000_0_OR_NEWER`. 6000.7.1f1 로 빌드한 셰이더 90 개는 적용 전과 바이트까지 같아 `U67` DLL 은 그대로 둔다.

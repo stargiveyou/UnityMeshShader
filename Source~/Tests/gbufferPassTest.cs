@@ -6,7 +6,7 @@
 //   H  HiZ on = HiZ off, first frame after a camera jump included: everything in the G-buffer, mixed with forward renderers, all forward, with SSAO, Forward+
 //   B  batching on = off, renderers with another shading path go to another group
 //   F  materials that do not fit into a G-buffer (Unlit, clear coat) and debug views are drawn forward in the same Deferred+ camera
-// Motion vectors are in gbufferMotionTest.cs (needs real frames). Material variants of the G-buffer shader itself: gbufferLitTest.cs.
+// Motion vectors: PlayerTest/MeshletPlayerMotionTest.cs (needs real frames). Material variants of the G-buffer shader itself: gbufferLitTest.cs.
 // Uses temporary copies of the active URP asset and its renderer (QualitySettings.renderPipeline is set while it runs and restored at the end).
 // Output: report (returned + %TEMP%/hms-gbufferpass/report.txt), images of the cases alongside.
 using UnityEngine;

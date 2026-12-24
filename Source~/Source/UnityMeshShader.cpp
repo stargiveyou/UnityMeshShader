@@ -3166,11 +3166,6 @@ void DrawMeshlets(const MeshletDrawParams* p)
         }
     }
 
-    // 머티리얼과 URP 가 같은 텍스처를 쓸 때 (둘 다 비어 Unity 기본 흰 텍스처) PIXEL 을 뒤에 알리면 Unity 가 실제 상태 (ALL) 와 다르게 기억한다
-    for (ID3D12Resource*& r : urpTextures)
-        if (r && std::find(std::begin(textures), std::end(textures), r) != std::end(textures))
-            r = nullptr; // 디스크립터는 이미 썼고, 상태는 아래 textures 쪽에서 다룬다
-
     for (ID3D12Resource* r : srvs)
         g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     for (ID3D12Resource* r : textures)
@@ -3183,12 +3178,14 @@ void DrawMeshlets(const MeshletDrawParams* p)
     if (vertexColors)
         g.d3d12->RequestResourceState(vertexColors, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     if (shadowMap)
-        g.d3d12->RequestResourceState(shadowMap, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        g.d3d12->RequestResourceState(shadowMap, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     if (urpSnapshot)
         g.d3d12->RequestResourceState(urpSnapshot, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    // URP 텍스처와 섀도맵도 머티리얼 텍스처와 같은 상태 (ALL) 로 요청하고 알린다. 빈 칸은 둘 다 Unity 기본 흰 텍스처인데, 이미 ALL 인 텍스처에 PIXEL 을
+    // 요청하면 배리어 없이 지나가고, 이어서 PIXEL 이라고 알리면 Unity 가 실제 상태와 다르게 기억해 다음 드로우의 배리어가 어긋난다
     for (ID3D12Resource* r : urpTextures)
         if (r && r != shadowMap)
-            g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     const uint32_t viewport[4] = {p->viewportX, p->viewportY, p->viewportWidth, p->viewportHeight};
     BindTargets(cl, t, viewport);
     if (gbufferPass)
@@ -3448,12 +3445,12 @@ void DrawMeshlets(const MeshletDrawParams* p)
     if (instances && !pluginInstances)
         g.d3d12->NotifyResourceState(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
     if (shadowMap)
-        g.d3d12->NotifyResourceState(shadowMap, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, false);
+        g.d3d12->NotifyResourceState(shadowMap, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
     if (urpSnapshot)
         g.d3d12->NotifyResourceState(urpSnapshot, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, false);
     for (ID3D12Resource* r : urpTextures)
         if (r && r != shadowMap)
-            g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, false);
+            g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
     NotifyTargets(t);
     g.meshletDrawCount.fetch_add(1, std::memory_order_relaxed);
 }

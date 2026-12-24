@@ -260,7 +260,8 @@ namespace HuskyLibs.Rendering.MeshShader
     /// <summary>AS/MS/CS 가 기록하는 GPU 통계 (RWStructuredBuffer&lt;uint&gt;[16], 2026-11-27 HiZ 로 8 → 16).</summary>
     public struct MeshletGpuStats
     {
-        /// <summary>meshlet: 검사 (LOD 켬이면 컷에 든 것) / 프러스텀 / 콘 컬링 / 그림 / 삼각형 / 정점. HiZ 2 단계면 두 단계의 합.</summary>
+        /// <summary>meshlet: 검사 (LOD 켬이면 컷에 든 것) / 프러스텀 / 콘 컬링 / 그림 / 삼각형 / 정점. HiZ 2 단계면 두 단계의 합.
+        /// Deferred 카메라에서 서브메시를 G 버퍼와 Forward 로 나눠 그리면 G 버퍼에 그린 것만 센다 (투명 서브메시도 불투명이 있으면 세지 않는다).</summary>
         public uint tested, frustumCulled, coneCulled, drawn, triangles, vertices;
         /// <summary>GPU 인스턴싱: 컬링 검사한 인스턴스 / 최종적으로 컬링된 인스턴스 (거리 + 프러스텀 + HiZ, Off 모드는 0).</summary>
         public uint instancesTested, instancesCulled;
@@ -401,7 +402,7 @@ namespace HuskyLibs.Rendering.MeshShader
     /// <summary>
     /// MeshletRenderer.shadingPath (2026-12-24): 불투명 머티리얼을 어느 방식으로 셰이딩하는가. 투명 머티리얼은 늘 Forward.
     /// Auto = 카메라의 URP 렌더러가 Deferred / Deferred+ 면 G 버퍼에 그려 URP 의 Deferred 조명을 받고, 아니면 Forward. G 버퍼로 나타낼 수 없는 것
-    /// (Unlit / 클리어코트 머티리얼, 디버그 뷰) 과 레이트레이싱 그림자를 받는 렌더러는 Deferred 카메라에서도 Forward.
+    /// (Unlit / 클리어코트 머티리얼의 서브메시, 디버그 뷰) 과 레이트레이싱 그림자를 받는 렌더러는 Deferred 카메라에서도 Forward.
     /// Forward = 늘 Forward. GBuffer = Auto 와 같지만 레이트레이싱 그림자를 포기하고 G 버퍼에 그린다 (섀도맵 그림자).
     /// </summary>
     public enum MeshletShadingPath

@@ -44,8 +44,10 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   - HiZ 2 단계 컬링 (G 버퍼 단계에서 URP 물체의 깊이까지 넣어 만든다), 자동 배칭, 모션 벡터, DBuffer / G 버퍼 데칼, Decal Layers, 렌더링 레이어를 그대로 쓴다.
   - 디퍼드 카메라에서 SSAO / GTAO 에 meshlet 이 보인다 (전에는 넣지 않았다). Accurate G-buffer Normals 의 노멀 인코딩도 맞춘다.
   - 디퍼드 조명이 읽는 `_CameraDepthTexture` 를 meshlet 을 그린 뒤 카메라마다 한 번 다시 복사한다.
-  - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 머티리얼이 하나라도 있는 렌더러, 투명 머티리얼, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
+  - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 / 투명 머티리얼의 서브메시, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
     (`GBuffer` 로 정하면 레이트레이싱 그림자 대신 섀도맵).
+  - 한 렌더러에 섞여 있으면 서브메시마다 나눈다 (디퍼드 지원 4 단계): Unlit / 클리어코트 서브메시만 디퍼드 조명 뒤에 Forward 로 그리고 나머지는 G 버퍼에 그린다.
+    색 패스가 하나 늘어나며, 통계 (`lastStats`) 는 G 버퍼에 그린 서브메시만 센다.
   - 셰이더가 바뀌어 DLL 을 다시 빌드해야 한다.
 - Unity 7 의 **노출** (Use Exposure, 새 프로젝트의 기본값) 을 meshlet 색 패스와 Meshlet Lit / Unlit 셰이더에 적용. 전에는 meshlet 이 URP Lit 의 약 1/PI 밝기였다.
   Meshlet Lit / Unlit 의 Forward 패스에 전역 키워드 `_EXPOSURE` 가 늘었다.

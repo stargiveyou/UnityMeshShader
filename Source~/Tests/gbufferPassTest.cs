@@ -5,6 +5,7 @@
 //      + the depth texture that deferred lighting reads equals the depth target of the G-buffer
 //   H  HiZ on = HiZ off, first frame after a camera jump included: everything in the G-buffer, mixed with forward renderers, all forward, with SSAO, Forward+
 //   B  batching on = off, renderers with another shading path go to another group
+//   S  one renderer with submeshes that fit into the G-buffer and submeshes that do not (Unlit, clear coat): MeshRenderer, HiZ on = off, batching on = off
 //   F  materials that do not fit into a G-buffer (Unlit, clear coat) and debug views are drawn forward in the same Deferred+ camera
 // Motion vectors: PlayerTest/MeshletPlayerMotionTest.cs (needs real frames). Material variants of the G-buffer shader itself: gbufferLitTest.cs.
 // Uses temporary copies of the active URP asset and its renderer (QualitySettings.renderPipeline is set while it runs and restored at the end).
@@ -193,10 +194,13 @@ Texture2D Tex(string name, bool linear, Func<float, float, Color> f)
     return t;
 }
 
-Mesh Torus(int rings, int sides, float radius, float tube)
+// submeshes: 고리를 8 조각으로 나눠 번갈아 준다
+Mesh Torus(int rings, int sides, float radius, float tube, int submeshes = 1)
 {
     int stride = sides + 1;
-    var v = new List<Vector3>(); var n = new List<Vector3>(); var t = new List<Vector4>(); var uv = new List<Vector2>(); var tri = new List<int>();
+    var v = new List<Vector3>(); var n = new List<Vector3>(); var t = new List<Vector4>(); var uv = new List<Vector2>();
+    var tri = new List<int>[submeshes];
+    for (int s = 0; s < submeshes; s++) tri[s] = new List<int>();
     for (int i = 0; i <= rings; i++)
         for (int j = 0; j <= sides; j++)
         {
@@ -212,10 +216,12 @@ Mesh Torus(int rings, int sides, float radius, float tube)
         for (int j = 0; j < sides; j++)
         {
             int a = i * stride + j, b = a + stride;
-            tri.AddRange(new[] { a, a + 1, b, b, a + 1, b + 1 });
+            tri[i * 8 / rings % submeshes].AddRange(new[] { a, a + 1, b, b, a + 1, b + 1 });
         }
     var m = Temp(new Mesh { name = "HMS GBuffer Pass Torus" });
-    m.SetVertices(v); m.SetNormals(n); m.SetTangents(t); m.SetUVs(0, uv); m.SetTriangles(tri, 0);
+    m.SetVertices(v); m.SetNormals(n); m.SetTangents(t); m.SetUVs(0, uv);
+    m.subMeshCount = submeshes;
+    for (int s = 0; s < submeshes; s++) m.SetTriangles(tri[s], s);
     m.RecalculateBounds();
     return m;
 }
@@ -476,9 +482,10 @@ try
     Forward("Unlit material", unlit, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
     mrB.shadowCasting = ShadowCastingMode.On;
     Shader complexLit = Shader.Find("Universal Render Pipeline/Complex Lit");
+    Material coat = null;
     if (complexLit != null)
     {
-        var coat = Temp(new Material(complexLit));
+        coat = Temp(new Material(complexLit));
         coat.SetTexture("_BaseMap", albedo); coat.SetFloat("_ClearCoat", 1f); coat.SetFloat("_ClearCoatMask", 0.8f); coat.SetFloat("_ClearCoatSmoothness", 0.9f);
         coat.EnableKeyword("_CLEARCOAT");
         Forward("clear coat material", coat, MeshletShadingPath.Auto, MeshletDebugMode.Lit, true);
@@ -502,13 +509,62 @@ try
     goA.SetActive(false);
     goB.SetActive(false);
 
+    // ---- S: 한 렌더러 안에서 G 버퍼에 넣을 수 있는 서브메시와 없는 서브메시를 나눠 그린다 ----
+    Mesh mixed = Torus(96, 40, 1.8f, 0.7f, 4);
+    var goC = Temp(new GameObject("HMS_GBufferPass_MixedMeshRenderer"));
+    goC.SetActive(false);
+    goC.transform.SetPositionAndRotation(center, pose);
+    goC.AddComponent<MeshFilter>().sharedMesh = mixed;
+    var mrC = goC.AddComponent<MeshRenderer>();
+    MeshletRenderer mrD = Meshlet("HMS_GBufferPass_MixedMeshlet", Meshlets(mixed), opaque, null, center, pose, 1f);
+    if (coat != null) coat.SetShaderPassEnabled("UniversalGBuffer", false); // MeshRenderer 의 두 패스 깊이가 어긋나는 픽셀을 뺀다 (F 의 기준)
+    var parts = new List<Material> { opaque, unlit, cutout, coat != null ? coat : unlit };
+    mrC.sharedMaterials = parts.ToArray(); mrC.renderingLayerMask = Layers;
+    mrD.materials = parts;
+    mrC.shadowCastingMode = mrD.shadowCasting = ShadowCastingMode.Off; // Unlit 서브메시의 그림자는 두 렌더러가 다르다 (F)
+    GameObject caster = Primitive(PrimitiveType.Cube, null, center - sun.transform.forward * 3f, Vector3.one * 0.9f); // 두 경로 모두 그림자를 받게
+    caster.GetComponent<MeshRenderer>().shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+    void Split(string label, RenderingMode mode, bool accurate, bool decalsOn, Action<UniversalRendererData> features, double min = MinPsnr)
+    {
+        UsePipeline(mode, accurate, features);
+        Decals(false);
+        if (decalsOn) { Render(2); Decals(true); }
+        ulong fails = MeshShaderNative.failCount;
+        Color32[] none = Render(2);
+        goC.SetActive(true); Color32[] a = Render(2); goC.SetActive(false);
+        mrD.gameObject.SetActive(true); Color32[] b = Render(2); mrD.gameObject.SetActive(false);
+        var pixels = new List<int>();
+        for (int i = 0; i < none.Length; i++)
+            if (a[i].r != none[i].r || a[i].g != none[i].g || a[i].b != none[i].b || b[i].r != none[i].r || b[i].g != none[i].g || b[i].b != none[i].b) pixels.Add(i);
+        double psnr = Psnr(a, b, pixels, out int max);
+        Check(mrD.shadingPathStatus.StartsWith("G 버퍼") && mrD.shadingPathStatus.Contains("Forward"),
+            $"split {label}: '{mrD.shadingPathStatus}' / shadows '{mrD.shadowReceiveStatus}' / decals '{mrD.decalStatus}'");
+        Check(pixels.Count > W * H / 20 && psnr >= min, $"split {label}: final image PSNR {psnr:0.0} dB (max {max}/255) over {pixels.Count} px");
+        Check(MeshShaderNative.failCount == fails, $"split {label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
+        Save("split " + label + "_A_MeshRenderer", a); Save("split " + label + "_B_meshlet", b);
+    }
+    Aim(new Vector3(3f, 5f, -7f), new Vector3(0f, 1f, 0f));
+    Split("Deferred+", RenderingMode.DeferredPlus, false, false, null);
+    Split("Deferred", RenderingMode.Deferred, false, false, null);
+    Split("SSAO", RenderingMode.DeferredPlus, false, false, r => AddSsao(r, false, false, 100f));
+    Split("SSAO, accurate normals", RenderingMode.DeferredPlus, true, false, r => AddSsao(r, false, false, 100f), accurateMin);
+    Split("DBuffer decals", RenderingMode.DeferredPlus, false, true, r => AddDecals(r, "DBuffer", false));
+    Decals(false);
+    // 이벤트를 앞당겨도 Forward 서브메시는 Deferred 조명 뒤에 그린다
+    mrD.passEvent = RenderPassEvent.BeforeRenderingOpaques;
+    Split("Deferred+, passEvent = BeforeRenderingOpaques", RenderingMode.DeferredPlus, false, false, null);
+    mrD.passEvent = RenderPassEvent.BeforeRenderingGbuffer;
+    Split("Deferred+, passEvent = BeforeRenderingGbuffer", RenderingMode.DeferredPlus, false, false, null);
+    caster.SetActive(false);
+
     // ---- H / B: 벽 (MeshRenderer) 뒤의 인스턴스 격자 두 개 + 따로 놓인 렌더러 12 개 ----
     MeshletAsset small = Meshlets(Torus(32, 16, 1.8f, 0.7f));
     var root = Temp(new GameObject("HMS_GBufferPass_HiZ")).transform;
     Primitive(PrimitiveType.Cube, root, new Vector3(0f, 2f, 3f), new Vector3(9f, 4f, 0.3f));
-    MeshletRenderer Grid(string name, float x0)
+    MeshletRenderer Grid(string name, float x0, MeshletAsset asset, params Material[] materials)
     {
-        MeshletRenderer r = Meshlet(name, small, opaque, root, Vector3.zero, Quaternion.identity, 1f);
+        MeshletRenderer r = Meshlet(name, asset, materials[0], root, Vector3.zero, Quaternion.identity, 1f);
+        r.materials = new List<Material>(materials);
         var matrices = new List<Matrix4x4>();
         for (int i = 0; i < 8; i++)
             for (int j = 0; j < 14; j++)
@@ -519,11 +575,13 @@ try
         r.gameObject.SetActive(true);
         return r;
     }
-    MeshletRenderer left = Grid("HMS_GBufferPass_GridL", -7f), right = Grid("HMS_GBufferPass_GridR", 0.5f);
+    MeshletRenderer left = Grid("HMS_GBufferPass_GridL", -7f, small, opaque), right = Grid("HMS_GBufferPass_GridR", 0.5f, small, opaque);
     var singles = new List<MeshletRenderer>();
-    for (int i = 0; i < 12; i++)
+    for (int i = 0; i < 12; i++) Single(i, small, opaque);
+    void Single(int i, MeshletAsset asset, params Material[] materials)
     {
-        MeshletRenderer r = Meshlet("HMS_GBufferPass_Single" + i, small, opaque, root, new Vector3(-6f + 1.1f * i, 2.4f, i % 2 == 0 ? 1.5f : 6f), Quaternion.Euler(40f * i, 25f, 0f), 0.22f);
+        MeshletRenderer r = Meshlet("HMS_GBufferPass_Single" + i, asset, materials[0], root, new Vector3(-6f + 1.1f * i, 2.4f, i % 2 == 0 ? 1.5f : 6f), Quaternion.Euler(40f * i, 25f, 0f), 0.22f);
+        r.materials = new List<Material>(materials);
         r.batching = true;
         r.gameObject.SetActive(true);
         singles.Add(r);
@@ -534,6 +592,7 @@ try
         else Aim(new Vector3(8f, 4f, 1f), new Vector3(0f, 0.8f, 9f));           // 벽 옆 (가려졌던 것이 보인다)
     }
 
+    uint testedInstances = 0; // 지난 HiZ 장면의 왼쪽 격자
     void HiZ(string label, RenderingMode mode, MeshletShadingPath leftPath, MeshletShadingPath rightPath, string leftStatus, string rightStatus, Action<UniversalRendererData> features)
     {
         UsePipeline(mode, false, features);
@@ -555,6 +614,7 @@ try
         MeshletGpuStats sl = left.lastStats, sr = right.lastStats;
         Check(sl.instancesOccluded + sl.meshletsOccluded > 0 && sr.instancesOccluded + sr.meshletsOccluded > 0,
             $"HiZ {label}: occluded instances {sl.instancesOccluded} + {sr.instancesOccluded} of {sl.instancesTested} + {sr.instancesTested}, meshlets {sl.meshletsOccluded} + {sr.meshletsOccluded}");
+        testedInstances = sl.instancesTested;
         Check(MeshShaderNative.failCount == fails, $"HiZ {label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
         Save("HiZ " + label + "_front", on0); Save("HiZ " + label + "_side", on1); Save("HiZ " + label + "_side_off", off1);
     }
@@ -582,6 +642,22 @@ try
     }
     Batch("G-buffer", 1, (i, r) => r.shadingPath = Auto);
     Batch("G-buffer and forward", 2, (i, r) => r.shadingPath = i % 2 == 0 ? Auto : Fwd);
+
+    // ---- S: 나눠 그리는 렌더러의 HiZ / 배칭 ----
+    foreach (MeshletRenderer r in singles) r.gameObject.SetActive(false);
+    singles.Clear();
+    left.gameObject.SetActive(false); right.gameObject.SetActive(false);
+    MeshletAsset smallMixed = Meshlets(Torus(32, 16, 1.8f, 0.7f, 2));
+    left = Grid("HMS_GBufferPass_SplitGridL", -7f, smallMixed, opaque, unlit); right = Grid("HMS_GBufferPass_SplitGridR", 0.5f, smallMixed, unlit, opaque);
+    for (int i = 0; i < 12; i++) Single(i, smallMixed, opaque, unlit);
+    uint whole = testedInstances;
+    HiZ("split", RenderingMode.DeferredPlus, Auto, Auto, "G 버퍼", "G 버퍼", null);
+    Check(left.shadingPathStatus.Contains("Forward") && testedInstances == whole, $"HiZ split: '{left.shadingPathStatus}', instances tested {testedInstances}, without splitting {whole}");
+    HiZ("split with SSAO", RenderingMode.DeferredPlus, Auto, Auto, "G 버퍼", "G 버퍼", r => AddSsao(r, false, false, 100f));
+    HiZ("split and forward", RenderingMode.DeferredPlus, Auto, Fwd, "G 버퍼", "Forward", null);
+    UsePipeline(RenderingMode.DeferredPlus);
+    left.shadingPath = right.shadingPath = Auto;
+    Batch("split", 1, (i, r) => r.shadingPath = Auto);
 }
 catch (Exception e)
 {

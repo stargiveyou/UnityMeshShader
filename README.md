@@ -48,7 +48,8 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **URP Lit 셰이딩**: URP 17.6 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,
   렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스, 업스케일 중 URP 전역 밉 바이어스
 - **디퍼드 렌더러**: 카메라의 URP 렌더러가 Deferred / Deferred+ 면 불투명 머티리얼을 URP G 버퍼에 그립니다 (`shadingPath` = Auto).
-  Unlit / 클리어코트 / 투명 머티리얼, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러는 같은 카메라에서 Forward 로 그립니다
+  Unlit / 클리어코트 / 투명 머티리얼의 서브메시, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러는 같은 카메라에서 Forward 로 그립니다.
+  Forward 로 그리는 meshlet 은 클러스터가 있는 렌더러 (Forward+ / Deferred+) 에서만 점 / 스폿 라이트를 받습니다
 - **머티리얼 옵션**: 투명 (Surface Type / Blend Mode / Preserve Specular — 투명 패스에서 렌더러 단위 뒤→앞 정렬), 스페큘러 하이라이트 / 환경 반사 끄기,
   클리어코트 (URP Complex Lit)
 - **URP Unlit**: 셰이더 이름에 "Unlit" 이 든 머티리얼은 URP Unlit 과 같은 식 (베이스 색, 알파 클립, 데칼, SSAO, 포그, 투명)

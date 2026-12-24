@@ -73,10 +73,13 @@ void UsePipeline(RenderingMode mode)
     QualitySettings.renderPipeline = pipeline;
 }
 
-Mesh Torus(string name, int rings, int sides, float radius, float tube)
+// submeshes: 고리를 8 조각으로 나눠 번갈아 준다
+Mesh Torus(string name, int rings, int sides, float radius, float tube, int submeshes = 1)
 {
     int stride = sides + 1;
-    var v = new List<Vector3>(); var n = new List<Vector3>(); var t = new List<Vector4>(); var uv = new List<Vector2>(); var tri = new List<int>();
+    var v = new List<Vector3>(); var n = new List<Vector3>(); var t = new List<Vector4>(); var uv = new List<Vector2>();
+    var tri = new List<int>[submeshes];
+    for (int s = 0; s < submeshes; s++) tri[s] = new List<int>();
     for (int i = 0; i <= rings; i++)
         for (int j = 0; j <= sides; j++)
         {
@@ -91,10 +94,12 @@ Mesh Torus(string name, int rings, int sides, float radius, float tube)
         for (int j = 0; j < sides; j++)
         {
             int a = i * stride + j, b = a + stride;
-            tri.AddRange(new[] { a, a + 1, b, b, a + 1, b + 1 });
+            tri[i * 8 / rings % submeshes].AddRange(new[] { a, a + 1, b, b, a + 1, b + 1 });
         }
     var m = Temp(new Mesh { name = name, indexFormat = IndexFormat.UInt32 });
-    m.SetVertices(v); m.SetNormals(n); m.SetTangents(t); m.SetUVs(0, uv); m.SetTriangles(tri, 0);
+    m.SetVertices(v); m.SetNormals(n); m.SetTangents(t); m.SetUVs(0, uv);
+    m.subMeshCount = submeshes;
+    for (int s = 0; s < submeshes; s++) m.SetTriangles(tri[s], s);
     m.RecalculateBounds();
     return m;
 }
@@ -138,6 +143,7 @@ try
 
     Mesh small = Torus("HMS HiZ Torus", 96, 32, 1f, 0.42f), big = Torus("HMS HiZ Ring", 640, 48, 11f, 2.2f);
     MeshletAsset flat = Meshlets(small, false), lods = Meshlets(small, true), ring = Meshlets(big, false), ringLod = Meshlets(big, true);
+    MeshletAsset flatSplit = Meshlets(Torus("HMS HiZ Split Torus", 96, 32, 1f, 0.42f, 2), false), ringSplit = Meshlets(Torus("HMS HiZ Split Ring", 640, 48, 11f, 2.2f, 2), false);
     MeshletRenderer Make(string name, MeshletAsset asset, Vector3 position, MeshletInstancingMode mode, float x0, bool fade)
     {
         var go = Temp(new GameObject("HMS_HiZMeshlet_" + name));
@@ -169,7 +175,14 @@ try
     var r6 = Make("SingleLod", ringLod, new Vector3(0f, 1.5f, 18.5f), Off, 0f, false);
     var r7 = Make("IndirectRight", flat, Vector3.zero, Indirect, 1f, false);
     var r8 = Make("DirectLeft", lods, new Vector3(0f, 0f, 1f), Direct, -17f, false);
-    var all = new[] { r0, r1, r2, r3, r4, r5, r6, r7, r8 };
+    // 서브메시 하나는 Lit (G 버퍼), 하나는 Unlit (Deferred 카메라에서 색 패스가 따로 그린다)
+    var unlit = Temp(new Material(Shader.Find("Universal Render Pipeline/Unlit"))); unlit.SetColor("_BaseColor", new Color(0.3f, 0.7f, 0.5f));
+    var s0 = Make("SplitIndirect", flatSplit, Vector3.zero, Indirect, -9f, false);
+    var s1 = Make("SplitDirect", flatSplit, new Vector3(0f, 0f, 1f), Direct, -17f, false);
+    var s2 = Make("SplitSingle", ringSplit, new Vector3(0f, 1.5f, 18.5f), Off, 0f, false);
+    foreach (MeshletRenderer r in new[] { s0, s1, s2 }) { r.materials = new List<Material> { mat, unlit }; r.SyncSubmeshVisibility(); }
+    var all = new[] { r0, r1, r2, r3, r4, r5, r6, r7, r8, s0, s1, s2 };
+    var untested = new List<MeshletRenderer>(); // HiZ 로 판정하지 않아야 하는 렌더러 (가려진 meshlet = 0)
 
     // 벽 앞을 옆으로 훑고 (0..9), 벽 옆 / 위로 튀고 (10, 11), 격자 안을 지나며 돌고 (12..17), 벽 앞으로 돌아와 가림막이 움직인다 (18..23)
     void Pose(int f)
@@ -237,10 +250,10 @@ try
         {
             MeshletGpuStats s = r.lastStats;
             bool sane = s.valid && s.meshletsOccluded <= s.tested && s.drawn <= s.tested;
-            occludedOk &= sane && (s.meshletsOccluded > 0) == wantOccluded;
+            occludedOk &= sane && (s.meshletsOccluded > 0) == (wantOccluded && !untested.Contains(r));
             text.Append($" | {r.name.Substring(15)}: tested {s.tested}, frustum {s.frustumCulled}, cone {s.coneCulled}, drawn {s.drawn}, occluded {s.meshletsOccluded}, instances {s.instancesTested} - {s.instancesOccluded} + {s.instancesRecovered}");
         }
-        Check(occludedOk, $"{label}: occluded meshlets {(wantOccluded ? "> 0" : "= 0")}{text}");
+        Check(occludedOk, $"{label}: occluded meshlets {(wantOccluded ? "> 0" : "= 0")}{(untested.Count > 0 ? " (= 0 for the split renderer)" : "")}{text}");
         Check(MeshShaderNative.failCount == fails, $"{label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
     }
     foreach (RenderingMode mode in new[] { RenderingMode.ForwardPlus, RenderingMode.DeferredPlus })
@@ -265,6 +278,28 @@ try
     Case("Deferred+ G-buffer Indirect, forward Direct LOD", true, false, 0, true, r7, r4);
     Case("Deferred+ G-buffer Indirect, forward Direct", true, false, 0, true, r7, r3);
     Case("Deferred+ G-buffer Indirect, forward single", true, false, 0, true, r7, r5);
+    // 나눠 그리는 렌더러: G 버퍼 패스는 2 단계, 색 패스 (Unlit 서브메시) 는 이번 HiZ 로 판정만
+    void Split(string label, bool forDirect, params MeshletRenderer[] active)
+    {
+        Case("Deferred+ split " + label, true, forDirect, 0, true, active);
+        foreach (MeshletRenderer r in new[] { s0, s1, s2 })
+            if (r.gameObject.activeSelf)
+                Check(r.shadingPathStatus.StartsWith("G 버퍼") && r.shadingPathStatus.Contains("Forward"), $"Deferred+ split {label}: {r.name.Substring(15)} '{r.shadingPathStatus}'");
+    }
+    Split("Indirect", false, s0);
+    Split("Direct with Indirect", false, r7, s1);
+    Split("single with Indirect", false, r7, s2);
+    Split("Direct, buildForDirect", true, s1);
+    Split("single, buildForDirect", true, s2);
+    // HiZ 를 Forward 의 Indirect 가 불투명 뒤에 만든다: 나눠 그리는 Direct / 단독은 판정하지 않고 다 그려야 한다. 색 패스가 HiZ 빌드 뒤여도
+    r7.shadingPath = MeshletShadingPath.Forward;
+    foreach (RenderPassEvent e in new[] { s1.passEvent, RenderPassEvent.AfterRenderingSkybox })
+    {
+        s1.passEvent = s2.passEvent = e;
+        untested.Clear(); untested.Add(s1); untested.Add(s2);
+        Split($"Direct with forward Indirect, {e}", false, r7, s1);
+        Split($"single with forward Indirect, {e}", false, r7, s2);
+    }
 }
 catch (Exception e) { Check(false, e.ToString()); }
 finally

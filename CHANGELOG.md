@@ -44,8 +44,10 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
   - HiZ 2 단계 컬링 (G 버퍼 단계에서 URP 물체의 깊이까지 넣어 만든다), 자동 배칭, 모션 벡터, DBuffer / G 버퍼 데칼, Decal Layers, 렌더링 레이어를 그대로 쓴다.
   - 디퍼드 카메라에서 SSAO / GTAO 에 meshlet 이 보인다 (전에는 넣지 않았다). Accurate G-buffer Normals 의 노멀 인코딩도 맞춘다.
   - 디퍼드 조명이 읽는 `_CameraDepthTexture` 를 meshlet 을 그린 뒤 카메라마다 한 번 다시 복사한다.
-  - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 머티리얼이 하나라도 있는 렌더러, 투명 머티리얼, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
+  - 다음은 디퍼드 카메라에서도 Forward 로 그린다: Unlit / 클리어코트 / 투명 머티리얼의 서브메시, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러
     (`GBuffer` 로 정하면 레이트레이싱 그림자 대신 섀도맵).
+  - 한 렌더러에 섞여 있으면 서브메시마다 나눈다 (디퍼드 지원 4 단계): Unlit / 클리어코트 서브메시만 디퍼드 조명 뒤에 Forward 로 그리고 나머지는 G 버퍼에 그린다.
+    색 패스가 하나 늘어나며, 통계 (`lastStats`) 는 G 버퍼에 그린 서브메시만 센다.
   - 셰이더가 바뀌어 DLL 을 다시 빌드해야 한다.
 - **Meshlet 단위 HiZ 오클루전 컬링**: 1차 패스도 살아남은 인스턴스의 meshlet 을 지난 프레임 HiZ 로 판정한다. 가려진 meshlet 은 목록에 보류했다가 2차 패스가
   이번 프레임 HiZ 로 다시 판정해 보이는 것을 그린다. 전에는 1차 패스가 인스턴스만 걸렀다.
@@ -85,8 +87,14 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 - 디퍼드 렌더러 지원: `Source~/Tests/gbufferPassTest.cs` 를 Unity 7000.0.0b2 와 6000.7.1f1 (RTX 4080) 에서 실행. 7000.0.0b2 의 최종 화면은 MeshRenderer 와 비교해
   Deferred / Deferred+ 82 dB, SSAO / GTAO 77.9 ~ 84.8 dB, 데칼 82.9 ~ 84.3 dB. HiZ 켬 / 끔, 배칭 켬 / 끔, 조명 직전의 깊이 텍스처는 다른 픽셀 0. 디버그 레이어 오류 0.
   Forward 비교 장면은 두 버전 모두 변경 전과 픽셀까지 같음 (12 개 / 10 개).
+- 서브메시마다 나눠 그리기 (`gbufferPassTest.cs` 의 split, Lit / 알파 테스트 / Unlit / 클리어코트 서브메시를 섞은 물체): MeshRenderer 와 비교해 7000.0.0b2 82.4 ~ 86.4 dB,
+  6000.7.1f1 84.5 ~ 85.2 dB (Deferred+ / Deferred, SSAO, DBuffer 데칼). HiZ 켬 / 끔, 배칭 켬 / 끔은 다른 픽셀 0, 디버그 레이어 (7000.0.0b2) 오류 0.
+  7000.0.0b2 의 값은 URP Unlit / Complex Lit 의 G 버퍼 패스를 끈 MeshRenderer 와 비교한 것이다. 켜 두면 MeshRenderer 쪽의 가장자리 픽셀 10 ~ 37 개가 달라져 54 ~ 61 dB.
 - 모션 벡터 (`PlayerTest/MeshletPlayerMotionTest.cs`, 두 버전의 Windows 플레이어): Deferred+ / Forward+ × 인스턴싱 끔 / Direct / Indirect (HiZ) / 배칭에서
   카메라, 물체, 인스턴스가 움직일 때 MeshRenderer 와 최대 0.02 픽셀 차이.
+- 디퍼드 카메라의 GPU 시간 (`Source~/Tests/gbufferPerf.cs`, RTX 4080, 카메라 전체, 점광원 0 / 64 / 200 개): G 버퍼가 Forward 보다 느린 장면은 없었다 (가장 나쁜 칸 +2 %,
+  측정 오차 안). 겹쳐 그리는 픽셀이 많을수록 빠르다 — 나무 14,400 그루 땅 높이 -11 ~ -14 % (4K -21 %), 절벽 2,500 개 낮은 시점 -15 ~ -33 %, 나머지는 -14 ~ +2 %.
+  Unity 7000.0.0b2 와 6000.7.1f1 이 같은 경향. LOD 를 끈 물체 (성문 2,500 개) 는 어느 방식이든 MeshRenderer 가 더 빠르다 (meshlet 이 6 ~ 32 % 느림).
 - Rendering Layers 를 끈 에셋의 Forward+ (MeshRenderer 와 비교, 수정 전 → 후): 7000.0.0b2 18.8 → 91.3 dB, 6000.7.1f1 17.3 → 79.8 dB. 켠 에셋의 결과는 픽셀까지 그대로.
   6000.6 이하용 코드는 컴파일만 확인했다.
 - Meshlet 단위 HiZ (Unity 7000.0.0b2 와 6000.7.1f1, RTX 4080): `Source~/Tests/hizMeshletTest.cs` 를 7000.0.0b2 에서 다섯 번, 6000.7.1f1 에서 세 번 실행해 26 가지 경우 (Indirect / Direct / 인스턴싱 끔, LOD, 크로스페이드,
@@ -102,6 +110,8 @@ Unity 7 (7000.0.0b2, URP 17.7) 대응.
 ### 알려진 문제
 - 함께 들어 있는 DLL 은 URP 17.6 으로 빌드된 것이라 Unity 7 에서는 직접광이 URP Lit 보다 약 3 배 밝다. 그 프로젝트에서 `build.bat` 으로 다시 빌드해야 한다.
 - Unity 7 의 새 옵션 중 PCSS 그림자, 이차 감쇠 (`_LIGHT_FALLOFF_QUADRATIC`), 볼류메트릭 / 분석 포그는 meshlet 에 적용되지 않는다.
+- Forward 로 그리는 meshlet 은 점 / 스폿 라이트를 Forward+ / Deferred+ 의 클러스터에서 읽는다. 클러스터가 없는 Forward / Deferred 렌더러에서는 방향광만 받는다
+  (예: Deferred 카메라의 클리어코트 서브메시). G 버퍼에 그린 서브메시는 URP 의 디퍼드 조명이 계산하므로 Deferred 에서도 모두 받는다.
 - 함께 들어 있는 DLL 에는 G 버퍼 패스가 없다 (`supportsGBufferTargets` = false). `build.bat` 으로 다시 빌드해야 한다.
 
 ## [1.1.0] - 2026-12-03

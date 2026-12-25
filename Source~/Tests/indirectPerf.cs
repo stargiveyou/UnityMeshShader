@@ -7,8 +7,9 @@
 //   R / B 는 카메라가 멈춰 있고 보이는 서브메시가 1 개인 내용 (1, 5, 6) 에서만 화면이 맞다 (작업 영역을 서브메시들이 같이 쓴다)
 // 내용: 0 Gate 40 렌더러 × 25    1 Cliff 40 × 25 (서브메시 1개)    2 Gate 1 × 1000    3 Gate 10 × 100    4 Gate 200 × 5
 //       5 Cherry 77 × 40 (서브메시 1개)    6 = 5 + 그림자 4 캐스케이드    7 = 0 + 그림자    8 Cherry 77 × 40 (모든 서브메시) + 그림자
+//       9 Cherry 76 × 43 (모든 서브메시, LOD 끔 → 청크 없는 경로)    10 = 9 + 그림자    (LOD 데이터가 없는 에셋의 배치. 여기서는 K = H, R / B 도 H 와 같다)
 // 측정값 = Recorder GPU 시간 p10 (카메라 전체) + manual=1 이면 Camera.Render 의 메인 스레드 시간 (중앙값). 활성 URP 에셋의 메모리 사본을 쓰고 끝나면 되돌린다.
-// 옵션 %TEMP%/hms-indirect/options.txt (key=value): contents=0,1,2,3,4,5,6,7,8 views=0,1 variants=I,H,L,K,D,R,B,E reps=5 warmup=12 frames=20 res=1920x1080
+// 옵션 %TEMP%/hms-indirect/options.txt (key=value): contents=0,1,2,3,4,5,6,7,8,9,10 views=0,1 variants=I,H,L,K,D,R,B,E reps=5 warmup=12 frames=20 res=1920x1080
 //   path=forward|deferred  manual=1 = 카메라를 끄고 프레임마다 Camera.Render (-batchmode)  tag=run
 // 출력 %TEMP%/hms-indirect/perf_<tag>.txt (끝 줄 DONE), .csv. 첫 반복에서 I 와 나머지의 화면이 같은지도 적는다.
 using UnityEngine;
@@ -28,7 +29,7 @@ using Object = UnityEngine.Object;
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-indirect") + "/";
 Directory.CreateDirectory(outDir);
-var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5,6,7,8", ["views"] = "0,1", ["variants"] = "I,H,L,K,D,R,B,E", ["reps"] = "5", ["warmup"] = "12",
+var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5,6,7,8,9,10", ["views"] = "0,1", ["variants"] = "I,H,L,K,D,R,B,E", ["reps"] = "5", ["warmup"] = "12",
                                            ["frames"] = "20", ["res"] = "1920x1080", ["path"] = "forward", ["manual"] = "0", ["tag"] = "run" };
 if (File.Exists(outDir + "options.txt"))
     foreach (string line in File.ReadAllLines(outDir + "options.txt"))
@@ -150,7 +151,7 @@ try
     box.GetComponent<MeshRenderer>().sharedMaterial = plain;
 
     // 격자 n × n 자리를 렌더러 하나씩 (perRenderer = 1), 또는 perRenderer 개씩 인스턴스로 나눠 그린다
-    void Grid(string name, string assetName, int count, int perRenderer, float spacing, float scale, MeshletInstancingMode mode, bool shadows, bool oneSubmesh = false)
+    void Grid(string name, string assetName, int count, int perRenderer, float spacing, float scale, MeshletInstancingMode mode, bool shadows, bool oneSubmesh = false, bool lod = true)
     {
         string path = $"{MeshShaderPaths.Meshlets}/LOD/{assetName}_LOD.asset";
         var a = AssetDatabase.LoadAssetAtPath<MeshletAsset>(path);
@@ -183,7 +184,7 @@ try
             r.asset = a; r.materials = mats; r.renderInSceneView = false; r.collectStats = false; r.batching = false;
             r.motionVectors = MeshletMotionVectorMode.Off; r.debugMode = MeshletDebugMode.Lit; r.screenSpaceAmbientOcclusion = MeshletSsaoMode.Off;
             r.shadowCasting = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
-            r.lodMode = MeshletLodMode.Auto; r.lodPixelError = 1f;
+            r.lodMode = lod ? MeshletLodMode.Auto : MeshletLodMode.Off; r.lodPixelError = 1f;
             r.instancing = mode;
             if (perRenderer > 1)
             {
@@ -216,6 +217,8 @@ try
             case 6: Grid("6 Cherry 77x40, 1 submesh + shadows", cherry, 77, 40, 0f, 1f, indirect, true, true); break;
             case 7: Grid("7 Gate 40x25 + shadows", gate, 40, 25, 24f, 0.01f, indirect, true); break;
             case 8: Grid("8 Cherry 77x40 + shadows", cherry, 77, 40, 0f, 1f, indirect, true); break;
+            case 9: Grid("9 Cherry 76x43, no LOD", cherry, 76, 43, 0f, 1f, indirect, false, false, false); break;
+            case 10: Grid("10 Cherry 76x43, no LOD + shadows", cherry, 76, 43, 0f, 1f, indirect, true, false, false); break;
             default: throw new Exception("unknown content " + c);
         }
 }

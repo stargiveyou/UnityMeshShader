@@ -18,6 +18,7 @@
 //                 플러그인 소유 컬링 버퍼에 압축 → 카운터를 args Y 로 복사 → ExecuteIndirect(DISPATCH_MESH).
 //                 LOD 청크 모드 (M8-4, 2026-11-27, DrawData lodFlags LOD_FLAG_CHUNKS): 서브메시마다 CSCullLodChunks → CSLodChunkArgs 가
 //                 컬링 버퍼의 작업 영역 (인스턴스 목록 뒤) 에 (인스턴스 슬롯, 청크) 목록과 인자를 쓰고 그 인자로 ExecuteIndirect.
+//      모아서 준비 (2026-12-25, kEventPrepare): 위의 컬링을 드로우마다 하지 않고, 같은 단계의 렌더러들 것을 첫 드로우 앞에서 한꺼번에 한다 (PrepareDraws).
 //      GPU 가 쓰는 버퍼(컬링/args)는 플러그인 소유 (Unity 버퍼에 쓰기 + 상태 요청을 섞으면 크래시했던 2026-11-25 교훈).
 //  - 동적 인스턴스 버퍼 (2026-11-26 7번, kEventInstances): 인스턴스 버퍼도 플러그인 소유 (drawFlags kDrawFlagInstanceHandle → instances = 핸들).
 //      메인 스레드 미러 (Auto: 사용자 인덱스 → 행렬식 부호 정렬 슬롯 + 이전 변환 자동 / Explicit: 배칭 그룹) → HMS_FlushInstances 가
@@ -53,6 +54,7 @@
 //  kEventMeshlet : Unity Mesh → meshlet 렌더링 + 디버그 뷰 + 머티리얼 + 인스턴싱 (MeshletDrawParams)
 //  kEventInstances : 동적 인스턴스 버퍼 업로드 / 해제 (InstanceEventParams)
 //  kEventHiZ     : 카메라 깊이 → HiZ (HiZEventParams)
+//  kEventPrepare : 한 단계의 Indirect 드로우를 한꺼번에 컬링 (MeshletDrawParams 사본의 연결 리스트)
 
 #ifndef NOMINMAX
 #define NOMINMAX // windows.h 의 min/max 매크로가 std::min/std::max 를 가리지 않게

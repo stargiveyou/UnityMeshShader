@@ -995,7 +995,7 @@ namespace HuskyLibs.Rendering.MeshShader
     /// </summary>
     public static class NativeEventRing
     {
-        const int k_SlotSize = 1280; // MeshletDrawParams 1160 bytes (2026-11-27 커스텀 셰이더: 1024 → 1280, 2026-12-01 거리 컬링 +16, 2026-12-02 텍스처 12 칸 +48, 데칼 레이어 +8, 2026-12-23 정점 압축 +32)
+        internal const int k_SlotSize = 1280; // MeshletDrawParams 1160 bytes (2026-11-27 커스텀 셰이더: 1024 → 1280, 2026-12-01 거리 컬링 +16, 2026-12-02 텍스처 12 칸 +48, 데칼 레이어 +8, 2026-12-23 정점 압축 +32)
         const int k_PageSlots = 256;
         const int k_MinPages = 8;   // 2,048 칸 (2.5 MB) 까지는 확인 없이 늘린다
         const int k_MaxPages = 256; // 65,536 칸 (80 MB). 이벤트가 실행되지 않는 채로 계속 기록될 때의 상한
@@ -1023,16 +1023,16 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>카메라 시작 (MeshletBatcher.OnBeginCamera): 이 뒤에 쓰는 칸은 다음 카메라의 것.</summary>
         internal static void BeginCamera() => s_Camera++;
 
-        public static IntPtr Write<T>(in T value) where T : struct
+        public static unsafe IntPtr Write<T>(in T value) where T : unmanaged
         {
-            if (Marshal.SizeOf<T>() > k_SlotSize)
-                throw new InvalidOperationException($"NativeEventRing: {typeof(T).Name} ({Marshal.SizeOf<T>()} B) 가 슬롯 ({k_SlotSize} B) 보다 큽니다.");
+            if (sizeof(T) > k_SlotSize)
+                throw new InvalidOperationException($"NativeEventRing: {typeof(T).Name} ({sizeof(T)} B) 가 슬롯 ({k_SlotSize} B) 보다 큽니다.");
             IntPtr slot = Allocate();
-            Marshal.StructureToPtr(value, slot, false);
+            *(T*)slot = value;
             return slot;
         }
 
-        /// <summary>빈 슬롯 하나 (k_SlotSize 바이트). 바이트 블록을 직접 쓸 때 (UnityPerDraw / URP 카메라 블록).</summary>
+        /// <summary>빈 슬롯 하나 (k_SlotSize 바이트, 내용은 정해지지 않음). 드로우 목록 (MeshletDrawList) 과 바이트 블록 (UnityPerDraw / URP 카메라 블록) 이 직접 쓴다.</summary>
         public static IntPtr Allocate()
         {
             if (s_Slot >= k_PageSlots)

@@ -76,6 +76,25 @@ namespace HuskyLibs.Rendering.MeshShader
             catch (EntryPointNotFoundException) { return 0; }
         }
 
+        /// <summary>진단 플래그: 플러그인 이벤트의 CPU 시간을 센다 (TryGetCpuTimes). 그리는 방식은 바꾸지 않는다.</summary>
+        public const uint k_DebugCpuTiming = 32;
+
+        /// <summary>TryGetCpuTimes 의 구간 이름 (UnityMeshShader.cpp CpuPhase 의 순서).</summary>
+        public static readonly string[] cpuPhaseNames = { "Events", "DrawLookup", "DrawPipeline", "DrawTable", "DrawStates", "DrawRecord", "DrawNotify", "Prepare", "Wait" };
+
+        [DllImport(k_Dll)] static extern int HMS_GetCpuTimes([Out] ulong[] ns, [Out] ulong[] calls, int count);
+
+        /// <summary>진단: 렌더 스레드에서 플러그인 이벤트가 쓴 CPU 시간의 누적 (ns) 과 횟수. k_DebugCpuTiming 이 켜진 동안만 센다. 예전 DLL 이면 false.</summary>
+        public static bool TryGetCpuTimes(out ulong[] ns, out ulong[] calls)
+        {
+            ns = new ulong[cpuPhaseNames.Length];
+            calls = new ulong[cpuPhaseNames.Length];
+            if (!s_Loaded)
+                return false;
+            try { return HMS_GetCpuTimes(ns, calls, ns.Length) > 0; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
         static bool s_NoLastEventData;
 
         /// <summary>렌더 스레드가 마지막으로 실행한 이벤트의 데이터 포인터 (NativeEventRing 이 읽힌 칸을 아는 데 쓴다). 예전 DLL 이면 false.</summary>
@@ -220,6 +239,36 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         internal static int prepareEventId => s_PrepareEventId;
+
+        // ---- 이벤트 묶음 (2026-12-25, MeshletEventList) ----
+        [DllImport(k_Dll)] static extern int HMS_GetListEventId();
+        static int s_EventListSupport; // 0 = 모름, 1 = 지원, -1 = 미지원 (예전 DLL)
+        static int s_ListEventId;
+
+        /// <summary>패스의 드로우를 이벤트 하나로 넘길 수 있는가. 예전 DLL 이면 false (드로우마다 이벤트 하나).</summary>
+        public static bool supportsEventLists
+        {
+            get
+            {
+                if (!s_Loaded)
+                    return false;
+                if (s_EventListSupport == 0)
+                {
+                    try
+                    {
+                        s_ListEventId = HMS_GetListEventId();
+                        s_EventListSupport = 1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_EventListSupport = -1;
+                    }
+                }
+                return s_EventListSupport > 0;
+            }
+        }
+
+        internal static int listEventId => s_ListEventId;
 
         /// <summary>진단: 모아서 준비한 드로우 수 / 그 결과로 그린 드로우 수 (누적), 지금 잡아 둔 버퍼 수 / 바이트. 예전 DLL 이면 false.</summary>
         public static bool TryGetPrepareInfo(out ulong prepared, out ulong consumed, out uint buffers, out ulong bytes)

@@ -11,6 +11,12 @@
 //      SSAO, 라이트 레이어). 메인 라이트 캐스케이드는 C# 이 넘기는 수로 런타임 처리 (MeshletShadowCoord) ----
 #define _MAIN_LIGHT_SHADOWS_CASCADE 1
 #define _SHADOWS_SOFT 1
+// Unity 7 내장 PCSS (URP 에셋의 Main / Additional Light Shadows PCSS, 2026-12-24): 늘 켜고, 실제로 쓸지는 URP 처럼 라이트의 소프트 품질 값
+// (_MainLightShadowParams.y / _AdditionalShadowParams.y = 4) 이 정한다. 에셋에서 끄면 값이 3 이하라 예전 필터 그대로.
+// Unity 6 의 URP 에는 PCSS 가 없다 → 정의하지 않는다. 이 키워드로 나뉘는 코드는 모두 #if defined(_SHADOWS_PCSS) 안에 있다
+#if UNITY_VERSION >= 70000000
+#define _SHADOWS_PCSS 1
+#endif
 #define _CLUSTER_LIGHT_LOOP 1
 #define _ADDITIONAL_LIGHT_SHADOWS 1
 #define _REFLECTION_PROBE_BLENDING 1

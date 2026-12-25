@@ -6,7 +6,7 @@
 //   결과: <출력 폴더>/report.txt, 종료 코드 0 = PASS, 1 = FAIL, 2 = SKIP
 // 플레이어에서 하는 이유: URP 17.7 은 Time.frameCount 가 아니라 엔진의 모션 벡터 프레임 번호로 이전 프레임을 정한다. -batchmode 에디터에서는
 //   이 번호가 0 에 머물러 견줄 수 없다. 번호가 단계마다 오르지 않으면 SKIP.
-// 구성: 렌더러 0 = Deferred+ (meshlet 은 G 버퍼), 1 = Forward+  ×  인스턴싱 끔 / Direct / Indirect / 렌더러 배칭. HiZ 켬, 앞에 가리개 —
+// 구성: 렌더러 0 = Deferred+ (meshlet 은 G 버퍼), 1 = Forward+, 2 / 3 = 같은 것 + Screen Space Reflection (2026-12-25, 모션 벡터를 프리패스 뒤에 그린다)  ×  인스턴싱 끔 / Direct / Indirect / 렌더러 배칭. HiZ 켬, 앞에 가리개 —
 //   Direct 와 인스턴싱 끔도 모션 벡터 패스에서 meshlet 단위 HiZ 로 거르도록 MeshletHiZ.buildForDirect 를 켠다 (가려진 meshlet 이 있었는지도 확인).
 //   단계마다 Update 에서 옮기고, 엔진이 두 카메라를 그린 다음 프레임의 Update 에서 읽는다 (실제 게임과 같은 순서).
 
@@ -203,7 +203,7 @@ namespace HuskyLibs.Rendering.MeshShader.PlayerTest
             m_Occluder.transform.localScale = new Vector3(3.2f, 2f, 0.2f);
             m_Occluder.GetComponent<MeshRenderer>().sharedMaterial = m_Material;
 
-            string[] paths = { "Deferred+", "Forward+" };
+            string[] paths = { "Deferred+", "Forward+", "Deferred+ SSR", "Forward+ SSR" }; // gbufferMotionPlayer.cs 의 renderers
             for (int r = 0; r < Mathf.Min(paths.Length, pipeline.rendererDataList.Length); r++)
                 foreach (Kind kind in new[] { Kind.Single, Kind.Direct, Kind.Indirect, Kind.Batched })
                     AddSteps(r, paths[r], kind);

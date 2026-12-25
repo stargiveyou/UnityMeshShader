@@ -75,6 +75,26 @@ float MeshletPreExposure() { return MeshletExposureOn() ? GetPreExposureMultipli
 float MeshletProbeExposure(float probeExposureMultiplier) { return MeshletExposureOn() ? SelectProbeExposureMultiplier(probeExposureMultiplier) : 1.0; }
 #define SelectProbeExposureMultiplier MeshletProbeExposure
 #endif
+// 노출의 역수 (2026-12-25): SSR 과 Surface Cache GI 텍스처는 노출이 곱해진 값이라 URP 가 읽을 때 되돌린다 (GlobalIllumination.hlsl).
+// 노출이 꺼진 카메라는 텍스처가 묶이지 않아 URP 함수가 0 을 돌려주므로 1 로 바꾼다 (_EXPOSURE 없는 URP 변형과 같은 값)
+#if defined(UNITY_DECLARE_EXPOSURE_TEXTURE_INCLUDED)
+float MeshletInvPreExposure() { return MeshletExposureOn() ? GetInvPreExposureMultiplier() : 1.0; }
+#define GetInvPreExposureMultiplier MeshletInvPreExposure
+#endif
+// SSR (URP _SCREEN_SPACE_REFLECTION, 2026-12-25): D.urpFlags bit11 = 이 카메라의 SSR 텍스처가 묶였다, bit12 = 머티리얼이 끔 (_SCREENSPACEREFLECTIONS_OFF).
+// URP SampleScreenSpaceReflection.hlsl 이 이 이름을 bool 식으로 읽는다 (FOG_LINEAR 와 같은 방식) → 반사 프로브와 섞는 식은 URP 그대로
+#define URP_FLAG_REFLECTION 2048u
+#define URP_FLAG_REFLECTION_OFF 4096u
+bool MeshletReflectionOn() { return (D.urpFlags & (URP_FLAG_REFLECTION | URP_FLAG_REFLECTION_OFF)) == URP_FLAG_REFLECTION; }
+#define _SCREEN_SPACE_REFLECTION_KEYWORD_DECLARED 1
+#define _SCREEN_SPACE_REFLECTION MeshletReflectionOn()
+#if UNITY_VERSION >= 70000000
+// Surface Cache GI (Unity 7 URP _SCREEN_SPACE_IRRADIANCE, 2026-12-25): D.urpFlags bit14 = 이 카메라의 텍스처가 묶였다. 키워드는 SH 경로를 컴파일에서
+// 빼므로 켜지 않고, 텍스처만 여기서 선언해 런타임에 고른다 (MeshletLitShared.hlsl MeshletLitBakedGI). Unity 6 에는 넣지 않는다 (6000.7 의 URP 에는 기능이 있다).
+#define URP_FLAG_IRRADIANCE 16384u
+TEXTURE2D_X(_ScreenSpaceIrradiance);
+#define MESHLET_SCREEN_SPACE_IRRADIANCE ((D.urpFlags & URP_FLAG_IRRADIANCE) != 0u)
+#endif
 // G 버퍼 PS (2026-12-23, PSMeshletUrpGBuffer): bit8 = 그림자를 받지 않는 드로우 (URP _RECEIVE_SHADOWS_OFF), bit9 = 노멀을 옥타헤드럴로
 // (렌더러의 Accurate G-buffer Normals = URP _GBUFFER_NORMALS_OCT)
 #define URP_FLAG_GBUFFER_SHADOWS_OFF 256u

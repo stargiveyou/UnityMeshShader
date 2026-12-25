@@ -25,6 +25,13 @@
   `UniversalGBuffer` 패스로만 그리는데 이 패스가 없었다. meshlet 과 같은 식 (`MeshletLitGBufferPack`) 으로 쓰는 GBuffer 패스를 더했다 (`MeshletLitGBufferPass.hlsl`). DLL 은 그대로다.
 - **Meshlet Lit / Unlit 의 알파 클립이 그림자와 깊이에 적용되지 않던 것** (URP 17.7). URP 의 ShadowCaster / DepthOnly (Unlit 은 DepthNormalsOnly 도) 패스가 새로 부르는
   `SampleBaseMap` 이 없어 알파 클립 변형이 컴파일되지 않았다. 카메라 경로 (Forward / Deferred) 와는 관계없다.
+- **URP 가 화면에 바로 그리는 카메라에서 meshlet 이 사라지던 것** (HDR, 후처리, MSAA, 렌더 스케일을 모두 끈 Forward / Forward+ 카메라). 플러그인은 중간 텍스처에만 그릴 수 있어
+  패스가 조용히 빠졌다. 이제 meshlet 이 보이는 카메라에 중간 텍스처를 요청한다 (`requiresIntermediateTexture`). 타일 전용 (On-Tile) 모드의 렌더러는 예전과 같다.
+- **Deferred / Deferred+ 의 Screen Space Shadows 에서 meshlet 그림자가 틀리던 것**: URP 가 meshlet 이 없는 깊이로 그림자를 만들어 meshlet 픽셀에 뒤쪽 배경의 그림자가 나왔다.
+  이제 meshlet 을 그림자 거리까지 깊이 프리패스에 넣는다. Forward / Forward+ 는 섀도맵을 직접 읽으므로 바뀌지 않는다.
+- **MSAA 카메라에서 화면 색을 읽는 기능에 meshlet 이 빠지던 것** (배경이 단색일 때): 플러그인이 MSAA 면에 직접 그린 것이 셰이더가 읽는 해상 (resolve) 사본에 반영되지 않았다.
+  불투명 meshlet 뒤에 빈 래스터 패스를 하나 넣어 사본을 새로 만든다 (`Runtime/MeshletMsaaResolve.cs`). MSAA 를 끈 카메라에는 넣지 않는다.
+- **Meshlet Lit / Unlit 에 Meta 패스가 없던 것**: 이 셰이더를 쓴 MeshRenderer 가 Surface Cache GI 와 라이트맵 굽기에서 빛을 튕기지 않았다. URP 의 Meta 패스 식을 그대로 부른다.
 
 ### 변경
 - **드로우마다 넣던 배리어 제거**: 통계를 모으지 않는 드로우도 통계 버퍼를, 플러그인 인스턴스 버퍼를 쓰는 드로우는 그 버퍼까지 COMMON ↔ 셰이더 상태로 바꿨다.
@@ -44,6 +51,14 @@
 - `make_package.py`: 패키지 최소 버전을 6000.7 / URP 17.7.0 으로 올리고, 6000.6 용 DLL 이 없는 릴리스 빌드로도 패키지를 만든다.
 
 ### 추가
+- **URP Screen Space Reflection** (2026-12-25, `Runtime/MeshletUrpFeatures.cs`): 불투명 meshlet 이 SSR 에 비치고 스스로도 반사를 받는다. 깊이-노멀 프리패스가 노멀 텍스처의 알파에
+  매끄러움을 쓰고 (URP `_WRITE_SMOOTHNESS`), 색 / G 버퍼 셰이더가 URP 와 같은 식으로 반사 프로브와 섞는다. 이전 프레임을 쓰는 설정이면 모션 벡터도 SSR 앞에 그린다.
+  Before / After Opaque, Forward / Deferred 를 모두 지원한다. 머티리얼의 `_SCREENSPACEREFLECTIONS_OFF` 를 읽는다. 투명 meshlet 은 받지 않는다.
+- **Surface Cache GI** (2026-12-25, Unity 7 만): 불투명 meshlet 이 SH 대신 URP 의 화면 공간 간접광을 받는다. C# 은 `UNITY_7000_0_OR_NEWER`, 셰이더는 `UNITY_VERSION >= 70000000` 으로
+  나눠 Unity 6 빌드에는 들어가지 않는다 (6000.7 의 URP 에도 기능은 있지만 meshlet 은 받지 않는다).
+  - meshlet 이 주변의 간접광을 가리고 튕긴다 (`Runtime/MeshletSurfaceCacheGI.cs`): URP 는 씬의 MeshRenderer 만 모으므로, 에셋에서 만든 메시로 그려지지 않는 MeshRenderer 를 짝으로 세운다.
+    LOD 에셋은 거친 컷을 쓴다. GI 가 켜진 카메라가 있을 때만 만들고, 렌더러마다 `surfaceCacheGIContribution` 으로 끈다. GPU 인스턴싱 렌더러는 넣지 않는다.
+- Meshlet Lit 셰이더에 같은 기능 (`_SCREEN_SPACE_REFLECTION`, `_SCREEN_SPACE_IRRADIANCE`, `_WRITE_SMOOTHNESS`) 과 `Screen Space Reflections` 토글을 더했다.
 - **Unity 7 내장 PCSS 그림자** (2026-12-24): URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트에 URP 와 같은 필터를 쓴다 (주광 / 스폿 / 포인트). 에셋에서 끄면 예전 필터 그대로. `U7` DLL 을 다시 빌드했다.
   - Unity 6 (6000.x) 에는 적용하지 않는다: 셰이더 `UNITY_VERSION >= 70000000` (`MeshletUrpKeywords.hlsl` 한 곳), C# `UNITY_7000_0_OR_NEWER`. 6000.7.1f1 로 빌드한 셰이더 90 개는 적용 전과 바이트까지 같아 `U67` DLL 은 그대로 둔다.
   - `U7` 의 섀도맵 비교를 Unity 와 같은 GREATER (깊이가 같으면 그림자) 로 바꿨다 (PCSS 를 꺼도 적용). GREATER_EQUAL 이면 스폿 라이트 PCSS 의 반그림자가 원본보다 밝다.
@@ -93,6 +108,14 @@
 - **Meshlet Lit / Unlit 셰이더** (`gbufferLitTest.cs` / `gbufferPassTest.cs`, 7000.0.0b2 / 6000.7.1f1, RTX 4080): URP Lit MeshRenderer 와 셰이더만 바꾼 MeshRenderer 의 최종 화면이
   Deferred+ / Deferred / Forward+ 에서 99.0 dB (같음), 알파 테스트는 98.7 dB 이상. 고치기 전 (7000.0.0b2) 은 Deferred+ 5.4 ~ 12.8 dB, Forward+ 알파 테스트 47.4 / 48.9 dB. 두 버전에서 모든 패스가 알파 테스트 켬 / 끔으로 컴파일된다.
   클리어코트를 켠 Meshlet Lit 은 Complex Lit 과 25.0 / 25.9 dB (아래 알려진 문제).
+- **URP 화면 공간 기능과 백버퍼 카메라** (`screenFeaturesTest.cs`, 저장소의 `U7` / `U67` DLL, 7000.0.0b2 / 6000.7.1f1, RTX 4080): MeshRenderer 와 비교한 최종 화면. 두 버전 모두 통과, 네이티브 실패 0.
+  - 화면에 바로 그리는 카메라 65 dB 이상. SSR 은 MSAA 없이 65 dB 이상 (Before / After Opaque, Forward+ / Deferred+ / Deferred, 시간 필터, 접촉 하드닝), MSAA 4x 는 70.0 / 71.6 dB,
+    MSAA 4x + After Opaque 는 46.1 / 45.2 dB (가장자리와 바닥 반사의 점 무늬). HiZ 를 켜고 끈 화면은 SSR 이 있어도 픽셀까지 같다.
+  - Screen Space Shadows: Deferred+ / Deferred 65 dB 이상 (그림자 거리 4 m 포함), Forward+ 57.4 / 55.7 dB.
+  - Surface Cache GI (7000.0.0b2): 54.7 dB (Forward+), 53.1 dB (Deferred+). MeshRenderer 를 두 번 그린 것끼리도 53.0 / 53.4 dB 다. 간접광을 받기만 하면 41.4 / 41.0 dB, LOD 에셋은 49.4 / 51.3 dB.
+  - Meta 패스의 출력은 URP Lit / Unlit 과 같다 (머티리얼 11 개, 두 버전). Meshlet Lit 의 Meta 변형 192 개가 모두 컴파일된다.
+  - `gbufferPassTest.cs`, `hizMeshletTest.cs` (두 버전), 플레이어의 모션 벡터 (7000.0.0b2, SSR 렌더러 2 개 포함, 최대 0.020 픽셀 차이) 통과. D3D12 디버그 레이어 (7000.0.0b2) 오류 0.
+  - 빌드한 플레이어의 Surface Cache GI 와 이 기능들의 GPU 시간은 확인하지 않았다.
 
 ### 알려진 문제
 - Indirect 인스턴싱 렌더러가 많은 장면은 여전히 느리다 (위 표: 같은 배치가 Direct 0.58 ms, Indirect 6.95 ms). 자동 배칭도 Indirect 를 쓰지만 렌더러들을 드로우 몇 개로 묶어 영향이 작을 것으로 본다 (재지 않았다).

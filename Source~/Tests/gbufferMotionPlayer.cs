@@ -1,5 +1,5 @@
 // Builds the player for PlayerTest/MeshletPlayerMotionTest.cs (unity script eval, EDIT mode, 2026-12-24): motion vectors of meshlets against
-// MeshRenderers in a Deferred+ and a Forward+ camera. URP 17.7 counts motion vector frames with an engine index that stays 0 with -batchmode in the
+// MeshRenderers in a Deferred+ and a Forward+ camera, each without and with Screen Space Reflection (2026-12-25). URP 17.7 counts motion vector frames with an engine index that stays 0 with -batchmode in the
 // editor, so the comparison runs in a player.
 //   build: this script. Output <project>/Builds/HmsMotionPlayer/MotionTest.exe, build_report.txt next to it.
 //   run:   MotionTest.exe -screen-fullscreen 0 -screen-width 320 -screen-height 180 -hmsMotion <output folder> -logFile <log>
@@ -52,7 +52,10 @@ bool ok = false;
 AssetDatabase.CreateFolder("Assets", Path.GetFileName(kFolder));
 try
 {
-    UniversalRendererData Renderer(string name, RenderingMode mode)
+    // SSR (2026-12-25): 불투명 앞에서 이전 프레임의 색을 모션 벡터로 옮겨 읽는다 → meshlet 모션 벡터도 프리패스 뒤로 당겨진다
+    Type ssrFeature = typeof(UniversalRenderPipelineAsset).Assembly.GetType("UnityEngine.Rendering.Universal.ScreenSpaceReflectionRendererFeature");
+    Type ssrVolume = typeof(UniversalRenderPipelineAsset).Assembly.GetType("UnityEngine.Rendering.Universal.ScreenSpaceReflectionVolumeSettings");
+    UniversalRendererData Renderer(string name, RenderingMode mode, bool ssr = false)
     {
         var data = Object.Instantiate(sourceRenderer); // 렌더러 기능은 뺀다
         var so = new SerializedObject(data);
@@ -61,13 +64,32 @@ try
         so.ApplyModifiedPropertiesWithoutUndo();
         data.renderingMode = mode;
         AssetDatabase.CreateAsset(data, $"{kFolder}/{name}.asset");
+        if (ssr)
+        {
+            var feature = (ScriptableRendererFeature)ScriptableObject.CreateInstance(ssrFeature);
+            feature.name = "SSR";
+            AssetDatabase.AddObjectToAsset(feature, data);
+            AssetDatabase.TryGetGUIDAndLocalFileIdentifier(feature, out string _, out long id);
+            so = new SerializedObject(data);
+            so.FindProperty("m_RendererFeatures").arraySize = 1;
+            so.FindProperty("m_RendererFeatures").GetArrayElementAtIndex(0).objectReferenceValue = feature;
+            so.FindProperty("m_RendererFeatureMap").arraySize = 1;
+            so.FindProperty("m_RendererFeatureMap").GetArrayElementAtIndex(0).longValue = id;
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
         return data;
     }
-    UniversalRendererData[] renderers = { Renderer("Deferred", RenderingMode.DeferredPlus), Renderer("Forward", RenderingMode.ForwardPlus) };
+    // 순서 = MeshletPlayerMotionTest.Start 의 paths
+    var renderers = new List<UniversalRendererData> { Renderer("Deferred", RenderingMode.DeferredPlus), Renderer("Forward", RenderingMode.ForwardPlus) };
+    if (ssrFeature != null && ssrVolume != null)
+    {
+        renderers.Add(Renderer("DeferredSsr", RenderingMode.DeferredPlus, true));
+        renderers.Add(Renderer("ForwardSsr", RenderingMode.ForwardPlus, true));
+    }
     var pipeline = Object.Instantiate(urpAsset);
     var pso = new SerializedObject(pipeline);
-    pso.FindProperty("m_RendererDataList").arraySize = renderers.Length;
-    for (int i = 0; i < renderers.Length; i++)
+    pso.FindProperty("m_RendererDataList").arraySize = renderers.Count;
+    for (int i = 0; i < renderers.Count; i++)
         pso.FindProperty("m_RendererDataList").GetArrayElementAtIndex(i).objectReferenceValue = renderers[i];
     pso.FindProperty("m_DefaultRendererIndex").intValue = 0;
     pso.FindProperty("m_RenderScale").floatValue = 1f;
@@ -94,6 +116,22 @@ try
     sun.type = LightType.Directional;
     sun.shadows = LightShadows.Soft;
     sun.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+    if (ssrVolume != null) // 기능이 없는 렌더러에는 영향이 없다
+    {
+        var profile = ScriptableObject.CreateInstance<VolumeProfile>();
+        AssetDatabase.CreateAsset(profile, kFolder + "/Volume.asset");
+        VolumeComponent component = profile.Add(ssrVolume, false);
+        AssetDatabase.AddObjectToAsset(component, profile);
+        object mode = ssrVolume.GetField("mode").GetValue(component);
+        ((VolumeParameter)mode).overrideState = true;
+        var value = mode.GetType().GetProperty("value");
+        value.SetValue(mode, Enum.Parse(value.PropertyType, "OpaquesOnly"));
+        EditorUtility.SetDirty(component);
+        EditorUtility.SetDirty(profile);
+        var volume = new GameObject("HMS Motion Volume").AddComponent<Volume>();
+        volume.isGlobal = true;
+        volume.sharedProfile = profile;
+    }
     EditorSceneManager.SaveScene(scene, kFolder + "/Scene.unity");
 
     GraphicsSettings.defaultRenderPipeline = pipeline;

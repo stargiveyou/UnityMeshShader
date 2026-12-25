@@ -652,7 +652,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint urpFlags;                 // bit0-2 메인 라이트 캐스케이드 수 (0 = 그림자 받지 않음), bit3 = 이 카메라에 추가 라이트가 있다,
                                               // bit4 레이트레이싱 그림자, bit5-6 URP DBuffer 텍스처 수 (데칼, 0 = 없음), bit7 노출,
                                               // bit8-9 G 버퍼 패스 (그림자 받지 않음, 옥타헤드럴 노멀),
-                                              // bit10 라이트를 렌더링 레이어로 거른다
+                                              // bit10 라이트를 렌더링 레이어로 거른다,
+                                              // bit11 SSR 텍스처, bit12 머티리얼이 SSR 끔, bit13 프리패스가 스무스니스를 씀, bit14 Surface Cache GI 텍스처
 
         /// <summary>urpFlags: 이 카메라에 추가 라이트가 있다 (MeshletRender.hlsl MeshletHasAdditionalLights).</summary>
         public const uint k_UrpFlagAdditionalLights = 8;
@@ -668,6 +669,14 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_UrpFlagGBufferNormalsOct = 512;
         /// <summary>urpFlags: 라이트를 렌더링 레이어로 거른다 — URP 에셋의 Rendering Layers 가 켜져 라이트의 마스크가 채워진 카메라 (URP _LIGHT_LAYERS 키워드, MeshletUrpLit.hlsl URP_FLAG_LIGHT_LAYERS, 2026-12-23).</summary>
         public const uint k_UrpFlagLightLayers = 1024;
+        /// <summary>urpFlags: 이 카메라의 SSR 텍스처를 묶었다 (URP _SCREEN_SPACE_REFLECTION 키워드, MeshletUrpLit.hlsl URP_FLAG_REFLECTION, 2026-12-25).</summary>
+        public const uint k_UrpFlagReflection = 2048;
+        /// <summary>urpFlags: 머티리얼이 SSR 을 받지 않는다 (URP Lit _SCREENSPACEREFLECTIONS_OFF). 색 / G 버퍼 PS 는 SSR 을 읽지 않고, 프리패스는 스무스니스 0 을 쓴다.</summary>
+        public const uint k_UrpFlagReflectionOff = 4096;
+        /// <summary>urpFlags: 깊이-노멀 프리패스가 노멀 텍스처의 알파에 스무스니스를 쓴다 (SSR 이 켜진 카메라, URP _WRITE_SMOOTHNESS — MeshletRender.hlsl MeshletPrepassSmoothness).</summary>
+        public const uint k_UrpFlagWriteSmoothness = 8192;
+        /// <summary>urpFlags: 간접광을 Surface Cache GI 텍스처에서 읽는다 (Unity 7, URP _SCREEN_SPACE_IRRADIANCE 키워드, MeshletUrpLit.hlsl URP_FLAG_IRRADIANCE).</summary>
+        public const uint k_UrpFlagIrradiance = 16384;
         // ---- Meshlet LOD (2026-11-26 M8-2). lodScale == 0 이고 강제 레벨이 없으면 LOD 선택 없음 ----
         public Vector3 lodCameraPos;          // LOD 기준 카메라 위치 (월드)
         public float lodScale;                // 화면 높이 × P[1][1] / 2 / τ(픽셀)

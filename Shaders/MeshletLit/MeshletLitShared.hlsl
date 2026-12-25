@@ -339,6 +339,25 @@ half3 MeshletLitLightingPhysicallyBased(BRDFData brdfData, BRDFData brdfDataClea
     half3 MeshletApplyExposure(half3 color) { return color; }
 #endif
 
+// ---- 간접광 (URP InitializeBakedGI): 오브젝트의 SH, 또는 Surface Cache GI (Unity 7, 2026-12-25) ----
+// Unity 셰이더는 URP Lit 과 같은 키워드 _SCREEN_SPACE_IRRADIANCE, 네이티브 PS 는 런타임 판정 MESHLET_SCREEN_SPACE_IRRADIANCE (MeshletUrpLit.hlsl).
+// 둘 다 Unity 7 (UNITY_VERSION >= 70000000) 에서만 정의된다 → Unity 6 은 늘 SH.
+// 투명은 URP 처럼 화면 공간 값 (불투명 표면의 것) 대신 앰비언트 프로브 — 네이티브는 C# 이 투명 패스에 비트를 켜지 않아 SH 로 간다.
+MESHLET_LIGHT3 MeshletLitBakedGI(InputData inputData, uint mf)
+{
+#if defined(_SCREEN_SPACE_IRRADIANCE)
+    if ((mf & MAT_TRANSPARENT) != 0)
+        return EvaluateAmbientProbe(inputData.normalWS);
+    return SampleScreenSpaceGI(inputData.positionCS.xy, GetInvPreExposureMultiplier());
+#else
+#if defined(MESHLET_SCREEN_SPACE_IRRADIANCE)
+    if (MESHLET_SCREEN_SPACE_IRRADIANCE)
+        return LOAD_TEXTURE2D_X(_ScreenSpaceIrradiance, inputData.positionCS.xy).rgb * GetInvPreExposureMultiplier();   // SampleScreenSpaceGI
+#endif
+    return SAMPLE_GI(0, half3(0, 0, 0), inputData.normalWS);   // SampleSHPixel → 픽셀당 SH L0L1L2
+#endif
+}
+
 // Lighting.hlsl UniversalFragmentPBR (17.6). mf = 머티리얼 플래그 (위 목록)
 MESHLET_LIGHT4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceData, uint mf)
 {
@@ -459,7 +478,7 @@ MESHLET_LIGHT4 MeshletLitFragmentPBR(InputData inputData, SurfaceData surfaceDat
 MESHLET_LIGHT4 MeshletLitLighting(InputData inputData, SurfaceData surfaceData, uint mf, uint decalMrt)
 {
     MeshletLitApplyDecals((mf & MAT_TRANSPARENT) != 0 ? 0u : decalMrt, surfaceData, inputData);
-    inputData.bakedGI = SAMPLE_GI(0, half3(0, 0, 0), inputData.normalWS);   // InitializeBakedGIData: SampleSHPixel → 픽셀당 SH L0L1L2
+    inputData.bakedGI = MeshletLitBakedGI(inputData, mf);   // InitializeBakedGIData
     MESHLET_LIGHT4 color = MeshletLitFragmentPBR(inputData, surfaceData, mf);
     color.rgb = MeshletApplyExposure(MixFog(color.rgb, inputData.fogCoord));
     return color;
@@ -485,7 +504,7 @@ struct MeshletLitGBuffer
 MeshletLitGBuffer MeshletLitGBufferPack(InputData inputData, SurfaceData surfaceData, uint mf, uint decalMrt, bool receiveShadows, bool octNormals)
 {
     MeshletLitApplyDecals(decalMrt, surfaceData, inputData);
-    inputData.bakedGI = SAMPLE_GI(0, half3(0, 0, 0), inputData.normalWS);
+    inputData.bakedGI = MeshletLitBakedGI(inputData, mf);
     const bool envOff = (mf & MAT_ENV_REFLECTIONS_OFF) != 0;
 #if defined(_SPECULAR_SETUP)
     const bool specularSetup = true;

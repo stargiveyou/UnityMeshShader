@@ -23,6 +23,7 @@
 //  _ReceiveShadows (_RECEIVE_SHADOWS_OFF)              → 그림자 받기 (드로우 플래그)
 //  (2026-12-02) _SpecularHighlights 0 → _SPECULARHIGHLIGHTS_OFF  → MAT_SPECULAR_HIGHLIGHTS_OFF
 //  _EnvironmentReflections 0 → _ENVIRONMENTREFLECTIONS_OFF       → MAT_ENV_REFLECTIONS_OFF
+//  _ScreenSpaceReflections 0 → _SCREENSPACEREFLECTIONS_OFF (2026-12-25) → 드로우 플래그 (k_UrpFlagReflectionOff)
 //  _ClearCoat → _CLEARCOAT / _CLEARCOATMAP: _ClearCoatMask, _ClearCoatSmoothness, _ClearCoatMap → MAT_CLEARCOAT(_MAP), clearCoat* (네이티브 shaderParams[7].xy), TEX_CLEARCOAT
 //  _Surface 1 → _SURFACE_TYPE_TRANSPARENT, _ALPHAPREMULTIPLY_ON / _ALPHAMODULATE_ON, _SrcBlend.. / _ZWrite
 //                                                      → MAT_TRANSPARENT / MAT_ALPHA_PREMULTIPLY / MAT_ALPHA_MODULATE, 블렌드 (네이티브 blendState)

@@ -5,8 +5,8 @@
 // - 색 패스 코드 = 네이티브 PS 의 Unlit 분기와 같은 파일 (../MeshletLit/MeshletLitShared.hlsl MeshletUnlitSurface / MeshletUnlitShade):
 //   URP Unlit 과 같은 식 — 베이스 색, 알파 클립 (+ MSAA 알파 투 커버리지), DBuffer 데칼 (베이스 색), SSAO, 포그.
 //   투명 (2026-12-02): Surface Type / Blend Mode (Alpha / Premultiply / Additive / Multiply) — MeshletRenderer 는 투명 패스에서 같은 블렌드로.
-//   meshlet 이 지원하지 않는 URP Unlit 기능 (LOD 크로스페이드, 디버그 뷰, Meta 패스) 은 없다.
-// - 패스: Unlit (공유 코드, URP Unlit 처럼 LightMode 없음 = SRPDefaultUnlit), ShadowCaster / DepthOnly / DepthNormalsOnly / MotionVectors (URP 코드).
+//   meshlet 이 지원하지 않는 URP Unlit 기능 (LOD 크로스페이드, 디버그 뷰) 은 없다.
+// - 패스: Unlit (공유 코드, URP Unlit 처럼 LightMode 없음 = SRPDefaultUnlit), ShadowCaster / DepthOnly / DepthNormalsOnly / MotionVectors / Meta (URP 코드).
 //   **ShadowCaster 는 URP Unlit 에 없다** — MeshletRenderer 는 머티리얼과 상관없이 렌더러의 Cast Shadows 로 그림자를 드리우므로 같게 맞췄다.
 //   그림자를 드리우지 않으려면 렌더러의 Cast Shadows 를 끈다 (MeshRenderer / MeshletRenderer 둘 다).
 // - 키워드는 머티리얼 에디터 (MeshletUnlitShaderGUI) 가 정한다 (URP Unlit 에디터와 같은 규칙).
@@ -159,6 +159,24 @@ Shader "HuskyWork/Meshlet Unlit"
 
             #include "MeshletUnlitInput.hlsl"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ObjectMotionVectors.hlsl"
+            ENDHLSL
+        }
+
+        // 간접광용 알베도 (2026-12-25, URP Unlit 의 Meta 패스 그대로)
+        Pass
+        {
+            Name "Meta"
+            Tags { "LightMode" = "Meta" }
+            Cull Off
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex UniversalVertexMeta
+            #pragma fragment UniversalFragmentMetaUnlit
+            #pragma shader_feature EDITOR_VISUALIZATION
+
+            #include "MeshletUnlitInput.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/UnlitMetaPass.hlsl"
             ENDHLSL
         }
     }

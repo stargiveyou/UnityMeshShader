@@ -17,7 +17,8 @@
 //   노멀 텍스처는 G 버퍼의 노멀 타깃이라 Accurate G-buffer Normals 면 옥타헤드럴로 인코딩해 쓴다. SSAO 이벤트가 프리패스와 같은
 //   AfterRenderingPrePasses 지만 URP 가 기능의 패스를 나중에 넣으므로 meshlet 프리패스 → 복사 → SSAO 순서다.
 //   After Opaque 옵션이면 URP 도 프리패스 없이 G 버퍼의 노멀 / 깊이로 계산한다 → meshlet 프리패스도 넣지 않는다 (G 버퍼에 그린 meshlet 은 그대로 보인다).
-// 같은 프리패스가 레이트레이싱 그림자 (깊이) 와 DBuffer 데칼 (2026-12-02, MeshletDecals.cs — 보이는 데칼 깊이까지, 렌더링 레이어 포함) 에도 쓰인다.
+// 같은 프리패스가 레이트레이싱 그림자 (깊이) 와 DBuffer 데칼 (2026-12-02, MeshletDecals.cs — 보이는 데칼 깊이까지, 렌더링 레이어 포함),
+// SSR / Screen Space Shadows / Surface Cache GI (2026-12-25, MeshletUrpFeatures.cs) 에도 쓰인다.
 
 using System.Collections.Generic;
 using System.Reflection;
@@ -160,6 +161,18 @@ namespace HuskyLibs.Rendering.MeshShader
             falloff = f;
             afterOpaque = s_VolumeAfterOpaque?.GetValue(volume) is true;
             return VolumeSource.Volume;
+        }
+
+        /// <summary>
+        /// beginCameraRendering 시점에 이 카메라의 볼륨 값 (MeshletUrpFeatures 도 쓴다). 형식이 없거나 볼륨을 평가할 수 없으면 null.
+        /// </summary>
+        internal static VolumeComponent GetVolume(Camera camera, System.Type type)
+        {
+            var manager = VolumeManager.instance;
+            if (type == null || manager == null || !manager.isInitialized)
+                return null;
+            VolumeStack stack = EvaluateStack(manager, camera);
+            return stack != null && stack.isValid ? stack.GetComponent(type) : null;
         }
 
         // URP UniversalRenderPipeline.UpdateVolumeFramework / GetVolumeLayerMaskAndTrigger 와 같은 선택

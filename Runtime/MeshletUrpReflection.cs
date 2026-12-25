@@ -50,10 +50,12 @@ namespace HuskyLibs.Rendering.MeshShader
 #if UNITY_7000_0_OR_NEWER
             Need(Has(typeof(UniversalRenderPipelineAsset), "mainLightShadowsPCSS"), "UniversalRenderPipelineAsset.mainLightShadowsPCSS: 레이트레이싱 그림자를 쓰는 카메라의 다른 물체가 PCSS 대신 일반 소프트 섀도로 그려짐");
 #endif
-            Need(Has(typeof(ScriptableRenderer), "m_RendererFeatures"), "ScriptableRenderer.m_RendererFeatures: SSAO / 데칼 / 레이트레이싱 수신자 연동이 꺼짐");
+            Need(Has(typeof(ScriptableRenderer), "m_RendererFeatures"), "ScriptableRenderer.m_RendererFeatures: SSAO / 데칼 / SSR / Screen Space Shadows / Surface Cache GI / 레이트레이싱 수신자 연동이 꺼짐");
             Need(Has(typeof(UniversalRenderer), "renderingModeActual"), "UniversalRenderer.renderingModeActual: Deferred 카메라에서도 meshlet 을 Forward 로 그림");
             Need(MeshletSsao.canReadVolume, "ScreenSpaceAmbientOcclusionVolumeOverride: SSAO 프리패스의 깊이 제한이 꺼짐");
 
+            Need(MeshletUrpFeatures.canReadReflection, "ScreenSpaceReflectionRendererFeature / ScreenSpaceReflectionVolumeSettings / UniversalResourceData.ssrTexture: meshlet 이 SSR 에서 빠짐");
+            Need(MeshletUrpFeatures.canReadSurfaceCache, "SurfaceCacheGIVolumeOverride.enabled / UniversalResourceData.irradianceTexture: meshlet 이 Surface Cache GI 의 간접광을 받지 않음");
             Need(MeshletUrpLighting.canReadExposure, "UniversalResourceData.exposureMultiplier: Use Exposure 가 켜져 있으면 meshlet 밝기가 URP Lit 과 다름");
             Need(MeshletShadows.canReadSlopeBias, "ShadowUtils.GetSlopeScaleDepthBias: Depth Bias Mode 가 Slope Scale 이면 meshlet 그림자 바이어스가 URP 와 다름");
 

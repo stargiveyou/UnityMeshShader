@@ -40,6 +40,8 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             public static readonly GUIContent specularHighlights = new GUIContent("Specular Highlights", "끄면 직접광 스페큘러 없음 (_SPECULARHIGHLIGHTS_OFF)");
             public static readonly GUIContent environmentReflections = new GUIContent("Environment Reflections",
                 "끄면 반사 프로브 대신 환경 색 (_ENVIRONMENTREFLECTIONS_OFF)");
+            public static readonly GUIContent screenSpaceReflections = new GUIContent("Screen Space Reflections",
+                "끄면 이 머티리얼은 URP Screen Space Reflection 을 받지 않는다 (_SCREENSPACEREFLECTIONS_OFF)");
             public static readonly GUIContent note = new GUIContent(
                 "UnityMeshShader 표준 Lit 과 1:1 — MeshletRenderer 가 같은 값 / 같은 셰이딩 코드 (MeshletLitShared.hlsl) 를 쓴다. " +
                 "meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵, 라이트 쿠키 등) 은 없다.");
@@ -147,6 +149,9 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             MaterialProperty reflections = P("_EnvironmentReflections");
             if (reflections != null)
                 editor.ShaderProperty(reflections, Styles.environmentReflections);
+            MaterialProperty ssr = P("_ScreenSpaceReflections");
+            if (ssr != null)
+                editor.ShaderProperty(ssr, Styles.screenSpaceReflections);
             editor.EnableInstancingField();
             editor.DoubleSidedGIField();
             editor.RenderQueueField();
@@ -208,6 +213,8 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                 SetKeyword(m, "_SPECULARHIGHLIGHTS_OFF", m.GetFloat("_SpecularHighlights") == 0f);
             if (m.HasProperty("_EnvironmentReflections"))
                 SetKeyword(m, "_ENVIRONMENTREFLECTIONS_OFF", m.GetFloat("_EnvironmentReflections") == 0f);
+            if (m.HasProperty("_ScreenSpaceReflections"))
+                SetKeyword(m, "_SCREENSPACEREFLECTIONS_OFF", m.GetFloat("_ScreenSpaceReflections") == 0f);
             // 클리어코트 (URP LitGUI.SetMaterialKeywords: 켜고 맵이 있으면 _CLEARCOATMAP, 맵이 없으면 _CLEARCOAT)
             if (m.HasProperty("_ClearCoat"))
             {

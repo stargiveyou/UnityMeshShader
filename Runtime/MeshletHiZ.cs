@@ -269,6 +269,7 @@ namespace HuskyLibs.Rendering.MeshShader
             class PassData
             {
                 public TextureHandle color, depth, shadowMap, ssao, additionalShadowMap, rtShadow, exposure;
+                public MeshletScreenTextures screen; // SSR / Surface Cache GI (2026-12-25)
                 public readonly TextureHandle[] dbuffer = new TextureHandle[3]; // URP DBuffer 데칼 (2026-12-02) — 1차 패스가 드로우의 urpFlags 에 텍스처 수를 넣었다
                 public readonly List<PostRecord> records = new List<PostRecord>();
                 public bool gbuffer;
@@ -324,6 +325,9 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.exposure = urp ? MeshletUrpLighting.GetExposureTexture(resourceData) : TextureHandle.nullHandle;
                     if (passData.exposure.IsValid())
                         builder.UseTexture(passData.exposure, AccessFlags.Read);
+                    // SSR / Surface Cache GI (2026-12-25): 플래그는 역시 1차 패스가 켰다
+                    passData.screen = urp ? MeshletUrpFeatures.GetTextures(resourceData, false) : default;
+                    passData.screen.UseTextures(builder);
                     passData.records.Clear();
                     passData.records.AddRange(s_Records);
                     s_Records.Clear();
@@ -353,7 +357,8 @@ namespace HuskyLibs.Rendering.MeshShader
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
                 foreach (var r in data.records)
                     MeshletRenderer.IssueDraws(cmd, colorBuffer, depthBuffer, srgb, r.draws, r.receive, r.receiver, r.shadowWidth, r.shadowHeight,
-                        data.shadowMap, r.urp, r.urpPerDraw, r.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure, targets);
+                        data.shadowMap, r.urp, r.urpPerDraw, r.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure,
+                        data.screen, targets);
                 data.records.Clear();
             }
         }

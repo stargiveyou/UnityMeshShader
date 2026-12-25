@@ -104,6 +104,8 @@ r.SetInstanceVisible(12, false);            // 숨기기
 한 물체에 Lit 과 Unlit 서브메시가 섞여 있어도 됩니다. Deferred 카메라에서는 서브메시마다 알맞은 방식으로 나눠 그립니다.
 레이트레이싱 그림자를 켠 렌더러는 Deferred 카메라에서도 Forward 로 그립니다. 지금 어떤 방식으로 그렸는지는 `MeshletRenderer.shadingPathStatus` 로 알 수 있습니다.
 
+HDR, 후처리, MSAA 를 모두 끈 Forward 카메라처럼 URP 가 화면에 바로 그리는 카메라에서는, meshlet 이 보이면 중간 텍스처를 쓰도록 바뀝니다. 따로 설정할 것은 없습니다. URP 가 화면으로 복사하는 단계가 하나 늘어납니다.
+
 ## 6. HiZ 오클루전 컬링
 
 앞의 물체에 완전히 가려진 인스턴스와 meshlet 을 그리지 않습니다. `Occlusion Culling` 이 기본으로 켜져 있고, 화면은 끈 것과 같습니다.
@@ -113,12 +115,16 @@ r.SetInstanceVisible(12, false);            // 숨기기
 - 숲이나 건물 사이처럼 많이 가려지는 눈높이 시점에서 이득이 큽니다. 위에서 내려다보는 시점은 이득이 거의 없습니다.
 - `Pass Event` 를 기본값 (AfterRenderingOpaques) 에서 바꾸면 Forward 로 그리는 렌더러는 HiZ 를 쓰지 않습니다.
 
-## 7. 그림자, SSAO, 데칼
+## 7. 그림자, SSAO, SSR, GI, 데칼
 
 - **그림자:** URP 의 메인 / 추가 라이트 그림자를 드리우고 받습니다. `Shadow Casting` 과 `Receive Shadows` 는 MeshRenderer 의 같은 설정과 뜻이 같습니다.
 - **PCSS (Unity 7 만):** URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트는 meshlet 에도 URP 와 같은 PCSS 그림자가 나옵니다. 따로 켤 설정은 없습니다.
 - **레이트레이싱 그림자:** `Ray Tracing` 을 켜면 메인 라이트 그림자를 섀도맵 대신 레이로 계산합니다. 부드러움, 노이즈 제거 같은 전역 설정은 씬에 `Meshlet Ray Tracing Settings` 컴포넌트를 하나 두고 정합니다.
 - **SSAO:** 카메라의 URP 렌더러에 SSAO 가 있으면 자동으로 들어갑니다. 지오메트리를 한 번 더 그리므로, 필요 없는 물체는 `Screen Space Ambient Occlusion` 을 Off 로 둡니다.
+- **SSR (Screen Space Reflection):** URP 렌더러에 기능이 있고 볼륨에서 켜져 있으면 불투명 meshlet 이 다른 물체에 비치고 스스로도 반사를 받습니다. 머티리얼의 `Screen Space Reflections` 를 끄면 그 물체는 반사를 받지 않습니다. 투명 meshlet 은 반사 프로브만 씁니다.
+- **Screen Space Shadows:** Deferred / Deferred+ 에서는 meshlet 깊이를 그림자 거리까지 미리 그려 URP 의 화면 공간 그림자에 넣습니다. Forward / Forward+ 에서는 meshlet 이 섀도맵을 직접 읽으므로 그림자 모양이 같고 추가 비용이 없습니다.
+- **Surface Cache GI (Unity 7 만):** URP 렌더러에 기능이 있고 볼륨에서 켜져 있으면 불투명 meshlet 이 이 간접광을 받습니다. 6000.7 의 URP 에도 이 기능이 있지만 meshlet 은 받지 않고 앰비언트 프로브를 씁니다. meshlet 이 주변의 간접광을 가리고 튕기는 것도 MeshRenderer 와 같습니다: 기능이 켜져 있는 동안 화면에 그려지지 않는 MeshRenderer 를 자동으로 세워 URP 에 알립니다. Hierarchy 에 `Meshlet Surface Cache GI (auto)` 가 보이지만 씬에 저장되지 않으며, 에셋마다 메시 한 벌의 메모리가 더 듭니다. 필요 없는 물체는 `Surface Cache GI Contribution` 을 끕니다. GPU 인스턴싱을 쓰는 렌더러는 받기만 합니다.
+- SSR 과 Surface Cache GI, Deferred 의 Screen Space Shadows 는 SSAO 처럼 meshlet 을 한 번 더 그립니다. SSAO 와 함께 켜도 한 번만 더 그립니다.
 - **데칼:** Forward+ 는 URP Decal 의 DBuffer 기법만 됩니다. Deferred 는 DBuffer 와 G 버퍼 기법이 됩니다 (G 버퍼 기법은 G 버퍼에 그린 meshlet 만).
 
 ## 8. 자주 쓰는 설정
@@ -139,6 +145,9 @@ r.SetInstanceVisible(12, false);            // 숨기기
 | `MeshletHiZ.meshletCulling` | true | 인스턴스 단위로만 거릅니다 |
 | `MeshletGBuffer.enabled` | true | Deferred 카메라에서도 모두 Forward 로 그립니다 |
 | `MeshletBatcher.enabled` | true | 렌더러를 묶지 않습니다 |
+| `MeshletUrpFeatures.screenSpaceReflection` | true | meshlet 을 SSR 에 넣지 않습니다 |
+| `MeshletUrpFeatures.screenSpaceShadows` | true | Deferred 의 Screen Space Shadows 용 깊이를 그리지 않습니다 (meshlet 의 그림자가 틀려집니다) |
+| `MeshletUrpFeatures.surfaceCacheGI` | true | meshlet 이 Surface Cache GI 대신 앰비언트 프로브를 받고, 주변의 간접광에도 영향을 주지 않습니다 |
 | `MeshletRenderer.collectStatsInPlayer` | false | (켜면) 빌드한 플레이어에서도 Collect Stats 를 켠 렌더러의 통계를 모읍니다 |
 | `MeshletVertexPacking.enabled` | true | 정점을 압축하지 않고 올립니다 (에셋 GPU 버퍼 약 2배, 화면 비교용) |
 
@@ -193,5 +202,6 @@ Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3
 - Unity 7 의 이차 감쇠, 볼류메트릭 / 분석 포그
 - Forward+ 의 스크린 스페이스 데칼
 - Deferred / Deferred+ 에서 `HuskyWork/Meshlet Lit` 을 쓴 MeshRenderer 의 클리어코트 (MeshletRenderer 에서는 나옵니다)
+- 투명 meshlet 의 SSR 과 Surface Cache GI, GPU 인스턴싱 렌더러가 주변에 주는 간접광 (Surface Cache GI)
 - 투명 meshlet 과 URP 투명 물체를 거리순으로 섞어 그리기 (meshlet 이 먼저 그려집니다)
 - AMD / Intel GPU 와 레이트레이싱을 쓰는 6000.7.1f1 은 확인하지 않았습니다

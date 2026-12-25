@@ -51,7 +51,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public const int unity_MotionVectorsParams = 688; // float4
         public const int unity_SpriteColor = 704; // float4
         public const int unity_SpriteProps = 720; // float4
-        public const int SrvCount = 11;
+        public const int SrvCount = 13;
         public const int Srv_GlossyEnvironmentCubeMap = 0; // cube
         public const int Srvurp_ReflProbes_Atlas = 1; // 2d
         public const int Srv_ExposureMultiplierTexture = 2; // 2d
@@ -60,9 +60,12 @@ namespace HuskyLibs.Rendering.MeshShader
         public const int Srv_AdditionalLightsShadowmapTexture = 5; // 2d
         public const int Srv_MeshletRtAdditionalShadows = 6; // 2d
         public const int Srv_ScreenSpaceOcclusionTexture = 7; // 2d
-        public const int Srv_DBufferTexture0 = 8; // 2d
-        public const int Srv_DBufferTexture1 = 9; // 2d
-        public const int Srv_DBufferTexture2 = 10; // 2d
+        public const int Srv_ScreenSpaceReflectionRayDistanceTexture = 8; // 2d
+        public const int Srv_ScreenSpaceReflectionTexture = 9; // 2d
+        public const int Srv_DBufferTexture0 = 10; // 2d
+        public const int Srv_DBufferTexture1 = 11; // 2d
+        public const int Srv_DBufferTexture2 = 12; // 2d
+        public const int Srv_ScreenSpaceIrradiance = -1; // 이 URP 에 없음
     }
 }
 #endif

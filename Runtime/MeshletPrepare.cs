@@ -51,6 +51,7 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             if (!enabled || !MeshShaderNative.supportsPrepare)
                 return null;
+            using var cpu = MeshletCpu.Prepare.Auto();
             bool any = false;
             for (int i = 0; i < draws.Length; i++)
             {
@@ -93,6 +94,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (phase.issued)
                 return;
             phase.issued = true;
+            using var cpu = MeshletCpu.IssuePrepare.Auto();
             using (new ProfilingScope(cmd, s_Sampler))
             {
                 foreach (var u in phase.uploads)

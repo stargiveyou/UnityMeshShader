@@ -76,6 +76,25 @@ namespace HuskyLibs.Rendering.MeshShader
             catch (EntryPointNotFoundException) { return 0; }
         }
 
+        /// <summary>진단 플래그: 플러그인 이벤트의 CPU 시간을 센다 (TryGetCpuTimes). 그리는 방식은 바꾸지 않는다.</summary>
+        public const uint k_DebugCpuTiming = 32;
+
+        /// <summary>TryGetCpuTimes 의 구간 이름 (UnityMeshShader.cpp CpuPhase 의 순서).</summary>
+        public static readonly string[] cpuPhaseNames = { "Events", "DrawLookup", "DrawPipeline", "DrawTable", "DrawStates", "DrawRecord", "DrawNotify", "Prepare" };
+
+        [DllImport(k_Dll)] static extern int HMS_GetCpuTimes([Out] ulong[] ns, [Out] ulong[] calls, int count);
+
+        /// <summary>진단: 렌더 스레드에서 플러그인 이벤트가 쓴 CPU 시간의 누적 (ns) 과 횟수. k_DebugCpuTiming 이 켜진 동안만 센다. 예전 DLL 이면 false.</summary>
+        public static bool TryGetCpuTimes(out ulong[] ns, out ulong[] calls)
+        {
+            ns = new ulong[cpuPhaseNames.Length];
+            calls = new ulong[cpuPhaseNames.Length];
+            if (!s_Loaded)
+                return false;
+            try { return HMS_GetCpuTimes(ns, calls, ns.Length) > 0; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
         static bool s_NoLastEventData;
 
         /// <summary>렌더 스레드가 마지막으로 실행한 이벤트의 데이터 포인터 (NativeEventRing 이 읽힌 칸을 아는 데 쓴다). 예전 DLL 이면 false.</summary>

@@ -77,6 +77,7 @@ namespace HuskyLibs.Rendering.MeshShader
             UniversalShadowData shadowData, MeshletShadowCascade[] cascades, out int cascadeCount, out int atlasWidth, out int atlasHeight,
             out Vector3 lightDirection, out string reason)
         {
+            using var cpu = MeshletCpu.Shadows.Auto();
             cascadeCount = atlasWidth = atlasHeight = 0;
             lightDirection = Vector3.up;
             if (renderingData == null || cameraData == null || lightData == null || shadowData == null)

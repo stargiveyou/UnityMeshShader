@@ -408,6 +408,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// </summary>
         public static float GlobalMipBias(UniversalCameraData cameraData)
         {
+            using var cpu = MeshletCpu.MipBias.Auto();
             Camera camera = cameraData.camera;
             float scaledWidth = cameraData.cameraTargetDescriptor.width, scaledHeight = cameraData.cameraTargetDescriptor.height;
             // URP 는 오버레이 카메라면 베이스 카메라에서 물려받은 뷰포트 (internal cameraData.pixelWidth) 를 쓴다 — meshlet 은 베이스 카메라 기준

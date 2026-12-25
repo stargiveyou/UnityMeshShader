@@ -284,6 +284,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordOther.Auto();
                 if (s_Records.Count == 0)
                     return; // 1차가 아무것도 그리지 않았다 → 보류도 없음
                 var resourceData = frameData.Get<UniversalResourceData>();

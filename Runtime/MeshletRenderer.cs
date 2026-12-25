@@ -1060,6 +1060,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// </summary>
         internal void BeginCamera(ScriptableRenderContext context, Camera camera, MeshletBatcher.Group group)
         {
+            using var cpu = MeshletCpu.RendererBegin.Auto();
             m_ActiveGroup = group;
             m_HiZHandle = 0;
             m_HiZSeq = 0;
@@ -1286,6 +1287,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// </summary>
         MeshletDrawParams[] SplitHiZ(MeshletDrawParams[] draws)
         {
+            using var cpu = MeshletCpu.Split.Auto();
             bool lists = MeshletHiZ.meshletLists;
             var second = new List<MeshletDrawParams>(draws.Length * 2);
             var post = new List<MeshletDrawParams>(draws.Length);
@@ -1533,6 +1535,7 @@ namespace HuskyLibs.Rendering.MeshShader
         MeshletDrawParams[] BuildDraws(UniversalCameraData cameraData, UniversalLightData lightData, MeshletPassKind pass, out InstanceUpload upload,
             Surfaces surfaces = Surfaces.Opaque)
         {
+            using var cpu = MeshletCpu.BuildDraws.Auto();
             bool transparentPass = surfaces == Surfaces.Transparent;
             // 인스턴싱: Off = 배치 1개 (인스턴스 버퍼 없음). Direct/Indirect = 행렬식 부호 × DispatchMesh 한도로 나눈 배치들.
             // 배칭 그룹 리더면 그룹 소스 (단위 변환 + 멤버 월드 행렬 인스턴스), 아니면 이 렌더러
@@ -1573,6 +1576,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             // 보이는 서브메시마다 DispatchMesh 한 번 (meshlet 범위가 서브메시별로 연속). 먼저 서브메시 템플릿을 만들고
             // 배치마다 복제한다 (머티리얼 읽기/텍스처 조회는 서브메시당 한 번).
+            MeshletCpu.DrawData.Begin();
             MeshletConstants constants = BuildConstants(cameraData, src);
             constants.assetSphere = m_AssetSphere;
             if (instanced)
@@ -1589,6 +1593,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 drawData.prevObjectToWorld1 = src.prevLocalToWorld.GetRow(1);
                 drawData.prevObjectToWorld2 = src.prevLocalToWorld.GetRow(2);
             }
+            MeshletCpu.DrawData.End();
             // MainLightShadow 뷰는 Lit 과 같은 래스터 컬링 / 알파 클립 / 그림자 받기 (URP 수신자와 같은 픽셀을 비교하도록)
             bool lit = debugMode == MeshletDebugMode.Lit || debugMode == MeshletDebugMode.MainLightShadow;
             bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
@@ -1604,7 +1609,9 @@ namespace HuskyLibs.Rendering.MeshShader
                 MeshletSubmesh sub = asset.GetSubmesh(s);
                 if (sub.meshletCount == 0 || !IsSubmeshVisible(s))
                     continue;
+                MeshletCpu.Material.Begin();
                 MeshletMaterialInfo material = MeshletMaterialReader.Read(GetMaterial(s));
+                MeshletCpu.Material.End();
                 bool transparentSub = routeTransparent && material.transparent;
                 anyOpaque |= !transparentSub;
                 if (pass == MeshletPassKind.Color ? transparentSub != transparentPass : transparentSub)
@@ -1701,6 +1708,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 // SSR 이 읽는 스무스니스의 메탈릭 맵 (2026-12-25).
                 // 커스텀 셰이더는 슬롯의 의미가 셰이더마다 다르므로 (알파 / 노멀이 어느 슬롯을 읽을지 모른다) 모든 패스에 전부 바인딩한다.
                 bool customShader = material.shaderId != 0;
+                MeshletCpu.Textures.Begin();
                 if (lit && (shaded || depthNormals || material.alphaClip))
                 {
                     for (int t = 0; t < MeshletTextureSlots.k_Count; t++)
@@ -1724,6 +1732,7 @@ namespace HuskyLibs.Rendering.MeshShader
                             p.drawData.textureClampMask |= 1u << t; // MeshletRender.hlsl D.textureClampMask (2026-12-02 전에는 materialFlags bit 16+)
                     }
                 }
+                MeshletCpu.Textures.End();
                 // 정점 색: 정점 색을 읽는 커스텀 셰이더 + 에셋에 정점 색이 있을 때만 (PS 가 삼각형의 정점 색을 읽어 보간 — 색 / SSAO 프리패스).
                 // 없으면 플래그가 꺼져 셰이더가 흰색을 쓴다 (정점 색 없는 메시에 Unity 가 주는 값)
                 if (lit && material.usesVertexColor && m_Gpu.vertexColorsPtr != IntPtr.Zero && (shaded || depthNormals))
@@ -1763,6 +1772,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     tp.p.constants.flags &= ~(uint)MeshletDrawFlags.Stats;
                     templates[t] = tp;
                 }
+            using var cpuExpand = MeshletCpu.Expand.Auto();
             var draws = new List<MeshletDrawParams>(batches.Count * templates.Count);
             for (int b = 0; b < batches.Count; b++)
             {
@@ -1920,6 +1930,7 @@ namespace HuskyLibs.Rendering.MeshShader
             TextureHandle rtShadowHandle, TextureHandle[] dbufferHandles, TextureHandle exposureHandle, in MeshletScreenTextures screen,
             IntPtr gbuffer = default)
         {
+            using var cpu = MeshletCpu.Issue.Auto();
             // 그림자 받기 블록: 카메라(패스)마다 1개를 이벤트 링에 쓰고 받는 드로우들이 같이 가리킨다
             IntPtr receiver = IntPtr.Zero;
             if (receive)
@@ -2009,7 +2020,9 @@ namespace HuskyLibs.Rendering.MeshShader
                     p.urpFrame = urpFrame;
                     p.urpPerDraw = urpPerDraw;
                 }
+                MeshletCpu.Ring.Begin();
                 IntPtr slot = NativeEventRing.Write(p);
+                MeshletCpu.Ring.End();
                 cmd.IssuePluginEventAndData(MeshShaderNative.eventFunc, MeshShaderNative.meshletEventId, slot);
             }
         }
@@ -2047,6 +2060,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void SetShadingPathStatus(Camera camera, string text)
         {
+            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
             shadingPathStatus = $"{text} — {camera.name}";
@@ -2091,6 +2105,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void SetDecalStatus(Camera camera, string text)
         {
+            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
             decalStatus = $"{text} — {camera.name}";
@@ -2113,6 +2128,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void SetRayTracingStatus(Camera camera, string text)
         {
+            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
             rayTracingStatus = $"{text} — {camera.name}";
@@ -2121,6 +2137,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void SetSsaoStatus(Camera camera, string text)
         {
+            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
             ssaoStatus = $"{text} — {camera.name}";
@@ -2131,6 +2148,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void SetReceiveStatus(UniversalCameraData cameraData, string text)
         {
+            using var cpu = MeshletCpu.Status.Auto();
             if (cameraData.camera.cameraType != CameraType.Game)
                 return;
             shadowReceiveStatus = $"{text} — {cameraData.camera.name}";
@@ -2159,6 +2177,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordColor.Auto();
                 var o = m_Owner;
                 if (o == null || o.asset == null || !o.hasGpuAsset)
                     return;
@@ -2264,7 +2283,9 @@ namespace HuskyLibs.Rendering.MeshShader
                 {
                     o.m_UrpPerDraw ??= new byte[MeshletUrpLayout.UnityPerDrawSize];
                     Vector3 probePosition = o.TryGetWorldBounds(out Bounds wb) ? wb.center : o.transform.position;
+                    MeshletCpu.PerDraw.Begin();
                     MeshletUrpLighting.FillPerDraw(o.m_UrpPerDraw, probePosition, o.CurrentSource().localToWorld, o.effectiveRenderingLayers);
+                    MeshletCpu.PerDraw.End();
                 }
                 RenderTexture probeAtlas = urp ? MeshletUrpLighting.GetProbeAtlas(cameraData) : null;
                 if (postDraws != null)
@@ -2282,6 +2303,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     });
                 }
 
+                using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
                     passData.color = resourceData.activeColorTexture;
@@ -2354,6 +2376,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordGBuffer.Auto();
                 var o = m_Owner;
                 if (o == null || o.asset == null || !o.hasGpuAsset)
                     return;
@@ -2371,6 +2394,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (draws == null)
                     return;
 
+                using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<GBufferPassData>(m_Name, out var passData, profilingSampler))
                 {
                     int targetCount = MeshletGBuffer.UseTargets(builder, renderGraph, resourceData, passData.targets);
@@ -2392,7 +2416,9 @@ namespace HuskyLibs.Rendering.MeshShader
                     }
                     o.m_UrpPerDraw ??= new byte[MeshletUrpLayout.UnityPerDrawSize];
                     Vector3 probePosition = o.TryGetWorldBounds(out Bounds wb) ? wb.center : o.transform.position;
+                    MeshletCpu.PerDraw.Begin();
                     MeshletUrpLighting.FillPerDraw(o.m_UrpPerDraw, probePosition, o.CurrentSource().localToWorld, o.effectiveRenderingLayers);
+                    MeshletCpu.PerDraw.End();
                     RenderTexture probeAtlas = MeshletUrpLighting.GetProbeAtlas(cameraData);
 
                     // HiZ: 1차 / 2차 드로우로 나눈다 (위에서 정한 값까지 복사된다)
@@ -2470,6 +2496,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordOther.Auto();
                 var o = m_Owner;
                 if (o == null || o.asset == null || !o.hasGpuAsset)
                     return;
@@ -2529,6 +2556,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     o.motionVectorStatus = $"{reason} — {cameraData.camera.name}" + (UrpMotion.usesUrpData ? "" : " (URP 카메라 이력 대신 자체 계산)");
                 }
 
+                using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
                     passData.color = resourceData.motionVectorColor;
@@ -2592,6 +2620,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordOther.Auto();
                 var o = m_Owner;
                 if (o == null || o.asset == null || !o.hasGpuAsset)
                     return;
@@ -2647,6 +2676,7 @@ namespace HuskyLibs.Rendering.MeshShader
                                                    (limited ? $", 깊이 ≤ {maxDepth:0.#} m" : "") + (o.m_PrepassForDecals ? " (데칼 포함)" : "") +
                                                    (smoothness ? " + 스무스니스" : "") + (o.m_PrepassFeatures.Length > 0 ? $" ({o.m_PrepassFeatures})" : ""));
 
+                using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<DepthNormalsPassData>(m_Name, out var passData, profilingSampler))
                 {
                     passData.normals = normals;
@@ -2708,6 +2738,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void SetShadowStatus(UniversalCameraData cameraData, string text)
         {
+            using var cpu = MeshletCpu.Status.Auto();
             if (cameraData.camera.cameraType != CameraType.Game)
                 return;
             shadowStatus = $"{text} — {cameraData.camera.name}";
@@ -2749,6 +2780,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordShadow.Auto();
                 var o = m_Owner;
                 if (o == null || o.asset == null || !o.hasGpuAsset)
                     return;
@@ -2857,6 +2889,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     }
                 }
 
+                using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<ShadowPassData>(name, out var passData, sampler))
                 {
                     passData.shadowMap = shadowMap;
@@ -2936,6 +2969,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
+                using var cpu = MeshletCpu.RecordOther.Auto();
                 var resourceData = frameData.Get<UniversalResourceData>();
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)

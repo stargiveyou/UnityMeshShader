@@ -238,6 +238,7 @@ constexpr uint32_t kDbgDummyCompute = 2;     // Indirect 가 아닌 드로우에
 constexpr uint32_t kDbgGlobalBarrier = 4;    // 이벤트 앞뒤에 전역 UAV + aliasing 배리어
 constexpr uint32_t kDbgDrawBarriers = 16;    // 통계 버퍼 (통계를 안 모아도) 와 인스턴스 버퍼를 드로우마다 전환 (2026-12-24 전의 방식, 비교용 — 인스턴스 업로드가 없는 프레임에서만)
 constexpr uint32_t kDbgCullEveryDraw = 8;    // Indirect 의 모든 서브메시 드로우에서 컬링 CS 실행 (결과 재사용 없음)
+constexpr uint32_t kDbgCpuTiming = 32;      // 이벤트의 CPU 시간을 구간별로 센다 (HMS_GetCpuTimes, 2026-12-25). 그리는 방식은 바꾸지 않으므로 kDbgAny 에 넣지 않는다
 constexpr uint32_t kDbgAny = kDbgIndirectAsDirect | kDbgDummyCompute | kDbgGlobalBarrier | kDbgDrawBarriers | kDbgCullEveryDraw; // 하나라도 켜면 모아서 준비하지 않는다
 constexpr uint32_t kCullFlagRunCull = 1;     // 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행 (배치의 첫 서브메시)
 constexpr uint32_t kCullFlagIdShift = 8;     // cullFlags bit8-31 = 모아서 준비한 드로우의 번호 (C# MeshletPrepare, 0 = 드로우가 스스로 컬링)
@@ -654,6 +655,20 @@ struct PreparedDraw
     UINT64   fence = 0;                    // 준비한 프레임
 };
 
+// 렌더 스레드 CPU 시간의 구간 (HMS_GetCpuTimes 의 순서)
+enum CpuPhase : int
+{
+    kCpuEvents,       // 이벤트 전체 (아래 구간 + 이벤트 앞뒤)
+    kCpuDrawLookup,   // DrawMeshlets: 검사, 버퍼 / 타깃 찾기
+    kCpuDrawPipeline, //   PSO 찾기
+    kCpuDrawTable,    //   드로우 슬롯의 상수와 디스크립터
+    kCpuDrawStates,   //   Unity 리소스 상태 요청
+    kCpuDrawRecord,   //   바인딩, 배리어, 디스패치
+    kCpuDrawNotify,   //   Unity 에 상태 알리기
+    kCpuPrepare,      // PrepareDraws 전체
+    kCpuPhaseCount
+};
+
 struct State
 {
     IUnityInterfaces*      interfaces = nullptr;
@@ -826,6 +841,7 @@ struct State
     std::atomic<uint64_t> meshletDrawCount{0};
     std::atomic<uint64_t> preparedCount{0}, preparedConsumed{0}; // HMS_GetPrepareInfo
     std::atomic<uint64_t> failCount{0};
+    std::atomic<uint64_t> cpuTicks[kCpuPhaseCount]{}, cpuCalls[kCpuPhaseCount]{}; // HMS_GetCpuTimes (kDbgCpuTiming)
 
     // 스레드 진단 (HMS_GetThreadStats)
     std::atomic<int>      inFlight{0};
@@ -852,6 +868,32 @@ struct State
     std::string info;
 };
 State g;
+
+// 구간의 CPU 시간 (kDbgCpuTiming 일 때만 센다). Next 로 다음 구간으로 넘어간다
+struct CpuTimer
+{
+    int phase;
+    LARGE_INTEGER start{};
+    explicit CpuTimer(CpuPhase p) : phase((g.debugFlags.load(std::memory_order_relaxed) & kDbgCpuTiming) != 0 ? int(p) : -1)
+    {
+        if (phase >= 0)
+            QueryPerformanceCounter(&start);
+    }
+    ~CpuTimer() { Next(kCpuPhaseCount); }
+    CpuTimer(const CpuTimer&) = delete;
+    CpuTimer& operator=(const CpuTimer&) = delete;
+    void Next(CpuPhase next)
+    {
+        if (phase < 0)
+            return;
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        g.cpuTicks[phase].fetch_add(uint64_t(now.QuadPart - start.QuadPart), std::memory_order_relaxed);
+        g.cpuCalls[phase].fetch_add(1, std::memory_order_relaxed);
+        start = now;
+        phase = next < kCpuPhaseCount ? int(next) : -1;
+    }
+};
 
 void Log(UnityLogType type, const char* fmt, ...)
 {
@@ -3114,6 +3156,7 @@ std::shared_ptr<PrepareArena> AcquireArena(UINT64 size, UINT64 nextFence, const 
 // 검사에 걸린 드로우는 빼고 (DrawMeshlets 가 같은 검사에서 알리고 건너뛴다), 버퍼를 못 만들면 전부 드로우마다 컬링한다.
 void PrepareDraws(const MeshletDrawParams* first)
 {
+    CpuTimer timer(kCpuPrepare);
     const UINT64 nextFence = g.d3d12->GetNextFrameFenceValue();
     PurgePrepared(nextFence);
     if (!g.prepareArgsPso || (g.debugFlags.load(std::memory_order_relaxed) & kDbgAny) != 0)
@@ -3571,6 +3614,7 @@ void PrepareDraws(const MeshletDrawParams* first)
 
 void DrawMeshlets(const MeshletDrawParams* p)
 {
+    CpuTimer timer(kCpuDrawLookup);
     // 모아서 준비한 드로우 (2026-12-25): 컬링 / 인자 / 보류 목록이 이미 있고, 그 버퍼들은 드로우 사이에서 상태가 바뀌지 않는다
     PreparedDraw prep;
     const bool prepared = TakePrepared(p, prep);
@@ -3819,6 +3863,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     const bool smallMeshlets = (p->drawFlags & kDrawFlagSmallMeshlets) != 0 &&
                                !(shadowOrMotion && (diag == kPerfDiagShadowMotion128 || diag == kPerfDiagShadowMotionOld));
     const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
+    timer.Next(kCpuDrawPipeline);
     ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, layout, alphaToCoverage, t.rtv1Format,
                                            colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex,
                                            shadowPass ? p->blendState : 0u, gbufferPass ? &t.gbufferState : nullptr);
@@ -3827,6 +3872,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     if (perfDiag == kPerfDiagTriStats) // 삼각형 분류: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)
         consts[kConstSelectedMeshlet] = uint32_t(std::min<UINT64>(t.width, 0x3FFF)) | (uint32_t(std::min<UINT>(t.height, 0x3FFF)) << 14) |
                                         (std::min<uint32_t>(p->rasterCull, 2u) << 28);
+    timer.Next(kCpuDrawTable);
     UINT slot;
     if (!AllocateSlot(slot))
         return;
@@ -3962,6 +4008,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         }
     }
 
+    timer.Next(kCpuDrawStates);
     for (ID3D12Resource* r : srvs)
         g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     for (ID3D12Resource* r : textures)
@@ -3982,6 +4029,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     for (ID3D12Resource* r : urpTextures)
         if (r && r != shadowMap)
             g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    timer.Next(kCpuDrawRecord);
     const uint32_t viewport[4] = {p->viewportX, p->viewportY, p->viewportWidth, p->viewportHeight};
     BindTargets(cl, t, viewport);
     if (gbufferPass)
@@ -4250,6 +4298,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     else if (statsBound)
         transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
+    timer.Next(kCpuDrawNotify);
     for (ID3D12Resource* r : srvs)
         g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
     for (ID3D12Resource* r : textures)
@@ -4465,6 +4514,7 @@ void UNITY_INTERFACE_API OnRenderEventAndData(int eventId, void* data)
         g.lastEventData.store(data, std::memory_order_release);
         return;
     }
+    CpuTimer timer(kCpuEvents);
     std::call_once(g.hookOnce, ResolveHeapHook);
 
     UnityGraphicsD3D12RecordingState recording{};
@@ -4623,6 +4673,21 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsIndirect()
 UNITY_INTERFACE_EXPORT unsigned int UNITY_INTERFACE_API HMS_SetDebugFlags(unsigned int flags)
 {
     return g.debugFlags.exchange(flags, std::memory_order_relaxed);
+}
+
+// 진단: 렌더 스레드 (이벤트) CPU 시간의 누적 (kDbgCpuTiming 이 켜진 동안). ns / calls 는 count 칸, 순서 = CpuPhase. 반환 = 구간 수
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetCpuTimes(unsigned long long* ns, unsigned long long* calls, int count)
+{
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    for (int i = 0; i < count && i < kCpuPhaseCount; ++i)
+    {
+        if (ns)
+            ns[i] = static_cast<unsigned long long>(double(g.cpuTicks[i].load()) * 1e9 / double(frequency.QuadPart));
+        if (calls)
+            calls[i] = g.cpuCalls[i].load();
+    }
+    return kCpuPhaseCount;
 }
 
 // 마지막으로 실행이 끝난 이벤트의 데이터 포인터 (C# NativeEventRing). null = 아직 없음

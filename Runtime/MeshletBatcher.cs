@@ -136,6 +136,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
         static void OnBeginCamera(ScriptableRenderContext context, Camera camera)
         {
+            using var cpu = MeshletCpu.BeginCamera.Auto();
             NativeEventRing.BeginCamera();
             MeshletPrepare.BeginCamera();
             MeshletUrpReflection.CheckOnce(); // URP 내부 멤버가 없어진 버전이면 콘솔에 한 번 알린다 (2026-12-23)
@@ -202,6 +203,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>렌더러를 키로 다시 나눈다 (카메라마다 — 설정 변경을 바로 반영. 키는 설정이 바뀐 렌더러만 다시 만든다).</summary>
         static void Regroup()
         {
+            using var cpu = MeshletCpu.Regroup.Auto();
             foreach (var g in s_GroupList)
                 g.next.Clear();
             for (int i = s_Renderers.Count - 1; i >= 0; i--)

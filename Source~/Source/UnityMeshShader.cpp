@@ -231,6 +231,8 @@ constexpr uint32_t kDbgIndirectAsDirect = 1; // Indirect 드로우를 Direct 경
 constexpr uint32_t kDbgDummyCompute = 2;     // Indirect 가 아닌 드로우에서도 컴퓨트 루트 시그니처 / 인자 / 컬링 PSO 를 바인딩 (디스패치 없음)
 constexpr uint32_t kDbgGlobalBarrier = 4;    // 이벤트 앞뒤에 전역 UAV + aliasing 배리어
 constexpr uint32_t kDbgDrawBarriers = 16;    // 통계 버퍼 (통계를 안 모아도) 와 인스턴스 버퍼를 드로우마다 전환 (2026-12-24 전의 방식, 비교용 — 인스턴스 업로드가 없는 프레임에서만)
+constexpr uint32_t kDbgReuseCull = 32;       // 원인 측정용: 청크 모드 Indirect 드로우가 컴퓨트 / 복사 / 배리어 없이 앞 프레임의 결과를 그대로 그린다 (카메라 정지, 보이는 서브메시 1개일 때만 맞다)
+constexpr uint32_t kDbgReuseCullBarriers = 64; //   + 배리어만 평소처럼 넣는다 (컴퓨트 / 복사 없음)
 constexpr uint32_t kDbgCullEveryDraw = 8;    // Indirect 의 모든 서브메시 드로우에서 컬링 CS 실행 (결과 재사용 없음)
 constexpr uint32_t kCullFlagRunCull = 1;     // 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행 (배치의 첫 서브메시)
 // 색 패스 처리량 진단 (HMS_SetPerfDiag, 2026-12-02, Shaders/MeshletPerfDiag.hlsl — Tests/msBottleneckDiag.cs). 색 종류 PSO 의 셰이더만 바꾼다
@@ -3344,12 +3346,31 @@ void DrawMeshlets(const MeshletDrawParams* p)
             cl->SetPipelineState(L.cullPso.Get());
     }
     const UINT workBase = kCullHeader + 2 * cullCapacity;
+    const bool reuseCull = chunkMode && (dbg & kDbgReuseCull) != 0;
+    const bool cullBarriers = !reuseCull || (dbg & kDbgReuseCullBarriers) != 0;
     if (indirect)
     {
         // (1) 배치의 첫 서브메시: 인스턴스 컬링 CS → 컬링 버퍼에 보이는 인스턴스 목록 + 카운터
         // (청크 모드면 같은 복사 단계에서 청크 작업 개수도 0 으로, HiZ 1차면 보류 카운터도 0 으로 — HiZ 가 무효라도 2차가 빈 목록을 읽게)
         D3D12_RESOURCE_STATES cullState = D3D12_RESOURCE_STATE_COMMON;
-        if ((cullFlags & kCullFlagRunCull) != 0)
+        if (reuseCull)
+        {
+            if (cullBarriers)
+            {
+                barrier(cull, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+                barrier(cull, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                for (int i = 0; i < 2; ++i)
+                {
+                    D3D12_RESOURCE_BARRIER uav{};
+                    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                    uav.UAV.pResource = cull;
+                    cl->ResourceBarrier(1, &uav);
+                }
+                barrier(cull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            }
+        }
+        else if ((cullFlags & kCullFlagRunCull) != 0)
         {
             barrier(cull, cullState, D3D12_RESOURCE_STATE_COPY_DEST);
             cl->CopyBufferRegion(cull, UINT64(cullBatch) * 4, g.statsZero.Get(), 0, 4); // 카운터 = 0
@@ -3371,7 +3392,10 @@ void DrawMeshlets(const MeshletDrawParams* p)
             cullState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         }
 
-        if (chunkMode)
+        if (reuseCull)
+        {
+        }
+        else if (chunkMode)
         {
             // (2c) M8-4: (보이는 인스턴스 × 서브메시 청크) 를 LOD 로 걸러 작업 목록에 압축 → 인자 CS → 작업마다 AS 그룹 1개
             uint32_t chunkCount;
@@ -3456,7 +3480,10 @@ void DrawMeshlets(const MeshletDrawParams* p)
     else if ((hizFlags & kHiZDeferMeshlet) != 0)
         barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (chunkMode)
-        barrier(cull, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    {
+        if (cullBarriers)
+            barrier(cull, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    }
     else if (indirect)
     {
         barrier(args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);

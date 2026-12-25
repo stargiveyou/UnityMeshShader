@@ -10,8 +10,11 @@
 //  - 리소스 상태: RequestResourceState / NotifyResourceState 로 Unity 상태 추적과 동기화
 //  - 드로우 슬롯: 드로우마다 플러그인 소유 링에서 슬롯 1개를 잡아 DrawData(업로드 힙 → root CBV b1)와
 //    SRV 테이블 t0..t12 (셰이더 가시 디스크립터 힙: 에셋 버퍼 5 + 텍스처 5 + 인스턴스 + 컬링 목록 + 섀도맵)을 기록한다.
+//    디스크립터는 프레임마다 머티리얼 / 카메라 / 버퍼별로 CPU 전용 힙에 한 번만 만들고 테이블은 복사로 만든다 (2026-12-25, DrawScratch).
 //    슬롯은 Unity 프레임 펜스로 GPU 사용이 끝난 뒤에만 재사용한다. SetDescriptorHeaps 는 ModifiesCommandBuffersState 로 Unity 가 복구.
 //    루트 시그니처 = 상수 40 + 테이블 1 + u0/b1/u1/b2 8 + 에셋 root SRV 10 = 59 DWORD (2026-11-26 M3-2 그림자 받기 b2, P0 57, 이전 61).
+//  - 드로우 묶음 (2026-12-25, kEventList → DrawMeshletList): 한 패스의 드로우를 이벤트 하나로 받아 상태 요청 / 알림을 리소스마다 한 번만 하고,
+//    타깃 / PSO / 테이블 / 루트 뷰는 앞 드로우와 달라진 것만 다시 묶는다. 예전 이벤트 (kEventMeshlet) 는 드로우 하나짜리 묶음이다.
 //  - GPU 인스턴싱 (MeshletDrawParams.instancingMode):
 //      Direct   : DispatchMesh(meshletGroups, instanceCount, 1). AS 가 인스턴스 구 → meshlet 컬링.
 //      Indirect : 배치의 첫 서브메시 이벤트에서 CSCullInstances (같은 루트 시그니처, 컴퓨트) 가 보이는 인스턴스를
@@ -55,6 +58,7 @@
 //  kEventInstances : 동적 인스턴스 버퍼 업로드 / 해제 (InstanceEventParams)
 //  kEventHiZ     : 카메라 깊이 → HiZ (HiZEventParams)
 //  kEventPrepare : 한 단계의 Indirect 드로우를 한꺼번에 컬링 (MeshletDrawParams 사본의 연결 리스트)
+//  kEventList    : 위의 일들 (인스턴스 업로드 / 모아서 준비 / 드로우 여러 개) 을 이벤트 하나로 (EventBlock 의 연결 리스트, 2026-12-25)
 
 #ifndef NOMINMAX
 #define NOMINMAX // windows.h 의 min/max 매크로가 std::min/std::max 를 가리지 않게
@@ -79,6 +83,8 @@
 #include <mutex>
 #include <string>
 #include <tuple>
+#include <type_traits>
+#include <unordered_map>
 #include <vector>
 #include <algorithm>
 
@@ -102,6 +108,7 @@ constexpr int kEventMeshlet = 0x48530002; // 'HS' + 2
 constexpr int kEventInstances = 0x48530003; // 'HS' + 3: 동적 인스턴스 버퍼 업로드 / 해제 (InstanceEventParams, 2026-11-26 7번)
 constexpr int kEventHiZ = 0x48530004;       // 'HS' + 4: 카메라 깊이 → HiZ (HiZEventParams, 2026-11-27)
 constexpr int kEventPrepare = 0x48530005;   // 'HS' + 5: 한 패스의 Indirect 드로우를 모아서 컬링 (이어진 MeshletDrawParams 사본들, 2026-12-25)
+constexpr int kEventList = 0x48530006;      // 'HS' + 6: 업로드 / 준비 / 드로우의 묶음 (EventBlock, 2026-12-25)
 
 constexpr UINT kCubeConstantCount = 28;
 constexpr UINT kMeshletConstantCount = 40;   // MeshletRender.hlsl Constants (b0)
@@ -295,6 +302,10 @@ constexpr UINT kRingSlots = 4096;            // 드로우 슬롯 (프레임당 �
 // 덮어써 깨진 디스크립터가 기록된다 (2026-11-25 크래시: "failed to Close a command list (80070057)" 의 유력 원인).
 // OMSetRenderTargets 가 호출 시점에 내용을 복사하므로, 동시에 진행 중인 이벤트 수보다 크기만 하면 된다.
 constexpr UINT kTargetDescriptors = 1024;
+// 드로우 테이블을 복사해 올 디스크립터를 만들어 두는 CPU 전용 힙 (MaterialTable / CameraTable / BufferSrv). 프레임마다 처음부터 다시 쓴다
+constexpr UINT kTemplateDescriptors = 32768;
+constexpr UINT kTemplateMaxPerDraw = kTableSrvCount + (1 + kUrpCbvCount + kUrpSrvCount) + 3; // 드로우 하나가 새로 만들 수 있는 수
+constexpr DWORD kSlotWaitTimeoutMs = 2000;   // 드로우 슬롯이 모두 GPU 에 있을 때 가장 오래된 프레임을 기다리는 시간의 상한
 
 // 통계 버퍼 (플러그인 소유). 예전에는 C# GraphicsBuffer 를 쓰고 Unity 가 같은 커맨드 버퍼에서 SetBufferData/AsyncReadback 으로
 // 함께 다뤘는데, 버퍼 생성 직후 첫 드로우에서 RequestResourceState(stats) 가 Unity D3D12Object::GetOrCreate → D3D12Core 에서
@@ -478,6 +489,22 @@ struct GBufferParams
 };
 static_assert(sizeof(GBufferParams) == 64, "GBufferParams layout must match C#");
 
+// kEventList 데이터 (C# MeshletEventList): 블록의 연결 리스트. 같은 종류가 이어진 블록들은 한 묶음이고, 묶음은 순서대로 실행한다
+enum EventBlockKind : uint32_t
+{
+    kBlockDraws = 0,           // items = const MeshletDrawParams*. 묶음 = DrawMeshletList 한 번
+    kBlockPrepare = 1,         // items = const MeshletDrawParams*. 묶음 = PrepareDraws 한 번 (뒤 패스의 드로우는 대상 / 그림자 / URP 포인터가 아직 비어 있을 수 있다)
+    kBlockUploads = 2,         // items = (인스턴스 버퍼 핸들, 업로드 번호) 쌍
+};
+struct EventBlock
+{
+    const EventBlock* next;
+    uint32_t count;            // items 의 수 (업로드는 쌍마다 2)
+    uint32_t kind;
+    const uint64_t* Items() const { return reinterpret_cast<const uint64_t*>(this + 1); }
+};
+static_assert(sizeof(EventBlock) == 16, "EventBlock layout must match C#");
+
 // kEventHiZ 데이터 (C# MeshletHiZEvent, 80 bytes, 카메라당 프레임마다 1개)
 struct HiZEventParams
 {
@@ -659,13 +686,14 @@ struct PreparedDraw
 enum CpuPhase : int
 {
     kCpuEvents,       // 이벤트 전체 (아래 구간 + 이벤트 앞뒤)
-    kCpuDrawLookup,   // DrawMeshlets: 검사, 버퍼 / 타깃 찾기
+    kCpuDrawLookup,   // DrawMeshletList: 검사, 버퍼 / 타깃 찾기
     kCpuDrawPipeline, //   PSO 찾기
     kCpuDrawTable,    //   드로우 슬롯의 상수와 디스크립터
     kCpuDrawStates,   //   Unity 리소스 상태 요청
     kCpuDrawRecord,   //   바인딩, 배리어, 디스패치
     kCpuDrawNotify,   //   Unity 에 상태 알리기
     kCpuPrepare,      // PrepareDraws 전체
+    kCpuWait,         // 드로우 슬롯이 비기를 (GPU 를) 기다린 시간. 위 구간들에서는 뺀다
     kCpuPhaseCount
 };
 
@@ -726,6 +754,12 @@ struct State
     std::vector<UINT64>          slotFence;
     UINT                         ringCursor = 0;
     std::mutex                   ringMutex;
+    HANDLE                       slotEvent = nullptr;     // 가장 오래된 슬롯의 프레임을 기다린다 (AllocateSlot)
+    bool                         slotWaitFailed = false;  // 기다려도 끝나지 않았다 → 더 기다리지 않는다
+    // 드로우 테이블의 원본 디스크립터 (CPU 전용 힙, 렌더 스레드 이벤트만). tablesFence 가 이번 프레임이 아니면 처음부터 다시 쓴다
+    ComPtr<ID3D12DescriptorHeap> templateHeap;
+    UINT                         templateCursor = 0;
+    UINT64                       tablesFence = 0;
 
     // GPU 인스턴싱 (Indirect). 모두 플러그인 소유 (Unity 상태 추적 밖) — 이벤트마다 COMMON 에서 시작해 COMMON 으로 끝낸다.
     // 컬링 CS PSO 는 layouts[].cullPso (meshlet 루트 시그니처 공유)
@@ -744,7 +778,7 @@ struct State
     ComPtr<ID3D12RootSignature>     prepareRootSignature;
     ComPtr<ID3D12PipelineState>     prepareClearPso, prepareCullPso, prepareCullSourcePso, prepareChunkPso, prepareArgsPso;
     std::vector<std::shared_ptr<PrepareArena>> prepareArenas; // cullMutex
-    std::map<uint32_t, PreparedDraw> preparedDraws;           // 번호 → 준비된 드로우 (cullMutex, 드로우가 꺼내 간다)
+    std::unordered_map<uint32_t, PreparedDraw> preparedDraws; // 번호 → 준비된 드로우 (cullMutex, 드로우가 꺼내 간다)
 
     // 동적 인스턴스 버퍼 (2026-11-26 7번). 메인 스레드 미러(설정·정렬·더티 추적) → Flush 가 바뀐 범위를 대기 업로드로 복사 →
     // 렌더 스레드 kEventInstances 가 업로드 링에 쓰고 CopyBufferRegion. GPU 버퍼는 플러그인 소유 (COMMON 에서 시작해 COMMON 으로 끝낸다).
@@ -874,10 +908,13 @@ struct CpuTimer
 {
     int phase;
     LARGE_INTEGER start{};
+    uint64_t waited = 0;       // start 때까지 기다린 시간의 합 (kCpuWait)
     explicit CpuTimer(CpuPhase p) : phase((g.debugFlags.load(std::memory_order_relaxed) & kDbgCpuTiming) != 0 ? int(p) : -1)
     {
-        if (phase >= 0)
-            QueryPerformanceCounter(&start);
+        if (phase < 0)
+            return;
+        waited = g.cpuTicks[kCpuWait].load(std::memory_order_relaxed);
+        QueryPerformanceCounter(&start);
     }
     ~CpuTimer() { Next(kCpuPhaseCount); }
     CpuTimer(const CpuTimer&) = delete;
@@ -888,9 +925,11 @@ struct CpuTimer
             return;
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        g.cpuTicks[phase].fetch_add(uint64_t(now.QuadPart - start.QuadPart), std::memory_order_relaxed);
+        const uint64_t waitedNow = g.cpuTicks[kCpuWait].load(std::memory_order_relaxed);
+        g.cpuTicks[phase].fetch_add(uint64_t(now.QuadPart - start.QuadPart) - (waitedNow - waited), std::memory_order_relaxed);
         g.cpuCalls[phase].fetch_add(1, std::memory_order_relaxed);
         start = now;
+        waited = waitedNow;
         phase = next < kCpuPhaseCount ? int(next) : -1;
     }
 };
@@ -1580,6 +1619,7 @@ void InitializeDevice()
     g.d3d12->ConfigureEvent(kEventInstances, &config);
     g.d3d12->ConfigureEvent(kEventHiZ, &config);
     g.d3d12->ConfigureEvent(kEventPrepare, &config);
+    g.d3d12->ConfigureEvent(kEventList, &config);
 
     ID3D12Device* device = g.d3d12->GetDevice();
     if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&g.device))))
@@ -1723,6 +1763,14 @@ void InitializeDevice()
         return;
     }
     g.srvHeap->SetName(L"UnityMeshShader Draw SRV Ring");
+    heapDesc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTemplateDescriptors, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    if (FAILED(g.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&g.templateHeap))))
+    {
+        SetError("Template descriptor heap creation failed");
+        return;
+    }
+    g.templateHeap->SetName(L"UnityMeshShader Descriptor Templates");
+    g.tablesFence = 0;
     g.srvIncrement = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     D3D12_HEAP_PROPERTIES uploadHeap{D3D12_HEAP_TYPE_UPLOAD, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
@@ -1956,6 +2004,12 @@ void ShutdownDevice()
     g.drawDataRing.Reset();
     g.srvHeap.Reset();
     g.slotFence.clear();
+    if (g.slotEvent)
+        CloseHandle(g.slotEvent);
+    g.slotEvent = nullptr;
+    g.slotWaitFailed = false;
+    g.templateHeap.Reset();
+    g.tablesFence = 0; // 다음 이벤트가 디스크립터 묶음을 처음부터 다시 만든다
     if (g.statsReadback && g.statsReadbackMapped)
         g.statsReadback->Unmap(0, nullptr);
     g.statsReadbackMapped = nullptr;
@@ -2213,7 +2267,25 @@ bool ResolveGBufferTargets(const GBufferParams& params, void* depthBuffer, Targe
 }
 
 // viewport: {x, y, width, height} 픽셀 (D3D 좌상단 원점). null 이거나 width == 0 이면 타깃 전체.
-void BindTargets(ID3D12GraphicsCommandList6* cl, const Targets& t, const uint32_t* viewport = nullptr)
+void SetViewport(ID3D12GraphicsCommandList6* cl, const Targets& t, const uint32_t* viewport)
+{
+    D3D12_VIEWPORT vp{0.0f, 0.0f, float(t.width), float(t.height), 0.0f, 1.0f};
+    D3D12_RECT scissor{0, 0, LONG(t.width), LONG(t.height)};
+    if (viewport && viewport[2] > 0 && viewport[3] > 0)
+    {
+        // 타깃 안으로 자른다 (잘못된 사각형이 다른 타일/영역을 덮지 않게)
+        const LONG x0 = LONG(std::min<UINT64>(viewport[0], t.width)), y0 = LONG(std::min<UINT64>(viewport[1], t.height));
+        const LONG x1 = LONG(std::min<UINT64>(UINT64(viewport[0]) + viewport[2], t.width));
+        const LONG y1 = LONG(std::min<UINT64>(UINT64(viewport[1]) + viewport[3], t.height));
+        vp = {float(viewport[0]), float(viewport[1]), float(viewport[2]), float(viewport[3]), 0.0f, 1.0f};
+        scissor = {x0, y0, x1, y1};
+    }
+    cl->RSSetViewports(1, &vp);
+    cl->RSSetScissorRects(1, &scissor);
+}
+
+// 타깃의 상태를 요청하고 묶는다 (뷰포트는 SetViewport)
+void BindTargets(ID3D12GraphicsCommandList6* cl, const Targets& t)
 {
     // 색 타깃: G 버퍼 패스는 GBufferParams 의 타깃들 (중간이 빌 수 있음), 나머지 패스는 color (+ color1 = 프리패스 렌더링 레이어, 2026-12-02)
     ID3D12Resource* colors[kGBufferTargetCount]{};
@@ -2267,19 +2339,6 @@ void BindTargets(ID3D12GraphicsCommandList6* cl, const Targets& t, const uint32_
     }
 
     cl->OMSetRenderTargets(colorCount, colorCount > 0 ? rtvs : nullptr, FALSE, t.depth ? &dsv : nullptr);
-    D3D12_VIEWPORT vp{0.0f, 0.0f, float(t.width), float(t.height), 0.0f, 1.0f};
-    D3D12_RECT scissor{0, 0, LONG(t.width), LONG(t.height)};
-    if (viewport && viewport[2] > 0 && viewport[3] > 0)
-    {
-        // 타깃 안으로 자른다 (잘못된 사각형이 다른 타일/영역을 덮지 않게)
-        const LONG x0 = LONG(std::min<UINT64>(viewport[0], t.width)), y0 = LONG(std::min<UINT64>(viewport[1], t.height));
-        const LONG x1 = LONG(std::min<UINT64>(UINT64(viewport[0]) + viewport[2], t.width));
-        const LONG y1 = LONG(std::min<UINT64>(UINT64(viewport[1]) + viewport[3], t.height));
-        vp = {float(viewport[0]), float(viewport[1]), float(viewport[2]), float(viewport[3]), 0.0f, 1.0f};
-        scissor = {x0, y0, x1, y1};
-    }
-    cl->RSSetViewports(1, &vp);
-    cl->RSSetScissorRects(1, &scissor);
 }
 
 void NotifyTargets(const Targets& t)
@@ -2307,6 +2366,7 @@ void DrawCubes(const DrawParams* p)
         return;
 
     BindTargets(cl, t);
+    SetViewport(cl, t, nullptr);
     cl->SetGraphicsRootSignature(g.cubeRootSignature.Get());
     cl->SetPipelineState(pso);
     cl->SetGraphicsRoot32BitConstants(0, kCubeConstantCount, p->viewProj, 0);
@@ -2343,20 +2403,57 @@ DXGI_FORMAT ToSrvFormat(DXGI_FORMAT f, bool srgb)
     }
 }
 
-// 링에서 드로우 슬롯 하나를 잡는다. 슬롯을 마지막으로 쓴 프레임이 GPU 에서 끝나지 않았으면 실패.
-bool AllocateSlot(UINT& slot)
+// 이 프레임보다 앞 프레임이 GPU 에서 끝나기를 기다린다. false = 기다릴 수 없거나 시간이 지났다
+bool WaitForFrame(ID3D12Fence* fence, UINT64 value)
+{
+    if (g.slotWaitFailed)
+        return false;
+    LARGE_INTEGER start, end;
+    QueryPerformanceCounter(&start);
+    if (!g.slotEvent)
+        g.slotEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g.slotEvent || FAILED(fence->SetEventOnCompletion(value, g.slotEvent)))
+        return false;
+    WaitForSingleObject(g.slotEvent, kSlotWaitTimeoutMs);
+    QueryPerformanceCounter(&end);
+    if ((g.debugFlags.load(std::memory_order_relaxed) & kDbgCpuTiming) != 0)
+    {
+        g.cpuTicks[kCpuWait].fetch_add(uint64_t(end.QuadPart - start.QuadPart), std::memory_order_relaxed);
+        g.cpuCalls[kCpuWait].fetch_add(1, std::memory_order_relaxed);
+    }
+    g.slotWaitFailed = fence->GetCompletedValue() < value;
+    return !g.slotWaitFailed;
+}
+
+// 링에서 드로우 슬롯 하나를 잡는다. 슬롯을 마지막으로 쓴 앞 프레임이 GPU 에서 끝나지 않았으면 그 프레임을 기다린다 (2026-12-25: CPU 가 빨라지면
+// GPU 보다 여러 프레임 앞서가서 슬롯이 모자랄 수 있다. 예전에는 드로우를 건너뛰었다). 이번 프레임이 슬롯을 다 썼으면 실패.
+// nextFence / completed = 이번 프레임의 펜스 값과 끝난 값 (이벤트마다 한 번만 읽고, 모자랄 때만 다시 읽는다)
+bool AllocateSlot(UINT& slot, UINT64 nextFence, UINT64& completed)
 {
     std::lock_guard<std::mutex> lock(g.ringMutex);
     slot = g.ringCursor;
-    ID3D12Fence* fence = g.d3d12->GetFrameFence();
-    if (fence && g.slotFence[slot] > fence->GetCompletedValue())
+    const UINT64 used = g.slotFence[slot];
+    if (used > completed)
     {
-        SetError("Material ring exhausted (%u draws in flight) - skipping draw", kRingSlots);
-        return false;
+        ID3D12Fence* fence = g.d3d12->GetFrameFence();
+        completed = fence ? fence->GetCompletedValue() : used;
+        if (used > completed && used < nextFence && WaitForFrame(fence, used))
+            completed = fence->GetCompletedValue();
+        if (used > completed)
+        {
+            SetError("Material ring exhausted (%u draws in flight) - skipping draw", kRingSlots);
+            return false;
+        }
     }
-    g.slotFence[slot] = g.d3d12->GetNextFrameFenceValue();
+    g.slotFence[slot] = nextFence;
     g.ringCursor = (slot + 1) % kRingSlots;
     return true;
+}
+
+bool AllocateSlot(UINT& slot)
+{
+    UINT64 completed = 0;
+    return AllocateSlot(slot, g.d3d12->GetNextFrameFenceValue(), completed);
 }
 
 // 텍스처 SRV 를 쓴다. 지원하지 않는 리소스(2D 단일 슬라이스가 아님)나 null 은 null SRV (샘플 시 0).
@@ -2752,7 +2849,7 @@ ComPtr<ID3D12Resource> CreateInstanceResource(UINT capacity)
 }
 
 // kEventInstances: Upload = 이 번호까지의 대기 업로드를 (필요하면 버퍼를 키운 뒤) 복사 / Release = 버퍼를 펜스 후 해제
-// 드로우는 인스턴스 버퍼를 전환하지 않는다 (DrawMeshlets). 그래서 이번 프레임에 이미 쓴 버퍼는 COMMON 인지 읽기 상태인지 알 수 없고
+// 드로우는 인스턴스 버퍼를 전환하지 않는다 (RecordDraw). 그래서 이번 프레임에 이미 쓴 버퍼는 COMMON 인지 읽기 상태인지 알 수 없고
 // (ExecuteCommandLists 가 어디서 끊겼는지 모른다), 그때는 새 버퍼에 옛 내용과 업로드를 복사해 바꿔 끼운다. 이번 프레임에 처음 쓰는 버퍼는 항상 COMMON 이다.
 void InstanceEvent(const InstanceEventParams* e)
 {
@@ -3083,22 +3180,20 @@ uint32_t LodChunkCount(const MeshletDrawParams* p)
     return (flags & kLodFlagChunks) != 0 && p->lods ? count : 0;
 }
 
-// 드로우를 위해 준비된 것을 꺼낸다 (한 번만). 준비되지 않았으면 false
-bool TakePrepared(const MeshletDrawParams* p, PreparedDraw& out)
+// 드로우를 위해 준비된 것을 꺼낸다 (한 번만, cullMutex 안에서 호출). 준비되지 않았으면 false
+bool TakePrepared(const MeshletDrawParams* p, UINT64 nextFence, PreparedDraw& out)
 {
     const uint32_t id = p->cullFlags >> kCullFlagIdShift;
     if (id == 0)
         return false;
-    std::lock_guard<std::mutex> lock(g.cullMutex);
     auto it = g.preparedDraws.find(id);
     if (it == g.preparedDraws.end())
         return false;
     out = std::move(it->second);
     g.preparedDraws.erase(it);
-    const UINT64 fence = g.d3d12->GetNextFrameFenceValue();
     for (PrepareArena* arena : {out.arena.get(), out.list.get()})
         if (arena)
-            arena->usedFence = fence;
+            arena->usedFence = nextFence;
     g.preparedConsumed.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -3152,9 +3247,9 @@ std::shared_ptr<PrepareArena> AcquireArena(UINT64 size, UINT64 nextFence, const 
 // 한 패스 (여러 렌더러) 의 Indirect 드로우를 그리기 전에 한꺼번에 컬링한다 (2026-12-25). 드로우마다 하면 컴퓨트 / 복사 / 상태 전환이 드로우 사이에 끼어
 // GPU 가 매번 앞 드로우가 끝나기를 기다린다 (렌더러 40 × 25 인스턴스에서 드로우 하나에 100 µs 넘게). 여기서는 단계마다 배리어 하나:
 //   0 으로 → 인스턴스 컬링 (배치마다) → LOD 청크 컬링 (드로우마다) → 인자 (한 번) → 버퍼를 읽기 상태로. 드로우는 ExecuteIndirect 만 한다.
-// 드로우 = MeshletDrawParams 사본의 연결 리스트 (사본의 colorBuffer = 다음 사본). 셰이더 결과는 드로우마다 컬링할 때와 같다.
-// 검사에 걸린 드로우는 빼고 (DrawMeshlets 가 같은 검사에서 알리고 건너뛴다), 버퍼를 못 만들면 전부 드로우마다 컬링한다.
-void PrepareDraws(const MeshletDrawParams* first)
+// 셰이더 결과는 드로우마다 컬링할 때와 같다. 드로우의 대상 버퍼 / 그림자 / URP 포인터는 아직 채워지지 않았을 수 있으므로 읽지 않는다.
+// 검사에 걸린 드로우는 빼고 (ResolveDraw 가 같은 검사에서 알리고 건너뛴다), 버퍼를 못 만들면 전부 드로우마다 컬링한다.
+void PrepareDraws(const MeshletDrawParams* const* draws, size_t drawCount)
 {
     CpuTimer timer(kCpuPrepare);
     const UINT64 nextFence = g.d3d12->GetNextFrameFenceValue();
@@ -3186,8 +3281,9 @@ void PrepareDraws(const MeshletDrawParams* first)
     std::vector<Item> items;
     std::map<std::pair<uint32_t, uint32_t>, int> jobOf; // (cullHandle, cullBatch) → 마지막 작업
     UINT64 work = 0, listUints = 0;
-    for (const MeshletDrawParams* p = first; p; p = static_cast<const MeshletDrawParams*>(p->colorBuffer))
+    for (size_t i = 0; i < drawCount; ++i)
     {
+        const MeshletDrawParams* p = draws[i];
         const uint32_t mode = p->passKind == kPassShadow ? kHiZModeNone : p->hizMode & kHiZModeMask;
         const uint32_t dispatchY = p->instancingMode == kInstancingOff ? 1u : p->instanceCount;
         const std::pair<uint32_t, uint32_t> batch{p->cullHandle, p->constants[kConstCullBatch]};
@@ -3612,234 +3708,681 @@ void PrepareDraws(const MeshletDrawParams* first)
     g.preparedCount.fetch_add(items.size(), std::memory_order_relaxed);
 }
 
-void DrawMeshlets(const MeshletDrawParams* p)
+// ---------------------------------------------------------------------------
+// 드로우 테이블 (2026-12-25)
+// 드로우마다 디스크립터 41 개를 새로 만들면 렌더 스레드 시간의 절반이 거기에 든다. 바뀌는 단위별로 CPU 전용 힙 (templateHeap) 에 한 번만 만들고 드로우의 테이블은
+// 거기서 복사한다: 머티리얼 + 에셋 (MaterialTable), 카메라의 URP 입력 + 섀도맵 (CameraTable), 인스턴스 / 컬링 / HiZ 버퍼. 모두 같은 드로우는 테이블을 같이 쓴다.
+// 포인터가 같으면 같은 리소스라고 볼 수 있는 것은 프레임 안에서만이다: 이번 프레임에 기록한 리소스는 프레임 펜스가 지날 때까지 해제되지 않는다.
+// 모두 렌더 스레드 이벤트 안에서만 쓴다 (serializeMutex).
+// ---------------------------------------------------------------------------
+
+// 키 → 번호. 키는 통째로 비교하므로 8 바이트 배수이고 빈틈이 없어야 한다. Clear 는 세대만 바꾸고 메모리는 계속 쓴다
+template <class Key>
+class KeyMap
+{
+    static_assert(sizeof(Key) % 8 == 0 && std::is_trivially_copyable_v<Key>, "key is hashed and compared as 64-bit words");
+    struct Entry
+    {
+        Key      key;
+        uint32_t generation;
+        uint32_t value;
+    };
+    std::vector<Entry> m_Entries; // 크기 = 2 의 거듭제곱, 절반까지만 채운다
+    size_t             m_Count = 0;
+    uint32_t           m_Generation = 1;
+
+    Entry& Probe(const Key& key)
+    {
+        uint64_t words[sizeof(Key) / 8], h = 0;
+        std::memcpy(words, &key, sizeof(Key));
+        for (uint64_t w : words)
+        {
+            h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+            h ^= h >> 32;
+        }
+        const size_t mask = m_Entries.size() - 1;
+        for (size_t i = size_t(h) & mask;; i = (i + 1) & mask)
+        {
+            Entry& entry = m_Entries[i];
+            if (entry.generation != m_Generation || std::memcmp(&entry.key, &key, sizeof(Key)) == 0)
+                return entry;
+        }
+    }
+    void Grow()
+    {
+        std::vector<Entry> old(std::max<size_t>(64, m_Entries.size() * 2)); // 세대 0 = 빈 칸
+        old.swap(m_Entries);
+        for (const Entry& entry : old)
+            if (entry.generation == m_Generation)
+                Probe(entry.key) = entry;
+    }
+
+public:
+    void Clear()
+    {
+        m_Count = 0;
+        if (++m_Generation == 0)
+        {
+            std::fill(m_Entries.begin(), m_Entries.end(), Entry{});
+            m_Generation = 1;
+        }
+    }
+    // 키의 번호. added = 처음 보는 키 (부르는 쪽이 번호를 채운다). 참조는 다음 호출까지만 쓴다
+    uint32_t& At(const Key& key, bool& added)
+    {
+        if ((m_Count + 1) * 2 > m_Entries.size())
+            Grow();
+        Entry& entry = Probe(key);
+        added = entry.generation != m_Generation;
+        if (added)
+        {
+            entry.key = key;
+            entry.generation = m_Generation;
+            ++m_Count;
+        }
+        return entry.value;
+    }
+};
+
+struct ResourceKey { ID3D12Resource* resource; };
+struct BufferKey { ID3D12Resource* resource; uint64_t kind; }; // kind = 구조체 크기, 0 = HiZ 텍스처
+struct MaterialKey
+{
+    void*    buffers[kMeshletSrvCount];
+    void*    textures[kMaterialTextureCount];
+    void*    lods;
+    void*    vertexColors;
+    uint32_t textureSRGBMask;
+    uint32_t fullVertex;
+};
+static_assert(sizeof(MaterialKey) == 8 * (kMeshletSrvCount + kMaterialTextureCount + 3), "MaterialKey must have no padding");
+struct TableKey
+{
+    uint32_t material, camera, instances, cullIn, hiz, unused; // templateHeap 안의 위치 (이번 프레임에서 하나뿐인 값)
+    D3D12_GPU_VIRTUAL_ADDRESS perDraw;                         // UnityPerDraw (URP PS 가 아니면 0)
+};
+static_assert(sizeof(TableKey) == 32, "TableKey must have no padding");
+
+// 머티리얼 + 에셋의 디스크립터: templateHeap 의 first + 레지스터 (t0..t9, t13..t16, t18..t22 만 채운다)
+struct MaterialTable
+{
+    UINT first = 0;
+    uint64_t event = 0;                             // 리소스 상태를 요청한 마지막 이벤트
+    D3D12_GPU_VIRTUAL_ADDRESS buffers[kMeshletSrvCount] = {};
+    UINT trackedCount = 0;                          // Unity 가 상태를 추적하는 리소스 (중복은 이벤트가 거른다)
+    ID3D12Resource* tracked[kMeshletSrvCount + kMaterialTextureCount + 2] = {};
+};
+
+// 카메라의 입력: templateHeap 의 first = t12 (섀도맵), first + 1.. = space1 (URP CBV + SRV, UnityPerDraw 자리는 null CBV)
+struct CameraTable
+{
+    const UrpFrameParams* urp = nullptr;            // null = URP PS 가 아님
+    ID3D12Resource* shadowMap = nullptr;
+    bool gbuffer = false;
+    bool shadowBound = false;                       // 섀도맵을 읽을 수 있다
+    UINT first = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS globals = 0;          // URP $Globals (b2)
+};
+
+// 이벤트 안에서 같은 타깃을 쓰는 드로우들
+struct DrawTargets
+{
+    // 키
+    uint32_t passKind = 0, colorSRGB = 0, snorm = 0;
+    void*    colorBuffer = nullptr;
+    void*    depthBuffer = nullptr;
+    void*    colorBuffer1 = nullptr;
+    Targets  t;
+    bool     valid = false;                         // false = 그릴 수 없다 (오류는 한 번만 알린다)
+};
+
+struct PipelineKey
+{
+    uint32_t kind, targets, reversedZ, rasterCull, state, flags;
+    bool operator==(const PipelineKey& o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
+};
+
+// 검사가 끝나고 바인딩할 것이 정해진 드로우 (ResolveDraw → RecordDraw)
+struct MeshletDraw
+{
+    const MeshletDrawParams* p = nullptr;
+    PreparedDraw prep;
+    bool prepared = false;         // 모아서 준비한 드로우: 컬링 / 인자 / 보류 목록이 이미 있고, 그 버퍼들은 드로우 사이에서 상태가 바뀌지 않는다
+    bool indirect = false, listDraw = false, chunkMode = false;
+    bool pluginInstances = false;
+    bool hizListShared = false;    // 모아서 준비한 1차의 목록 (상태가 드로우마다 COMMON 으로 돌아오지 않는다)
+    bool statsBegin = false, statsEnd = false;
+    UINT targets = 0;              // DrawScratch::targets 의 번호
+    UINT slot = 0, statsSlot = 0, dispatchY = 1;
+    uint32_t cullFlags = 0, hizFlags = 0, workBase = 0;
+    ID3D12PipelineState* pso = nullptr;
+    ID3D12Resource* instances = nullptr;
+    ID3D12Resource* cull = nullptr;
+    ID3D12Resource* hizList = nullptr; // 보류 meshlet 목록 버퍼 (1차: UAV, 2차: 인자 + SRV)
+    ComPtr<ID3D12Resource> cullHolder, hizHolder; // 드로우가 스스로 컬링할 때 (준비한 드로우의 버퍼는 prep 이 잡고 있다)
+    HiZListRegion hizRegion;
+    D3D12_GPU_DESCRIPTOR_HANDLE table{};
+    D3D12_GPU_VIRTUAL_ADDRESS drawData = 0, receiver = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS buffers[kMeshletSrvCount] = {};
+    uint32_t consts[kMeshletConstantCount]; // Constants (b0)
+
+    ID3D12Resource* CullIn() const { return listDraw ? hizList : cull; }
+};
+
+// 이벤트들이 돌려 쓰는 메모리와 이번 프레임의 디스크립터 묶음
+struct DrawScratch
+{
+    // 이번 프레임 (tablesFence)
+    KeyMap<MaterialKey>        materialMap;         // → materials 의 번호
+    std::vector<MaterialTable> materials;
+    KeyMap<BufferKey>          buffers;             // → templateHeap 의 위치
+    // 이번 이벤트
+    KeyMap<TableKey>           tables;              // → 테이블을 가진 드로우 슬롯
+    std::vector<CameraTable>   cameras;
+    std::vector<DrawTargets>   targets;
+    std::vector<std::pair<PipelineKey, ID3D12PipelineState*>> pipelines;
+    KeyMap<ResourceKey>        trackedMap;
+    std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> tracked; // 상태를 요청하고 알릴 리소스
+    std::vector<MeshletDraw>   draws;
+    std::vector<const MeshletDrawParams*> pointers; // RunEventList
+    uint64_t                   event = 0;
+};
+DrawScratch scratch;
+
+// 드로우 이벤트 하나에서 바뀌지 않는 것과, 바로 앞 드로우에서 찾은 것
+struct DrawEvent
+{
+    ID3D12GraphicsCommandList6* cl = nullptr;
+    UINT64 nextFence = 0, completedFence = 0;
+    uint32_t dbg = 0;
+    int layout = 0, perfDiag = 0;
+    const State::BindingLayout* L = nullptr;
+    // 인스턴스 버퍼: 렌더러의 서브메시들이 같은 핸들을 쓴다
+    int instanceHandle = 0;
+    ComPtr<ID3D12Resource> instances;
+    UINT instanceCapacity = 0;
+    bool instancesNotUploaded = false, instancesEverTinted = true;
+    // 포인터가 같으면 내용도 같다 (이벤트 링의 칸은 이벤트가 끝날 때까지 바뀌지 않는다) → 앞 드로우의 슬롯에 쓴 것을 같이 쓴다
+    const void* urpPerDraw = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS urpPerDrawVA = 0;
+    const void* receiver = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS receiverVA = 0, noReceiverVA = 0;
+    void* shadowBuffer = nullptr;
+    ID3D12Resource* shadowMap = nullptr;
+};
+
+D3D12_CPU_DESCRIPTOR_HANDLE TemplateAt(UINT index)
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE h = g.templateHeap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += SIZE_T(index) * g.srvIncrement;
+    return h;
+}
+
+UINT AllocateTemplates(UINT count)
+{
+    const UINT first = g.templateCursor;
+    g.templateCursor += count;
+    return first;
+}
+
+// 디스크립터 묶음을 모두 잊는다: 새 프레임, 또는 힙을 다 썼을 때 (이미 복사한 테이블은 셰이더 가시 힙에 있으므로 그대로 유효하다)
+void ResetTables()
+{
+    g.templateCursor = 0;
+    scratch.materialMap.Clear();
+    scratch.materials.clear();
+    scratch.buffers.Clear();
+    scratch.tables.Clear();
+    scratch.cameras.clear();
+}
+
+// 이 이벤트가 읽는 Unity 리소스를 적는다. 상태는 첫 기록 앞에서 한 번 요청하고 끝에서 한 번 알린다
+void Track(ID3D12Resource* resource, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)
+{
+    bool added = false;
+    if (!resource)
+        return;
+    scratch.trackedMap.At({resource}, added) = 0;
+    if (added)
+        scratch.tracked.push_back({resource, state});
+}
+
+// 구조화 버퍼 (stride) / HiZ 텍스처 (stride 0) 디스크립터의 위치. null 이면 null SRV
+UINT BufferTemplate(ID3D12Resource* resource, UINT stride)
+{
+    bool added = false;
+    uint32_t& index = scratch.buffers.At({resource, stride}, added);
+    if (added)
+    {
+        index = AllocateTemplates(1);
+        if (stride > 0)
+            WriteBufferSrv(resource, stride, TemplateAt(index));
+        else
+            WriteHiZSrv(resource, TemplateAt(index));
+    }
+    return index;
+}
+
+const MaterialTable& FindMaterialTable(const MeshletDrawParams* p, bool fullVertex)
+{
+    MaterialKey key;
+    std::memcpy(key.buffers, p->buffers, sizeof(key.buffers));
+    static_assert(sizeof(p->textures) + sizeof(p->texturesExtra) == sizeof(key.textures), "textures + texturesExtra = material slots");
+    std::memcpy(key.textures, p->textures, sizeof(p->textures));
+    std::memcpy(key.textures + std::size(p->textures), p->texturesExtra, sizeof(p->texturesExtra));
+    key.lods = p->lods;
+    key.vertexColors = p->vertexColors;
+    key.textureSRGBMask = p->textureSRGBMask;
+    key.fullVertex = fullVertex ? 1u : 0u;
+    bool added = false;
+    uint32_t& index = scratch.materialMap.At(key, added);
+    if (added)
+    {
+        index = uint32_t(scratch.materials.size());
+        MaterialTable m;
+        m.first = AllocateTemplates(kTableSrvCount);
+        auto keep = [&](ID3D12Resource* r) { m.tracked[m.trackedCount++] = r; };
+        for (UINT i = 0; i < kMeshletSrvCount; ++i)
+        {
+            ID3D12Resource* buffer = static_cast<ID3D12Resource*>(key.buffers[i]);
+            WriteBufferSrv(buffer, i == 0 && fullVertex ? kFullVertexStride : kBufferStrides[i], TemplateAt(m.first + i));
+            m.buffers[i] = buffer->GetGPUVirtualAddress();
+            keep(buffer);
+        }
+        for (UINT i = 0; i < kMaterialTextureCount; ++i)
+        {
+            ID3D12Resource* texture = static_cast<ID3D12Resource*>(key.textures[i]);
+            if (WriteTextureSrv(texture, (key.textureSRGBMask >> i) & 1u, TemplateAt(m.first + MaterialTextureRegister(i))))
+                keep(texture);
+        }
+        ID3D12Resource* lods = static_cast<ID3D12Resource*>(key.lods); // LOD 가 꺼져 있으면 null SRV (AS 는 lodScale == 0 이면 읽지 않음, LodLevel 뷰는 0)
+        ID3D12Resource* vertexColors = static_cast<ID3D12Resource*>(key.vertexColors);
+        WriteBufferSrv(lods, kLodStride, TemplateAt(m.first + kTableLod));
+        WriteBufferSrv(vertexColors, kVertexColorStride, TemplateAt(m.first + kTableVertexColors));
+        if (lods)
+            keep(lods);
+        if (vertexColors)
+            keep(vertexColors);
+        scratch.materials.push_back(m);
+    }
+    MaterialTable& m = scratch.materials[index];
+    if (m.event != scratch.event)
+    {
+        m.event = scratch.event;
+        for (UINT i = 0; i < m.trackedCount; ++i)
+            Track(m.tracked[i]);
+    }
+    return m;
+}
+
+// urp = null 이면 space1 은 모두 null 디스크립터 (다른 PS 는 읽지 않지만 테이블은 항상 유효하게 채운다).
+// G 버퍼 PS 는 읽는 리소스가 적어 space1 레지스터 번호가 색 PS 와 다르다 → 칸 i 에 놓을 것을 kUrpGBuffer* 로 바꿔 찾는다 (남는 칸은 null).
+const CameraTable& FindCameraTable(const UrpFrameParams* urp, bool gbuffer, ID3D12Resource* shadowMap)
+{
+    for (const CameraTable& c : scratch.cameras)
+        if (c.urp == urp && c.gbuffer == gbuffer && c.shadowMap == shadowMap)
+            return c;
+    CameraTable c;
+    c.urp = urp;
+    c.gbuffer = gbuffer;
+    c.shadowMap = shadowMap;
+    c.first = AllocateTemplates(1 + kUrpCbvCount + kUrpSrvCount);
+    // t12 섀도맵. 받지 않으면 null SRV (b2 의 cascadeCount 도 0)
+    c.shadowBound = shadowMap && WriteShadowMapSrv(shadowMap, TemplateAt(c.first));
+    if (c.shadowBound)
+        Track(shadowMap);
+    else
+        WriteTextureSrv(nullptr, false, TemplateAt(c.first));
+
+    // CBV = 카메라 스냅샷 (Unity 컴퓨트가 URP 전역 값을 복사한 버퍼) 의 구간, SRV = 섀도맵 / SSAO / 환경 큐브맵 / 반사 프로브 아틀라스 / 추가 라이트 섀도맵 ...
+    // URP $Globals 는 b2 (루트 CBV) → URP 드로우는 그림자 받기 상수 대신 스냅샷 $Globals 를 건다.
+    ID3D12Resource* snapshot = urp ? static_cast<ID3D12Resource*>(urp->snapshot) : nullptr;
+    const D3D12_GPU_VIRTUAL_ADDRESS snapshotVA = snapshot ? snapshot->GetGPUVirtualAddress() : 0;
+    if (snapshot)
+    {
+        c.globals = snapshotVA + kUrpGlobalsSnapshotOffset;
+        Track(snapshot, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    }
+    const UINT cbvCount = !snapshot ? 0 : gbuffer ? kUrpGBufferCbvCount : kUrpCbvCount;
+    const UINT srvCount = !snapshot ? 0 : gbuffer ? kUrpGBufferSrvCount : kUrpSrvCount;
+    for (UINT reg = 0; reg < kUrpCbvCount; ++reg)
+    {
+        const D3D12_CPU_DESCRIPTOR_HANDLE dst = TemplateAt(c.first + 1 + reg);
+        const UINT i = reg >= cbvCount ? 0 : gbuffer ? kUrpGBufferCbvs[reg] : reg;
+        if (reg >= cbvCount || kUrpCbvs[i].perDraw) // UnityPerDraw 는 드로우의 테이블에 (WriteDrawTable)
+        {
+            g.device->CreateConstantBufferView(nullptr, dst);
+            continue;
+        }
+        D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{};
+        cbv.BufferLocation = snapshotVA + kUrpCbvs[i].snapshotOffset;
+        cbv.SizeInBytes = (kUrpCbvs[i].size + 255u) & ~255u;
+        g.device->CreateConstantBufferView(&cbv, dst);
+    }
+    for (UINT reg = 0; reg < kUrpSrvCount; ++reg)
+    {
+        const D3D12_CPU_DESCRIPTOR_HANDLE dst = TemplateAt(c.first + 1 + kUrpCbvCount + reg);
+        if (reg >= srvCount)
+        {
+            WriteUrpSrv(nullptr, kUrpSrvs[reg].dim, dst);
+            continue;
+        }
+        const UINT i = gbuffer ? kUrpGBufferSrvs[reg] : reg;
+        ID3D12Resource* res = nullptr;
+        const uint32_t srvKind = urp->srvKind[i] & kUrpSrvKindMask;
+        if (urp->srv[i])
+        {
+            if (srvKind == kUrpSrvRenderBuffer)
+                res = g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(urp->srv[i]));
+            else if (srvKind == kUrpSrvResource)
+                res = static_cast<ID3D12Resource*>(urp->srv[i]);
+        }
+        // 섀도맵과 URP 텍스처도 머티리얼 텍스처와 같은 상태 (ALL) 로 요청하고 알린다. 빈 칸은 둘 다 Unity 기본 흰 텍스처인데, 이미 ALL 인 텍스처에 PIXEL 을
+        // 요청하면 배리어 없이 지나가고, 이어서 PIXEL 이라고 알리면 Unity 가 실제 상태와 다르게 기억해 다음 드로우의 배리어가 어긋난다
+        if (WriteUrpSrv(res, kUrpSrvs[i].dim, dst, (urp->srvKind[i] & kUrpSrvSrgb) != 0))
+            Track(res);
+    }
+    scratch.cameras.push_back(c);
+    return scratch.cameras.back();
+}
+
+// 드로우의 테이블 (t0..t22 + space1). 이 이벤트에서 이미 만든 것과 같으면 그것을, 아니면 드로우의 슬롯에 복사해 만든다
+D3D12_GPU_DESCRIPTOR_HANDLE WriteDrawTable(const TableKey& key, bool gbuffer, UINT drawSlot)
+{
+    bool added = false;
+    uint32_t& tableSlot = scratch.tables.At(key, added);
+    if (added)
+    {
+        tableSlot = drawSlot;
+        D3D12_CPU_DESCRIPTOR_HANDLE dst = g.srvHeap->GetCPUDescriptorHandleForHeapStart();
+        dst.ptr += SIZE_T(drawSlot) * kSlotDescriptors * g.srvIncrement;
+        // 테이블 순서대로 (레지스터 = 테이블 오프셋)
+        const D3D12_CPU_DESCRIPTOR_HANDLE src[] = {
+            TemplateAt(key.material), TemplateAt(key.instances), TemplateAt(key.cullIn), TemplateAt(key.camera),
+            TemplateAt(key.material + kTableDetail), TemplateAt(key.hiz), TemplateAt(key.material + kTableVertexColors), TemplateAt(key.camera + 1)};
+        const UINT sizes[] = {kTableInstances, 1, 1, 1, kTableHiZ - kTableDetail, 1, kTableSrvCount - kTableVertexColors, kUrpCbvCount + kUrpSrvCount};
+        static_assert(kTableCullIn == kTableInstances + 1 && kTableShadowMap == kTableCullIn + 1 && kTableDetail == kTableShadowMap + 1 &&
+                      kTableVertexColors == kTableHiZ + 1 && kSlotUrpCbvBase == kTableSrvCount && kSlotUrpSrvBase == kSlotUrpCbvBase + kUrpCbvCount,
+                      "table order of the copied ranges");
+        const UINT ranges = UINT(std::size(sizes)) - (kUrpCbvCount + kUrpSrvCount == 0 ? 1u : 0u);
+        const UINT total = kTableSrvCount + kUrpCbvCount + kUrpSrvCount;
+        g.device->CopyDescriptors(1, &dst, &total, ranges, src, sizes, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (key.perDraw != 0)
+        {
+            const UINT cbvCount = gbuffer ? kUrpGBufferCbvCount : kUrpCbvCount;
+            for (UINT reg = 0; reg < cbvCount; ++reg)
+            {
+                const UINT i = gbuffer ? kUrpGBufferCbvs[reg] : reg;
+                if (!kUrpCbvs[i].perDraw)
+                    continue;
+                const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{key.perDraw, (kUrpCbvs[i].size + 255u) & ~255u};
+                g.device->CreateConstantBufferView(&cbv, {dst.ptr + SIZE_T(kSlotUrpCbvBase + reg) * g.srvIncrement});
+            }
+        }
+    }
+    D3D12_GPU_DESCRIPTOR_HANDLE table = g.srvHeap->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += UINT64(tableSlot) * kSlotDescriptors * g.srvIncrement;
+    return table;
+}
+
+// ---------------------------------------------------------------------------
+// Meshlet 드로우
+// ---------------------------------------------------------------------------
+
+// 드로우의 타깃 (DrawScratch::targets 의 번호). 바로 앞 드로우와 같으면 다시 찾지 않는다. false = 그릴 수 없다
+bool ResolveDrawTargets(const MeshletDrawParams* p, UINT& index)
+{
+    const bool shadowPass = p->passKind == kPassShadow; // 색 버퍼를 넘기지 않는다 (깊이 전용 타깃)
+    const uint32_t snorm = p->drawFlags & kDrawFlagColorSNorm;
+    void* color = shadowPass ? nullptr : p->colorBuffer;
+    auto& all = scratch.targets;
+    if (!all.empty())
+    {
+        const DrawTargets& last = all.back();
+        if (last.passKind == p->passKind && last.colorBuffer == color && last.depthBuffer == p->depthBuffer && last.colorBuffer1 == p->colorBuffer1 &&
+            last.colorSRGB == p->colorSRGB && last.snorm == snorm)
+        {
+            index = UINT(all.size() - 1);
+            return last.valid;
+        }
+    }
+    index = UINT(all.size());
+    DrawTargets& d = all.emplace_back();
+    d.passKind = p->passKind;
+    d.colorBuffer = color;
+    d.depthBuffer = p->depthBuffer;
+    d.colorBuffer1 = p->colorBuffer1;
+    d.colorSRGB = p->colorSRGB;
+    d.snorm = snorm;
+    if (!(p->passKind == kPassGBuffer ? ResolveGBufferTargets(*static_cast<const GBufferParams*>(p->colorBuffer1), p->depthBuffer, d.t)
+                                      : ResolveTargets(color, p->depthBuffer, p->colorSRGB != 0, d.t, snorm != 0)))
+        return false;
+    if (p->passKind == kPassMotion && !d.t.depth)
+    {
+        // 깊이 테스트 없이 그리면 가려진 meshlet 의 모션 벡터가 앞 물체 픽셀을 덮는다 → 그리지 않는다
+        SetError("Motion vector pass needs a depth buffer matching the motion vector target (size/MSAA) - skipped");
+        return false;
+    }
+    if (p->passKind == kPassDepthNormals)
+    {
+        if (!d.t.depth)
+        {
+            // 깊이 없이 노멀만 쓰면 가려진 면의 노멀이 남는다 → 그리지 않는다
+            SetError("SSAO prepass needs a depth buffer matching the normals target (size/MSAA) - skipped");
+            return false;
+        }
+        // 프리패스의 두 번째 타깃 = URP 렌더링 레이어 텍스처 (2026-12-02 데칼 레이어). 맞지 않으면 노멀 / 깊이만 쓴다
+        ResolveSecondTarget(p->colorBuffer1, d.t);
+    }
+    d.valid = true;
+    return true;
+}
+
+// 드로우 하나를 검사하고 바인딩할 것을 모두 정한다 (상수 / 테이블을 슬롯에 쓰지만 커맨드 리스트에는 기록하지 않는다). false = 그릴 것이 없다.
+// d.p / d.prepared / d.prep 은 부르는 쪽이 채운다
+bool ResolveDraw(DrawEvent& e, MeshletDraw& d)
 {
     CpuTimer timer(kCpuDrawLookup);
-    // 모아서 준비한 드로우 (2026-12-25): 컬링 / 인자 / 보류 목록이 이미 있고, 그 버퍼들은 드로우 사이에서 상태가 바뀌지 않는다
-    PreparedDraw prep;
-    const bool prepared = TakePrepared(p, prep);
+    const MeshletDrawParams* p = d.p;
+    const bool prepared = d.prepared;
     const bool shadowPass = p->passKind == kPassShadow;
     // SSAO 프리패스: 깊이는 필수, 노멀 (색) 타깃은 선택 (SSAO 소스 = 깊이면 없음)
     const bool depthNormalsPass = p->passKind == kPassDepthNormals;
     // G 버퍼: 타깃은 colorBuffer 가 아니라 GBufferParams (colorBuffer1 칸) 로 받는다. 깊이는 필수
     const bool gbufferPass = p->passKind == kPassGBuffer;
+    const bool motionPass = p->passKind == kPassMotion;
+    const bool colorPass = p->passKind == kPassColor;
     const GBufferParams* gbuffer = gbufferPass ? static_cast<const GBufferParams*>(p->colorBuffer1) : nullptr;
     if (p->dispatchGroups == 0 || (shadowPass || depthNormalsPass || gbufferPass ? !p->depthBuffer : !p->colorBuffer))
-        return;
+        return false;
     if (gbufferPass && !gbuffer)
     {
         SetError("G-buffer pass without GBufferParams");
-        return;
+        return false;
     }
     const bool gbufferTest = gbufferPass && (gbuffer->flags & kGBufferTestPattern) != 0;
-    ID3D12Resource* srvs[kMeshletSrvCount];
     for (UINT i = 0; i < kMeshletSrvCount; ++i)
     {
-        srvs[i] = static_cast<ID3D12Resource*>(p->buffers[i]);
-        if (!srvs[i])
+        if (!p->buffers[i])
         {
             SetError("Meshlet buffer %u is null", i);
-            return;
+            return false;
         }
     }
-
-    ID3D12Resource* lods = static_cast<ID3D12Resource*>(p->lods); // null = LOD 없음
-    ID3D12Resource* vertexColors = static_cast<ID3D12Resource*>(p->vertexColors); // null = 정점 색 없음 (셰이더는 MAT_VERTEX_COLOR 가 꺼져 있으면 읽지 않는다)
 
     // ---- GPU 인스턴싱 검증 ----
     const uint32_t mode = p->instancingMode <= kInstancingIndirect ? p->instancingMode : kInstancingOff;
     // 인스턴스 버퍼: 플러그인 동적 버퍼 핸들 (7번, Unity 상태 추적 밖 — 명시적 배리어) 또는 Unity GraphicsBuffer 리소스
-    const bool pluginInstances = mode != kInstancingOff && (p->drawFlags & kDrawFlagInstanceHandle) != 0;
-    ComPtr<ID3D12Resource> instanceHolder;
-    ID3D12Resource* instances = nullptr;
+    d.pluginInstances = mode != kInstancingOff && (p->drawFlags & kDrawFlagInstanceHandle) != 0;
     bool instancesEverTinted = true; // Unity GraphicsBuffer 인스턴스 (핸들 아님) 는 틴트를 모른다 → 번호 있는 PSO
-    if (pluginInstances)
+    if (d.pluginInstances)
     {
-        UINT capacity = 0;
-        bool notUploaded = false;
         const int handle = int(reinterpret_cast<intptr_t>(p->instances));
-        instanceHolder = FindInstanceBuffer(handle, capacity, notUploaded, &instancesEverTinted);
-        if (!instanceHolder)
+        if (!e.instances || handle != e.instanceHandle)
         {
-            if (!notUploaded)
+            e.instanceHandle = handle;
+            e.instances = FindInstanceBuffer(handle, e.instanceCapacity, e.instancesNotUploaded, &e.instancesEverTinted);
+        }
+        if (!e.instances)
+        {
+            if (!e.instancesNotUploaded)
                 SetError("Instance buffer handle %d not found", handle);
-            return;
+            return false;
         }
-        if (UINT64(p->constants[kConstInstanceOffset]) + p->instanceCount > capacity)
+        if (UINT64(p->constants[kConstInstanceOffset]) + p->instanceCount > e.instanceCapacity)
         {
-            SetError("Instance range out of bounds (%u+%u, capacity %u)", p->constants[kConstInstanceOffset], p->instanceCount, capacity);
-            return;
+            SetError("Instance range out of bounds (%u+%u, capacity %u)", p->constants[kConstInstanceOffset], p->instanceCount, e.instanceCapacity);
+            return false;
         }
-        instances = instanceHolder.Get();
+        // 핸들의 버퍼는 이벤트 (업로드 / 해제) 에서만 바뀌고 옛것은 프레임 펜스까지 남는다 → 이 이벤트 동안은 포인터만 들고 있어도 된다
+        d.instances = e.instances.Get();
+        instancesEverTinted = e.instancesEverTinted;
     }
     else if (mode != kInstancingOff)
-        instances = static_cast<ID3D12Resource*>(p->instances);
-    if (mode != kInstancingOff && (!instances || p->instanceCount == 0))
+        d.instances = static_cast<ID3D12Resource*>(p->instances);
+    if (mode != kInstancingOff && (!d.instances || p->instanceCount == 0))
     {
-        if (!instances)
+        if (!d.instances)
             SetError("Instance buffer is null");
-        return;
+        return false;
     }
-    const UINT dispatchY = mode == kInstancingOff ? 1u : p->instanceCount; // Indirect 는 실제 Y ≤ instanceCount
-    if (p->dispatchGroups > kMaxDispatchDim || dispatchY > kMaxDispatchDim || UINT64(p->dispatchGroups) * dispatchY > kMaxDispatchGroups)
+    d.dispatchY = mode == kInstancingOff ? 1u : p->instanceCount; // Indirect 는 실제 Y ≤ instanceCount
+    if (p->dispatchGroups > kMaxDispatchDim || d.dispatchY > kMaxDispatchDim || UINT64(p->dispatchGroups) * d.dispatchY > kMaxDispatchGroups)
     {
-        SetError("DispatchMesh limit exceeded (%u groups x %u instances) - skipping draw", p->dispatchGroups, dispatchY);
-        return;
+        SetError("DispatchMesh limit exceeded (%u groups x %u instances) - skipping draw", p->dispatchGroups, d.dispatchY);
+        return false;
     }
-    const uint32_t dbg = g.debugFlags.load(std::memory_order_relaxed);
-    const bool asDirect = (dbg & kDbgIndirectAsDirect) != 0 && mode == kInstancingIndirect;
+    const bool asDirect = (e.dbg & kDbgIndirectAsDirect) != 0 && mode == kInstancingIndirect;
     // 보류 meshlet 목록의 2차 드로우: 인스턴스 / 청크 목록 대신 1차가 채운 목록을 ExecuteIndirect 한다 (모든 인스턴싱 모드 공통)
     const uint32_t hizRequest = shadowPass ? kHiZModeNone : p->hizMode & kHiZModeMask;
     const uint32_t hizListId = p->hizMode >> kHiZListIdShift;
-    const bool listDraw = hizRequest == kHiZModeList;
-    const bool indirect = mode == kInstancingIndirect && !asDirect && !listDraw;
-    uint32_t consts[kMeshletConstantCount];
-    std::memcpy(consts, p->constants, sizeof(consts));
+    d.listDraw = hizRequest == kHiZModeList;
+    d.indirect = mode == kInstancingIndirect && !asDirect && !d.listDraw;
+    std::memcpy(d.consts, p->constants, sizeof(d.consts));
     if (asDirect)
-        consts[kConstFlags] &= ~kShaderFlagIndirect; // AS 가 Direct 경로 (instanceOffset + Y, AS 인스턴스 컬링)
-    const uint32_t cullFlags = p->cullFlags | ((dbg & kDbgCullEveryDraw) != 0 ? kCullFlagRunCull : 0u);
+        d.consts[kConstFlags] &= ~kShaderFlagIndirect; // AS 가 Direct 경로 (instanceOffset + Y, AS 인스턴스 컬링)
+    d.cullFlags = p->cullFlags | ((e.dbg & kDbgCullEveryDraw) != 0 ? kCullFlagRunCull : 0u);
     const uint32_t instanceOffset = p->constants[kConstInstanceOffset];
     const uint32_t cullBatch = p->constants[kConstCullBatch];
-    const int layout = std::clamp(g.layout.load(std::memory_order_relaxed), 0, kLayoutCount - 1);
-    const State::BindingLayout& L = g.layouts[layout];
-    ComPtr<ID3D12Resource> cullHolder;
+    const State::BindingLayout& L = *e.L;
     UINT cullCapacity = 0, workCapacity = 0;
-    if (indirect && prepared)
+    if (d.indirect && prepared)
     {
-        if (!prep.arena)
-            return;
-        cullHolder = prep.arena->resource;
-        workCapacity = prep.workCapacity;
+        if (!d.prep.arena)
+            return false;
+        d.cull = d.prep.arena->resource.Get();
+        workCapacity = d.prep.workCapacity;
     }
-    else if (indirect)
+    else if (d.indirect)
     {
         if (!g.dispatchMeshSig || !L.cullPso || !g.argsBuffer)
         {
             SetError("Indirect instancing unavailable on this device");
-            return;
+            return false;
         }
-        UINT& capacity = cullCapacity;
         bool released = false;
-        cullHolder = FindCullBuffer(p->cullHandle, capacity, workCapacity, released);
-        if (!cullHolder)
+        d.cullHolder = FindCullBuffer(p->cullHandle, cullCapacity, workCapacity, released);
+        d.cull = d.cullHolder.Get();
+        if (!d.cull)
         {
             if (!released)
                 SetError("Cull buffer handle %u not found", p->cullHandle);
-            return;
+            return false;
         }
-        if (cullBatch >= kCullBatches || UINT64(instanceOffset) + p->instanceCount > capacity)
+        if (cullBatch >= kCullBatches || UINT64(instanceOffset) + p->instanceCount > cullCapacity)
         {
-            SetError("Cull buffer range out of bounds (batch %u, instances %u+%u, capacity %u)", cullBatch, instanceOffset, p->instanceCount, capacity);
-            return;
+            SetError("Cull buffer range out of bounds (batch %u, instances %u+%u, capacity %u)", cullBatch, instanceOffset, p->instanceCount, cullCapacity);
+            return false;
         }
     }
-    ID3D12Resource* cull = cullHolder.Get();
 
     // ---- HiZ 오클루전 (2026-11-27): 색 / G 버퍼 / 모션 벡터 패스 ----
-    HiZUse hiz;
-    ComPtr<ID3D12Resource> hizList;    // 보류 meshlet 목록 버퍼 (1차: UAV, 2차: 인자 + SRV)
-    HiZListRegion hizRegion;
-    bool hizListShared = false;        // 모아서 준비한 1차의 목록 (상태가 드로우마다 COMMON 으로 돌아오지 않는다)
+    HiZUse ownHiz;
+    HiZUse& hiz = prepared ? d.prep.hiz : ownHiz;
     if (prepared)
     {
-        hiz = prep.hiz;
-        hizRegion = prep.region;
-        if (prep.list)
-            hizList = prep.list->resource;
-        if (listDraw && !hizList)
-            return;
+        d.hizRegion = d.prep.region;
+        d.hizList = d.prep.list ? d.prep.list->resource.Get() : nullptr;
+        if (d.listDraw && !d.hizList)
+            return false;
     }
     else
     {
         const bool lists = L.hizListArgsPso && g.dispatchMeshSig;
-        if (!ResolveHiZ(p, hizRequest, indirect, lists, hiz))
-            return;
-        if (listDraw || hizRequest == kHiZModePost)
+        if (!ResolveHiZ(p, hizRequest, d.indirect, lists, hiz))
+            return false;
+        if (d.listDraw || hizRequest == kHiZModePost)
         {
             std::lock_guard<std::mutex> lock(g.hizMutex);
             auto it = g.hizs.find(int(p->hizHandle));
             const bool sharedMain = it != g.hizs.end() && it->second.preparedSeq == p->hizSeq; // 1차를 모아서 준비했다
-            if (!listDraw)
+            if (!d.listDraw)
             {
                 if (sharedMain)
                 {
                     SetError("Deferred instances were prepared but the second pass was not - skipping draw");
-                    return;
+                    return false;
                 }
             }
             else
             {
                 if (it == g.hizs.end() || !lists)
-                    return;
+                    return false;
                 State::HiZ& h = it->second;
                 auto shared = h.preparedLists.find(hizListId);
                 auto own = h.listRegions.find(hizListId);
                 if (sharedMain && shared != h.preparedLists.end())
                 {
-                    hizList = shared->second.arena->resource;
-                    hizRegion = shared->second.region;
-                    hizListShared = true;
+                    d.hizHolder = shared->second.arena->resource;
+                    d.hizRegion = shared->second.region;
+                    d.hizListShared = true;
                 }
                 else if (h.listSeq == p->hizSeq && own != h.listRegions.end())
                 {
-                    hizList = h.list;
-                    hizRegion = own->second;
+                    d.hizHolder = h.list;
+                    d.hizRegion = own->second;
                 }
                 else
-                    return; // 1차가 보류 없이 그렸다
+                    return false; // 1차가 보류 없이 그렸다
             }
         }
     }
 
-    const UINT statsSlot = p->statsSlot < kStatsSlots ? p->statsSlot : 0;
-    const bool statsBegin = statsSlot != 0 && (p->statsFlags & kStatsBegin) != 0;
-    const bool statsEnd = statsSlot != 0 && (p->statsFlags & kStatsEnd) != 0;
+    d.statsSlot = p->statsSlot < kStatsSlots ? p->statsSlot : 0;
+    d.statsBegin = d.statsSlot != 0 && (p->statsFlags & kStatsBegin) != 0;
+    d.statsEnd = d.statsSlot != 0 && (p->statsFlags & kStatsEnd) != 0;
 
-    ComPtr<ID3D12GraphicsCommandList6> holder;
-    ID3D12GraphicsCommandList6* cl = AcquireCommandList(holder);
-    Targets t;
-    // 그림자 패스는 색 버퍼를 넘기지 않는다 (깊이 전용 타깃)
-    if (!cl || !(gbufferPass ? ResolveGBufferTargets(*gbuffer, p->depthBuffer, t)
-                             : ResolveTargets(shadowPass ? nullptr : p->colorBuffer, p->depthBuffer, p->colorSRGB != 0, t, (p->drawFlags & kDrawFlagColorSNorm) != 0)))
-        return;
-    const bool motionPass = p->passKind == kPassMotion;
-    if (motionPass && !t.depth)
-    {
-        // 깊이 테스트 없이 그리면 가려진 meshlet 의 모션 벡터가 앞 물체 픽셀을 덮는다 → 그리지 않는다
-        SetError("Motion vector pass needs a depth buffer matching the motion vector target (size/MSAA) - skipped");
-        return;
-    }
-    if (depthNormalsPass && !t.depth)
-    {
-        // 깊이 없이 노멀만 쓰면 가려진 면의 노멀이 남는다 → 그리지 않는다
-        SetError("SSAO prepass needs a depth buffer matching the normals target (size/MSAA) - skipped");
-        return;
-    }
-    // 프리패스의 두 번째 타깃 = URP 렌더링 레이어 텍스처 (2026-12-02 데칼 레이어). 맞지 않으면 노멀 / 깊이만 쓴다
-    if (depthNormalsPass)
-        ResolveSecondTarget(p->colorBuffer1, t);
+    if (!ResolveDrawTargets(p, d.targets))
+        return false;
+    const Targets& t = scratch.targets[d.targets].t;
     // 그림자 받기 (색 패스): C# 블록의 섀도맵 렌더 버퍼 → 리소스. 해석 실패 시 받지 않음 (b2 cascadeCount = 0)
-    const ShadowReceiverParams* receiver = p->passKind == kPassColor && (p->drawFlags & kDrawFlagReceiveShadows) != 0
+    const ShadowReceiverParams* receiver = colorPass && (p->drawFlags & kDrawFlagReceiveShadows) != 0
         ? static_cast<const ShadowReceiverParams*>(p->shadowReceiver) : nullptr;
-    ID3D12Resource* shadowMap = receiver && receiver->shadowMap
-        ? g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(receiver->shadowMap)) : nullptr;
+    ID3D12Resource* shadowMap = nullptr;
+    if (receiver && receiver->shadowMap)
+    {
+        if (receiver->shadowMap != e.shadowBuffer)
+        {
+            e.shadowBuffer = receiver->shadowMap;
+            e.shadowMap = g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(receiver->shadowMap));
+        }
+        shadowMap = e.shadowMap;
+    }
     if (receiver && !shadowMap)
         SetError("Shadow map render buffer could not be resolved - drawing without received shadows");
     // URP Lit (색 패스 / 머티리얼 G 버퍼 패스): 카메라 스냅샷 + UnityPerDraw 가 있어야 한다. 없으면 색 패스는 기존 근사 PS 로, G 버퍼 패스는 그리지 않는다
-    const bool colorPass = p->passKind == kPassColor;
     const bool wantsUrp = (colorPass && (p->drawFlags & kDrawFlagUrpLit) != 0) || (gbufferPass && !gbufferTest);
     const UrpFrameParams* urp = wantsUrp && p->urpPerDraw ? static_cast<const UrpFrameParams*>(p->urpFrame) : nullptr;
-    ID3D12Resource* urpSnapshot = urp ? static_cast<ID3D12Resource*>(urp->snapshot) : nullptr;
-    if (wantsUrp && !urpSnapshot)
+    const bool urpLit = urp && urp->snapshot;
+    if (wantsUrp && !urpLit)
     {
         if (gbufferPass)
         {
             SetError("G-buffer draw without URP snapshot / UnityPerDraw - skipped");
-            return;
+            return false;
         }
         SetError("URP Lit draw without snapshot / UnityPerDraw - drawing with the approximate Lit shader");
     }
-    const bool urpLit = urpSnapshot != nullptr;
     const bool urpSpec = urpLit && (p->drawFlags & kDrawFlagUrpSpecular) != 0;
     const PipelineKind kind = shadowPass ? (p->alphaTest ? PipelineKind::MeshletShadowAlphaTest : PipelineKind::MeshletShadow)
                             : motionPass ? (p->alphaTest ? PipelineKind::MeshletMotionAlphaTest : PipelineKind::MeshletMotion)
@@ -3852,7 +4395,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
                                          : (p->alphaTest ? PipelineKind::MeshletAlphaTest : PipelineKind::Meshlet);
     // 알파 투 커버리지 (URP Lit 색 패스의 AlphaToMask): 알파 클립 + 머티리얼이 켬 + MSAA 타깃일 때만. 셰이더에는 materialFlags 로 알린다
     const bool alphaToCoverage = colorPass && urpLit && p->alphaTest && (p->drawFlags & kDrawFlagAlphaToCoverage) != 0 && t.samples > 1;
-    const int diag = std::clamp(g.perfDiag.load(std::memory_order_relaxed), 0, kPerfDiagCount - 1);
+    const int diag = e.perfDiag;
     // 출력 구성 비교 (11..13) 는 셰이더를 바꾸지 않고 아래 noIds / lean / 64 선언만 바꾼다 (모든 패스)
     const int perfDiag = colorPass && diag < kPerfDiagNoLean ? diag : kPerfDiagNone;
     // 번호 없는 PSO (2026-12-03): C# 이 PS 가 번호를 안 쓴다고 했고, 인스턴스 틴트가 없다 (인스턴싱 끔 또는 틴트를 쓴 적 없는 플러그인 버퍼)
@@ -3864,181 +4407,161 @@ void DrawMeshlets(const MeshletDrawParams* p)
                                !(shadowOrMotion && (diag == kPerfDiagShadowMotion128 || diag == kPerfDiagShadowMotionOld));
     const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
     timer.Next(kCpuDrawPipeline);
-    ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, layout, alphaToCoverage, t.rtv1Format,
-                                           colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex,
-                                           shadowPass ? p->blendState : 0u, gbufferPass ? &t.gbufferState : nullptr);
-    if (!pso)
-        return;
+    {
+        // 레이아웃 / 진단 변형은 이벤트 안에서 같다
+        const PipelineKey key{uint32_t(kind), d.targets, p->reversedZ, p->rasterCull, colorPass || shadowPass ? p->blendState : 0u,
+                              (alphaToCoverage ? 1u : 0u) | (smallMeshlets ? 2u : 0u) | (noIds ? 4u : 0u) | (lean ? 8u : 0u) | (fullVertex ? 16u : 0u)};
+        auto& known = scratch.pipelines;
+        auto it = std::find_if(known.begin(), known.end(), [&](const auto& entry) { return entry.first == key; });
+        if (it == known.end())
+        {
+            ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, e.layout, alphaToCoverage, t.rtv1Format,
+                                                   colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex,
+                                                   shadowPass ? p->blendState : 0u, gbufferPass ? &t.gbufferState : nullptr);
+            it = known.insert(known.end(), {key, pso});
+        }
+        d.pso = it->second;
+    }
+    if (!d.pso)
+        return false;
     if (perfDiag == kPerfDiagTriStats) // 삼각형 분류: 뷰포트 = 타깃 전체 (진단 테스트는 뷰포트 사각형을 쓰지 않는다)
-        consts[kConstSelectedMeshlet] = uint32_t(std::min<UINT64>(t.width, 0x3FFF)) | (uint32_t(std::min<UINT>(t.height, 0x3FFF)) << 14) |
-                                        (std::min<uint32_t>(p->rasterCull, 2u) << 28);
+        d.consts[kConstSelectedMeshlet] = uint32_t(std::min<UINT64>(t.width, 0x3FFF)) | (uint32_t(std::min<UINT>(t.height, 0x3FFF)) << 14) |
+                                          (std::min<uint32_t>(p->rasterCull, 2u) << 28);
     timer.Next(kCpuDrawTable);
-    UINT slot;
-    if (!AllocateSlot(slot))
-        return;
+    if (!AllocateSlot(d.slot, e.nextFence, e.completedFence))
+        return false;
 
-    // 슬롯에 DrawData + (Indirect) 인자 초기값 + SRV 테이블 (t0..t12) + 그림자 받기 상수 기록
-    uint8_t* slotData = g.drawDataMapped + size_t(slot) * kDrawDataSlotSize;
-    std::memcpy(slotData, p->drawData, kDrawDataSize);
+    // 슬롯에 DrawData + (Indirect) 인자 초기값 + 그림자 받기 상수 / UnityPerDraw 기록. 슬롯은 쓰기 결합 메모리라 읽으면 느리다 → DrawData 는 사본에서 고쳐 한 번에 쓴다
+    uint8_t* slotData = g.drawDataMapped + size_t(d.slot) * kDrawDataSlotSize;
+    alignas(16) uint8_t drawData[kDrawDataSize];
+    std::memcpy(drawData, p->drawData, kDrawDataSize);
     if (alphaToCoverage)
     {
         uint32_t materialFlags;
-        std::memcpy(&materialFlags, slotData + kDrawDataMaterialFlagsOffset, 4);
+        std::memcpy(&materialFlags, drawData + kDrawDataMaterialFlagsOffset, 4);
         materialFlags |= kMatAlphaToCoverage;
-        std::memcpy(slotData + kDrawDataMaterialFlagsOffset, &materialFlags, 4);
+        std::memcpy(drawData + kDrawDataMaterialFlagsOffset, &materialFlags, 4);
     }
     // M8-4 LOD 청크 컬링: C# 이 요청 (LOD_FLAG_CHUNKS + 서브메시 청크 범위) → Indirect + 작업 영역이 충분하면 켜고 작업 영역 위치를 채운다.
     // 아니면 플래그를 지워 평평한 LOD 판정으로 (같은 결과, 느릴 뿐).
-    const uint32_t chunkCount = indirect ? LodChunkCount(p) : 0;
-    const bool chunkMode = prepared ? indirect && workCapacity > 0
-                                    : chunkCount > 0 && L.chunkPso && L.chunkArgsPso && workCapacity > 0 && UINT64(p->instanceCount) * chunkCount <= workCapacity;
-    const uint32_t workBase = prepared ? prep.args : kCullHeader + 2 * cullCapacity;
-    const uint32_t cullListBase = prepared ? prep.listBase : kCullHeader + 2 * instanceOffset;
-    std::memcpy(slotData + kDrawDataCullListBaseOffset, &cullListBase, 4);
-    if (chunkMode)
+    const uint32_t chunkCount = d.indirect ? LodChunkCount(p) : 0;
+    d.chunkMode = prepared ? d.indirect && workCapacity > 0
+                           : chunkCount > 0 && L.chunkPso && L.chunkArgsPso && workCapacity > 0 && UINT64(p->instanceCount) * chunkCount <= workCapacity;
+    d.workBase = prepared ? d.prep.args : kCullHeader + 2 * cullCapacity;
+    const uint32_t cullListBase = prepared ? d.prep.listBase : kCullHeader + 2 * instanceOffset;
+    std::memcpy(drawData + kDrawDataCullListBaseOffset, &cullListBase, 4);
+    if (d.chunkMode)
     {
-        std::memcpy(slotData + kDrawDataLodWorkBaseOffset, &workBase, 4);
-        std::memcpy(slotData + kDrawDataLodWorkCapacityOffset, &workCapacity, 4);
+        std::memcpy(drawData + kDrawDataLodWorkBaseOffset, &d.workBase, 4);
+        std::memcpy(drawData + kDrawDataLodWorkCapacityOffset, &workCapacity, 4);
     }
     else
     {
         uint32_t lodFlags;
-        std::memcpy(&lodFlags, slotData + kDrawDataLodFlagsOffset, 4);
+        std::memcpy(&lodFlags, drawData + kDrawDataLodFlagsOffset, 4);
         lodFlags &= ~kLodFlagChunks;
-        std::memcpy(slotData + kDrawDataLodFlagsOffset, &lodFlags, 4);
+        std::memcpy(drawData + kDrawDataLodFlagsOffset, &lodFlags, 4);
     }
     // 보류 meshlet 목록 자리 (1차): AS 그룹마다 항목 1개까지. 슬롯까지 받은 뒤 (여기부터는 반드시 그린다) 등록해야 2차가 채워지지 않은 영역을 읽지 않는다
     if (!prepared && (hiz.flags & kHiZDeferMeshlet) != 0)
     {
         std::lock_guard<std::mutex> lock(g.hizMutex);
         auto it = g.hizs.find(int(p->hizHandle));
-        if (it == g.hizs.end() || !AcquireHiZList(it->second, p->hizSeq, hizListId, HiZListItems(p, chunkMode ? chunkCount : 0), hizList, hizRegion))
-            DropHiZList(hiz, indirect);
+        if (it == g.hizs.end() || !AcquireHiZList(it->second, p->hizSeq, hizListId, HiZListItems(p, d.chunkMode ? chunkCount : 0), d.hizHolder, d.hizRegion))
+            DropHiZList(hiz, d.indirect);
     }
-    WriteHiZDrawData(slotData, hiz);
-    const uint32_t hizFlags = hiz.flags;
-    if (indirect && !prepared && !chunkMode)
+    if (!prepared)
+        d.hizList = d.hizHolder.Get();
+    WriteHiZDrawData(drawData, hiz);
+    d.hizFlags = hiz.flags;
+    std::memcpy(slotData, drawData, kDrawDataSize);
+    if (d.indirect && !prepared && !d.chunkMode)
     {
         const D3D12_DISPATCH_MESH_ARGUMENTS init{p->dispatchGroups, 0, 1}; // Y 는 GPU 카운터로 덮어쓴다
         std::memcpy(slotData + kArgsInitOffset, &init, sizeof(init));
     }
-    const D3D12_GPU_VIRTUAL_ADDRESS drawDataVA = g.drawDataRing->GetGPUVirtualAddress() + UINT64(slot) * kDrawDataSlotSize;
-    const UINT firstDescriptor = slot * kSlotDescriptors;
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu = g.srvHeap->GetCPUDescriptorHandleForHeapStart();
-    D3D12_GPU_DESCRIPTOR_HANDLE gpu = g.srvHeap->GetGPUDescriptorHandleForHeapStart();
-    cpu.ptr += SIZE_T(firstDescriptor) * g.srvIncrement;
-    gpu.ptr += UINT64(firstDescriptor) * g.srvIncrement;
-    auto tableEntry = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + SIZE_T(index) * g.srvIncrement}; };
-    for (UINT i = 0; i < kMeshletSrvCount; ++i)
-        WriteBufferSrv(srvs[i], i == 0 && fullVertex ? kFullVertexStride : kBufferStrides[i], tableEntry(i));
-    ID3D12Resource* textures[kMaterialTextureCount]{};
-    constexpr UINT kBaseTextureCount = kMeshletTextureCount + kDetailTextureCount;
-    for (UINT i = 0; i < kMaterialTextureCount; ++i)
+    d.drawData = g.drawDataRing->GetGPUVirtualAddress() + UINT64(d.slot) * kDrawDataSlotSize;
+
+    // SRV / CBV 테이블
+    if (g.templateCursor + kTemplateMaxPerDraw > kTemplateDescriptors)
+        ResetTables();
+    const MaterialTable& material = FindMaterialTable(p, fullVertex);
+    const CameraTable& camera = FindCameraTable(urpLit ? urp : nullptr, urpLit && gbufferPass, shadowMap);
+    std::memcpy(d.buffers, material.buffers, sizeof(d.buffers));
+    if (d.instances && !d.pluginInstances)
+        Track(d.instances);
+    if (urpLit && p->urpPerDraw != e.urpPerDraw)
     {
-        ID3D12Resource* tex = static_cast<ID3D12Resource*>(i < kBaseTextureCount ? p->textures[i] : p->texturesExtra[i - kBaseTextureCount]);
-        if (WriteTextureSrv(tex, (p->textureSRGBMask >> i) & 1u, tableEntry(MaterialTextureRegister(i))))
-            textures[i] = tex;
+        std::memcpy(slotData + kUrpPerDrawOffset, p->urpPerDraw, kUrpPerDrawSize);
+        e.urpPerDraw = p->urpPerDraw;
+        e.urpPerDrawVA = d.drawData + kUrpPerDrawOffset;
     }
-    WriteBufferSrv(instances, kInstanceStride, tableEntry(kTableInstances));
-    ID3D12Resource* cullIn = listDraw ? hizList.Get() : cull;
-    WriteBufferSrv(cullIn, kCullStride, tableEntry(kTableCullIn));
-    WriteBufferSrv(lods, kLodStride, tableEntry(kTableLod)); // LOD 가 꺼져 있으면 null SRV (AS 는 lodScale == 0 이면 읽지 않음, LodLevel 뷰는 0)
-    WriteHiZSrv(hiz.texture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 kHiZRestState
-    WriteBufferSrv(vertexColors, kVertexColorStride, tableEntry(kTableVertexColors));
-    // t12 섀도맵 + b2 상수. 받지 않으면 null SRV + cascadeCount 0 (셰이더가 첫 uint 만 읽고 1 을 돌려준다)
-    if (shadowMap && !WriteShadowMapSrv(shadowMap, tableEntry(kTableShadowMap)))
-        shadowMap = nullptr;
-    if (!shadowMap)
-        WriteTextureSrv(nullptr, false, tableEntry(kTableShadowMap));
-    uint8_t* receiverData = slotData + kShadowReceiverOffset;
-    if (shadowMap)
-        std::memcpy(receiverData, receiver->cbv, kShadowReceiverCbvSize);
+    TableKey key{};
+    key.material = material.first;
+    key.camera = camera.first;
+    key.instances = BufferTemplate(d.instances, kInstanceStride);
+    key.cullIn = BufferTemplate(d.CullIn(), kCullStride);
+    key.hiz = BufferTemplate(hiz.texture.Get(), 0); // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 kHiZRestState
+    key.perDraw = urpLit ? e.urpPerDrawVA : 0;
+    d.table = WriteDrawTable(key, gbufferPass, d.slot);
+
+    // b2: URP PS 는 스냅샷의 URP $Globals, 아니면 그림자 받기 상수 (받지 않으면 cascadeCount 0 — 셰이더가 첫 uint 만 읽고 1 을 돌려준다)
+    if (urpLit)
+        d.receiver = camera.globals;
+    else if (camera.shadowBound)
+    {
+        if (receiver != e.receiver)
+        {
+            std::memcpy(slotData + kShadowReceiverOffset, receiver->cbv, kShadowReceiverCbvSize);
+            e.receiver = receiver;
+            e.receiverVA = d.drawData + kShadowReceiverOffset;
+        }
+        d.receiver = e.receiverVA;
+    }
     else
-        std::memset(receiverData, 0, 16); // cascadeCount, receiverFlags, pad
-    D3D12_GPU_VIRTUAL_ADDRESS receiverVA = drawDataVA + kShadowReceiverOffset;
-
-    // URP Lit (space1): CBV = 카메라 스냅샷 (Unity 컴퓨트가 URP 전역 값을 복사한 버퍼) 구간 / UnityPerDraw (슬롯 +1024),
-    // SRV = 섀도맵 / SSAO / 환경 큐브맵 / 반사 프로브 아틀라스 / 추가 라이트 섀도맵. 다른 PS 는 읽지 않지만 테이블은 항상 유효하게 채운다.
-    // URP $Globals 는 b2 (루트 CBV) → URP Lit 드로우는 그림자 받기 상수 대신 스냅샷 $Globals 를 건다.
-    // G 버퍼 PS 는 읽는 리소스가 적어 space1 레지스터 번호가 색 PS 와 다르다 → 칸 i 에 놓을 것을 kUrpGBuffer* 로 바꿔 찾는다 (남는 칸은 null).
-    ID3D12Resource* urpTextures[kUrpSrvCount > 0 ? kUrpSrvCount : 1]{};
     {
-        const D3D12_GPU_VIRTUAL_ADDRESS snapshotVA = urpSnapshot ? urpSnapshot->GetGPUVirtualAddress() : 0;
-        if (urpLit)
+        if (e.noReceiverVA == 0)
         {
-            std::memcpy(slotData + kUrpPerDrawOffset, p->urpPerDraw, kUrpPerDrawSize);
-            receiverVA = snapshotVA + kUrpGlobalsSnapshotOffset;
+            std::memset(slotData + kShadowReceiverOffset, 0, 16); // cascadeCount, receiverFlags, pad
+            e.noReceiverVA = d.drawData + kShadowReceiverOffset;
         }
-        const UINT cbvCount = !urpLit ? 0 : gbufferPass ? kUrpGBufferCbvCount : kUrpCbvCount;
-        const UINT srvCount = !urpLit ? 0 : gbufferPass ? kUrpGBufferSrvCount : kUrpSrvCount;
-        for (UINT reg = 0; reg < kUrpCbvCount; ++reg)
-        {
-            const D3D12_CPU_DESCRIPTOR_HANDLE dst = tableEntry(kSlotUrpCbvBase + reg);
-            if (reg >= cbvCount)
-            {
-                g.device->CreateConstantBufferView(nullptr, dst);
-                continue;
-            }
-            const UINT i = gbufferPass ? kUrpGBufferCbvs[reg] : reg;
-            D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{};
-            cbv.BufferLocation = kUrpCbvs[i].perDraw ? drawDataVA + kUrpPerDrawOffset : snapshotVA + kUrpCbvs[i].snapshotOffset;
-            cbv.SizeInBytes = (kUrpCbvs[i].size + 255u) & ~255u;
-            g.device->CreateConstantBufferView(&cbv, dst);
-        }
-        for (UINT reg = 0; reg < kUrpSrvCount; ++reg)
-        {
-            const D3D12_CPU_DESCRIPTOR_HANDLE dst = tableEntry(kSlotUrpSrvBase + reg);
-            if (reg >= srvCount)
-            {
-                WriteUrpSrv(nullptr, kUrpSrvs[reg].dim, dst);
-                continue;
-            }
-            const UINT i = gbufferPass ? kUrpGBufferSrvs[reg] : reg;
-            ID3D12Resource* res = nullptr;
-            const uint32_t srvKind = urp->srvKind[i] & kUrpSrvKindMask;
-            if (urp->srv[i])
-            {
-                if (srvKind == kUrpSrvRenderBuffer)
-                    res = g.d3d12->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(urp->srv[i]));
-                else if (srvKind == kUrpSrvResource)
-                    res = static_cast<ID3D12Resource*>(urp->srv[i]);
-            }
-            if (WriteUrpSrv(res, kUrpSrvs[i].dim, dst, (urp->srvKind[i] & kUrpSrvSrgb) != 0))
-                urpTextures[i] = res;
-        }
+        d.receiver = e.noReceiverVA;
     }
 
-    timer.Next(kCpuDrawStates);
-    for (ID3D12Resource* r : srvs)
-        g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    for (ID3D12Resource* r : textures)
-        if (r)
-            g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    if (instances && !pluginInstances)
-        g.d3d12->RequestResourceState(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    if (lods)
-        g.d3d12->RequestResourceState(lods, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    if (vertexColors)
-        g.d3d12->RequestResourceState(vertexColors, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    if (shadowMap)
-        g.d3d12->RequestResourceState(shadowMap, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    if (urpSnapshot)
-        g.d3d12->RequestResourceState(urpSnapshot, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-    // URP 텍스처와 섀도맵도 머티리얼 텍스처와 같은 상태 (ALL) 로 요청하고 알린다. 빈 칸은 둘 다 Unity 기본 흰 텍스처인데, 이미 ALL 인 텍스처에 PIXEL 을
-    // 요청하면 배리어 없이 지나가고, 이어서 PIXEL 이라고 알리면 Unity 가 실제 상태와 다르게 기억해 다음 드로우의 배리어가 어긋난다
-    for (ID3D12Resource* r : urpTextures)
-        if (r && r != shadowMap)
-            g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    timer.Next(kCpuDrawRecord);
-    const uint32_t viewport[4] = {p->viewportX, p->viewportY, p->viewportWidth, p->viewportHeight};
-    BindTargets(cl, t, viewport);
-    if (gbufferPass)
-        cl->OMSetStencilRef(gbuffer->stencilRef);
+    // 보류 meshlet 목록 영역 (HizListBase / HizListCapacity): 컬링 CS 만 쓰는 상수 두 칸. 1차는 컬링 CS 가 먼저 원래 값을 읽으므로 그래픽스에만 넣는다 (RecordDraw)
+    if (d.listDraw)
+    {
+        d.consts[kConstCullBatch] = d.hizRegion.base;
+        d.consts[kConstInstanceCount] = d.hizRegion.capacity;
+    }
+    return true;
+}
+
+// 커맨드 리스트에 지금 묶여 있는 그래픽스 상태 (RecordDraw 가 바뀐 것만 다시 묶는다)
+struct GraphicsBindings
+{
+    bool rootSignature = false;
+    ID3D12PipelineState* pso = nullptr;
+    UINT64 table = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS srvs[kTableSrvCount] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS stats = 0, receiver = 0, cullOut = 0;
+};
+
+// 드로우 하나를 기록한다. 타깃 / 뷰포트 / 힙은 묶여 있다
+void RecordDraw(const DrawEvent& e, const MeshletDraw& d, GraphicsBindings& bound)
+{
+    ID3D12GraphicsCommandList6* cl = e.cl;
+    const MeshletDrawParams* p = d.p;
+    const State::BindingLayout& L = *e.L;
+    const uint32_t dbg = e.dbg;
+    const bool prepared = d.prepared, indirect = d.indirect, listDraw = d.listDraw, chunkMode = d.chunkMode;
+    const uint32_t hizFlags = d.hizFlags;
 
     // 플러그인 소유 버퍼 (통계 / 컬링 / args) 는 Unity 상태 추적에 넣지 않는다. 이벤트마다 COMMON → ... → COMMON:
     // 버퍼는 ExecuteCommandLists 후 COMMON 으로 decay 하므로, 이벤트 시작 상태가 항상 COMMON 으로 확정된다.
     // 통계를 안 모으는 드로우 (기본): 셰이더가 u0 에 접근하지 않으므로 전환하지 않는 더미를 묶는다. 드로우마다 통계 버퍼를 COMMON ↔ UAV 로
     // 바꾸면 GPU 가 앞 드로우의 셰이더가 끝나기를 기다린다 (2026-12-24). 더미는 첫 드로우에서 COMMON → UAV 로 암시적으로 승격된다
+    const UINT statsSlot = d.statsSlot;
     const bool statsBound = statsSlot != 0 || (dbg & kDbgDrawBarriers) != 0;
     ID3D12Resource* statsRes = statsBound ? g.statsBuffer.Get() : g.statsDummy.Get();
     auto barrier = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
@@ -4050,8 +4573,14 @@ void DrawMeshlets(const MeshletDrawParams* p)
         b.Transition.StateAfter = after;
         cl->ResourceBarrier(1, &b);
     };
+    auto uavBarrier = [&](ID3D12Resource* res) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        b.UAV.pResource = res;
+        cl->ResourceBarrier(1, &b);
+    };
     auto transition = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) { barrier(statsRes, before, after); };
-    if (statsBegin && !prep.statsBegun)
+    if (d.statsBegin && !d.prep.statsBegun)
     {
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->CopyBufferRegion(statsRes, UINT64(statsSlot) * kStatsSlotBytes, g.statsZero.Get(), 0, kStatsSlotBytes);
@@ -4061,54 +4590,39 @@ void DrawMeshlets(const MeshletDrawParams* p)
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // 플러그인 인스턴스 버퍼: 컬링 CS (컴퓨트) / AS / MS / PS(틴트) 가 읽기만 하므로 전환하지 않는다. COMMON 에서 암시적으로 승격되거나,
     // 이번 프레임에 업로드했으면 InstanceEvent 가 이미 읽기 상태로 바꿔 두었다. 드로우마다 전환하면 통계 버퍼와 같은 이유로 느리다 (2026-12-24)
-    const bool instanceBarriers = pluginInstances && (dbg & kDbgDrawBarriers) != 0;
+    const bool instanceBarriers = d.pluginInstances && (dbg & kDbgDrawBarriers) != 0;
     if (instanceBarriers)
-        barrier(instances, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-
-    // UnityRHI HeapHook: 우리 힙 바인딩을 "플러그인 소유"로 표시 → 끝나면 Unity 힙 복원
-    HeapHookScope hookScope(cl);
+        barrier(d.instances, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 
     const D3D12_GPU_VIRTUAL_ADDRESS statsVA = statsRes->GetGPUVirtualAddress() + UINT64(statsSlot) * kStatsSlotBytes;
     ID3D12Resource* args = g.argsBuffer.Get();
-    // 테이블을 쓰는 첫 바인딩(컬링 CS 포함) 전에 우리 힙을 바인딩한다 (HeapHook 괄호 안).
-    // 이벤트 후 Unity 가 자기 힙을 다시 바인딩한다 (ModifiesCommandBuffersState).
-    ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
-    cl->SetDescriptorHeaps(1, heaps);
+    ID3D12Resource* cull = d.cull;
+    ID3D12Resource* hizList = d.hizList;
+    ID3D12Resource* cullIn = d.CullIn();
     // 레이아웃이 루트 SRV 로 두는 레지스터의 GPU 주소 (없는 인스턴스/컬링 버퍼는 접근하지 않으므로 아무 유효한 버퍼로 채운다)
     auto rootSrvVA = [&](UINT reg) {
-        ID3D12Resource* r = reg < kMeshletSrvCount ? srvs[reg] : reg == kTableInstances ? instances : reg == kTableCullIn ? cullIn : reg == kTableLod ? lods : nullptr;
-        return (r ? r : srvs[0])->GetGPUVirtualAddress();
+        if (reg < kMeshletSrvCount)
+            return d.buffers[reg];
+        ID3D12Resource* r = reg == kTableInstances ? d.instances : reg == kTableCullIn ? cullIn : reg == kTableLod ? static_cast<ID3D12Resource*>(p->lods) : nullptr;
+        return r ? r->GetGPUVirtualAddress() : d.buffers[0];
     };
-    // 보류 meshlet 목록 영역 (HizListBase / HizListCapacity): 컬링 CS 만 쓰는 상수 두 칸. 1차는 컬링 CS 가 먼저 원래 값을 읽으므로 그래픽스에만 넣는다
-    uint32_t gfxConsts[kMeshletConstantCount];
-    if (listDraw)
-    {
-        consts[kConstCullBatch] = hizRegion.base;
-        consts[kConstInstanceCount] = hizRegion.capacity;
-    }
-    std::memcpy(gfxConsts, consts, sizeof(gfxConsts));
-    if ((hizFlags & kHiZDeferMeshlet) != 0)
-    {
-        gfxConsts[kConstCullBatch] = hizRegion.base;
-        gfxConsts[kConstInstanceCount] = hizRegion.capacity;
-    }
-    const UINT64 hizListOffset = UINT64(hizRegion.base) * 4;
+    const UINT64 hizListOffset = UINT64(d.hizRegion.base) * 4;
     // 컴퓨트 (컬링 CS 들) 바인딩: 그래픽스와 같은 루트 시그니처 / 테이블 / 상수
     bool computeBound = false;
-    auto bindCompute = [&]() {
+    auto bindCompute = [&](D3D12_GPU_VIRTUAL_ADDRESS cullOutVA) {
         if (computeBound)
             return;
         computeBound = true;
         cl->SetComputeRootSignature(L.computeRootSignature.Get());
-        cl->SetComputeRoot32BitConstants(kRootConstants, kMeshletConstantCount, consts, 0);
-        cl->SetComputeRootDescriptorTable(kRootTable, gpu); // CS 는 t10 (인스턴스) / t16 (LOD) 만 읽는다. t11 은 이 동안 UAV 상태지만 접근하지 않음
+        cl->SetComputeRoot32BitConstants(kRootConstants, kMeshletConstantCount, d.consts, 0);
+        cl->SetComputeRootDescriptorTable(kRootTable, d.table); // CS 는 t10 (인스턴스) / t16 (LOD) 만 읽는다. t11 은 이 동안 UAV 상태지만 접근하지 않음
         for (UINT reg = 0; reg < kTableSrvCount; ++reg)
             if (L.srvParam[reg] != kNoRootParam)
                 cl->SetComputeRootShaderResourceView(L.srvParam[reg], rootSrvVA(reg));
-        cl->SetComputeRootConstantBufferView(kRootDrawData, drawDataVA);
-        cl->SetComputeRootConstantBufferView(kRootShadowReceiver, receiverVA); // CS 는 사용 안 함 (유효한 주소로만 채움)
+        cl->SetComputeRootConstantBufferView(kRootDrawData, d.drawData);
+        cl->SetComputeRootConstantBufferView(kRootShadowReceiver, d.receiver); // CS 는 사용 안 함 (유효한 주소로만 채움)
         cl->SetComputeRootUnorderedAccessView(kRootStats, statsVA);
-        cl->SetComputeRootUnorderedAccessView(kRootCullOut, cullIn->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(kRootCullOut, cullOutVA);
     };
     auto globalBarrier = [&]() {
         D3D12_RESOURCE_BARRIER gb[2]{};
@@ -4120,34 +4634,28 @@ void DrawMeshlets(const MeshletDrawParams* p)
         globalBarrier();
     if ((dbg & kDbgDummyCompute) != 0 && !indirect)
     {
-        cl->SetComputeRootSignature(L.computeRootSignature.Get());
-        cl->SetComputeRoot32BitConstants(kRootConstants, kMeshletConstantCount, consts, 0);
-        cl->SetComputeRootDescriptorTable(kRootTable, gpu);
-        for (UINT reg = 0; reg < kTableSrvCount; ++reg)
-            if (L.srvParam[reg] != kNoRootParam)
-                cl->SetComputeRootShaderResourceView(L.srvParam[reg], rootSrvVA(reg));
-        cl->SetComputeRootConstantBufferView(kRootDrawData, drawDataVA);
-        cl->SetComputeRootConstantBufferView(kRootShadowReceiver, receiverVA);
-        cl->SetComputeRootUnorderedAccessView(kRootStats, statsVA);
-        cl->SetComputeRootUnorderedAccessView(kRootCullOut, statsVA);
+        bindCompute(statsVA);
+        computeBound = false; // 2차 목록의 인자 CS 는 다시 묶는다 (u1 이 다르다)
         if (L.cullPso)
             cl->SetPipelineState(L.cullPso.Get());
+        bound = GraphicsBindings{};
     }
     if (indirect && !prepared)
     {
         // (1) 배치의 첫 서브메시: 인스턴스 컬링 CS → 컬링 버퍼에 보이는 인스턴스 목록 + 카운터
         // (청크 모드면 같은 복사 단계에서 청크 작업 개수도 0 으로, HiZ 1차면 보류 카운터도 0 으로 — HiZ 가 무효라도 2차가 빈 목록을 읽게)
+        const uint32_t cullBatch = p->constants[kConstCullBatch];
         D3D12_RESOURCE_STATES cullState = D3D12_RESOURCE_STATE_COMMON;
-        if ((cullFlags & kCullFlagRunCull) != 0)
+        if ((d.cullFlags & kCullFlagRunCull) != 0)
         {
             barrier(cull, cullState, D3D12_RESOURCE_STATE_COPY_DEST);
             cl->CopyBufferRegion(cull, UINT64(cullBatch) * 4, g.statsZero.Get(), 0, 4); // 카운터 = 0
-            if (hizRequest == kHiZModeMain)
+            if (p->passKind != kPassShadow && (p->hizMode & kHiZModeMask) == kHiZModeMain)
                 cl->CopyBufferRegion(cull, UINT64(kCullBatches + cullBatch) * 4, g.statsZero.Get(), 0, 4);
             if (chunkMode)
-                cl->CopyBufferRegion(cull, UINT64(workBase + 3) * 4, g.statsZero.Get(), 0, 4);
+                cl->CopyBufferRegion(cull, UINT64(d.workBase + 3) * 4, g.statsZero.Get(), 0, 4);
             barrier(cull, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            bindCompute();
+            bindCompute(cull->GetGPUVirtualAddress());
             cl->SetPipelineState(L.cullPso.Get());
             cl->Dispatch((p->instanceCount + kCullGroupSize - 1) / kCullGroupSize, 1, 1);
             cullState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -4155,7 +4663,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         else if (chunkMode)
         {
             barrier(cull, cullState, D3D12_RESOURCE_STATE_COPY_DEST);
-            cl->CopyBufferRegion(cull, UINT64(workBase + 3) * 4, g.statsZero.Get(), 0, 4);
+            cl->CopyBufferRegion(cull, UINT64(d.workBase + 3) * 4, g.statsZero.Get(), 0, 4);
             barrier(cull, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             cullState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         }
@@ -4163,23 +4671,15 @@ void DrawMeshlets(const MeshletDrawParams* p)
         if (chunkMode)
         {
             // (2c) M8-4: (보이는 인스턴스 × 서브메시 청크) 를 LOD 로 걸러 작업 목록에 압축 → 인자 CS → 작업마다 AS 그룹 1개
-            bindCompute();
-            if (cullState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && (cullFlags & kCullFlagRunCull) != 0)
-            {
-                D3D12_RESOURCE_BARRIER uav{};
-                uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                uav.UAV.pResource = cull; // 인스턴스 목록 / 개수 → 청크 CS
-                cl->ResourceBarrier(1, &uav);
-            }
+            bindCompute(cull->GetGPUVirtualAddress());
+            if (cullState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && (d.cullFlags & kCullFlagRunCull) != 0)
+                uavBarrier(cull); // 인스턴스 목록 / 개수 → 청크 CS
             // 그룹 1개 = 인스턴스 슬롯 1개 (보이지 않는 슬롯은 바로 나감). 배치의 인스턴스 수 ≤ 65535 (C# 배치 분할)
             const UINT gx = std::min<UINT>(p->instanceCount, kMaxDispatchDim);
             const UINT gy = (p->instanceCount + kMaxDispatchDim - 1) / kMaxDispatchDim;
             cl->SetPipelineState(L.chunkPso.Get());
             cl->Dispatch(gx, gy, 1);
-            D3D12_RESOURCE_BARRIER uav{};
-            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            uav.UAV.pResource = cull;
-            cl->ResourceBarrier(1, &uav);
+            uavBarrier(cull);
             cl->SetPipelineState(L.chunkArgsPso.Get());
             cl->Dispatch(1, 1, 1);
             barrier(cull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -4189,8 +4689,8 @@ void DrawMeshlets(const MeshletDrawParams* p)
         {
             barrier(cull, cullState, D3D12_RESOURCE_STATE_COPY_SOURCE);
             // (2) args = {meshletGroups (슬롯 초기값), 보이는 인스턴스 수 (카운터), 1}. 겹치지 않는 복사 3개 (복사 간 WAW 회피)
-            const UINT64 argsOffset = UINT64(slot) * kArgsSlotSize;
-            const UINT64 initOffset = UINT64(slot) * kDrawDataSlotSize + kArgsInitOffset;
+            const UINT64 argsOffset = UINT64(d.slot) * kArgsSlotSize;
+            const UINT64 initOffset = UINT64(d.slot) * kDrawDataSlotSize + kArgsInitOffset;
             barrier(args, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
             cl->CopyBufferRegion(args, argsOffset + 0, g.drawDataRing.Get(), initOffset + 0, 4);
             cl->CopyBufferRegion(args, argsOffset + 4, cull, UINT64(cullBatch) * 4, 4);
@@ -4208,54 +4708,79 @@ void DrawMeshlets(const MeshletDrawParams* p)
     else if ((hizFlags & kHiZDeferMeshlet) != 0)
     {
         // 1차: 보류 meshlet 개수 = 0 → AS 가 채운다
-        barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        cl->CopyBufferRegion(hizList.Get(), hizListOffset, g.statsZero.Get(), 0, kHiZListHeader * 4);
-        barrier(hizList.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        barrier(hizList, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl->CopyBufferRegion(hizList, hizListOffset, g.statsZero.Get(), 0, kHiZListHeader * 4);
+        barrier(hizList, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     else if (listDraw)
     {
         // 2차: 보류 meshlet 개수 → 인자
-        if (hizListShared)
-        {
-            D3D12_RESOURCE_BARRIER uav{}; // 모아서 준비한 1차의 목록은 UAV 상태로 남아 있다
-            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            uav.UAV.pResource = hizList.Get();
-            cl->ResourceBarrier(1, &uav);
-        }
+        if (d.hizListShared)
+            uavBarrier(hizList); // 모아서 준비한 1차의 목록은 UAV 상태로 남아 있다
         else
-            barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        bindCompute();
+            barrier(hizList, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        bindCompute(hizList->GetGPUVirtualAddress());
         cl->SetPipelineState(L.hizListArgsPso.Get());
         cl->Dispatch(1, 1, 1);
-        barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kListReadState);
+        barrier(hizList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kListReadState);
     }
+    // 드로우 사이에서 버퍼 내용이나 PSO 가 바뀌었다 → 모두 다시 묶는다 (정적 데이터로 선언한 테이블 / 루트 뷰는 내용이 정해진 뒤에 묶어야 한다)
+    if (!prepared && (indirect || listDraw || (hizFlags & kHiZDeferMeshlet) != 0))
+        bound = GraphicsBindings{};
 
-    cl->SetGraphicsRootSignature(L.rootSignature.Get());
-    cl->SetPipelineState(pso);
-    cl->SetGraphicsRoot32BitConstants(kRootConstants, kMeshletConstantCount, gfxConsts, 0);
-    cl->SetGraphicsRootDescriptorTable(kRootTable, gpu); // 인스턴싱/Indirect 가 꺼져 있으면 t10/t11 은 null SRV (접근 안 함)
-    for (UINT reg = 0; reg < kTableSrvCount; ++reg)
-        if (L.srvParam[reg] != kNoRootParam)
-            cl->SetGraphicsRootShaderResourceView(L.srvParam[reg], rootSrvVA(reg));
-    cl->SetGraphicsRootUnorderedAccessView(kRootStats, statsVA);
-    cl->SetGraphicsRootConstantBufferView(kRootDrawData, drawDataVA);
-    cl->SetGraphicsRootConstantBufferView(kRootShadowReceiver, receiverVA);
-    // 그래픽스의 u1 = 1차 AS 가 쓰는 보류 meshlet 목록. 아니면 사용 안 함 (유효한 주소로만 채움)
-    cl->SetGraphicsRootUnorderedAccessView(kRootCullOut, (hizFlags & kHiZDeferMeshlet) != 0 ? hizList->GetGPUVirtualAddress() : statsVA);
-    if (listDraw)
-        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, hizList.Get(), hizListOffset, nullptr, 0);
-    else if (chunkMode || (indirect && prepared))
-        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, cull, UINT64(workBase) * 4, nullptr, 0); // 인자 = 청크 인자 CS / CSPrepareArgs 결과
-    else if (indirect)
-        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, args, UINT64(slot) * kArgsSlotSize, nullptr, 0);
+    if (!bound.rootSignature)
+    {
+        cl->SetGraphicsRootSignature(L.rootSignature.Get());
+        bound.rootSignature = true;
+    }
+    if (bound.pso != d.pso)
+        cl->SetPipelineState(bound.pso = d.pso);
+    if ((hizFlags & kHiZDeferMeshlet) != 0)
+    {
+        uint32_t consts[kMeshletConstantCount];
+        std::memcpy(consts, d.consts, sizeof(consts));
+        consts[kConstCullBatch] = d.hizRegion.base;
+        consts[kConstInstanceCount] = d.hizRegion.capacity;
+        cl->SetGraphicsRoot32BitConstants(kRootConstants, kMeshletConstantCount, consts, 0);
+    }
     else
-        cl->DispatchMesh(p->dispatchGroups, dispatchY, 1);
+        cl->SetGraphicsRoot32BitConstants(kRootConstants, kMeshletConstantCount, d.consts, 0);
+    if (bound.table != d.table.ptr) // 인스턴싱/Indirect 가 꺼져 있으면 t10/t11 은 null SRV (접근 안 함)
+    {
+        cl->SetGraphicsRootDescriptorTable(kRootTable, d.table);
+        bound.table = d.table.ptr;
+    }
+    for (UINT reg = 0; reg < kTableSrvCount; ++reg)
+    {
+        if (L.srvParam[reg] == kNoRootParam)
+            continue;
+        const D3D12_GPU_VIRTUAL_ADDRESS va = rootSrvVA(reg);
+        if (bound.srvs[reg] != va)
+            cl->SetGraphicsRootShaderResourceView(L.srvParam[reg], bound.srvs[reg] = va);
+    }
+    if (bound.stats != statsVA)
+        cl->SetGraphicsRootUnorderedAccessView(kRootStats, bound.stats = statsVA);
+    cl->SetGraphicsRootConstantBufferView(kRootDrawData, d.drawData);
+    if (bound.receiver != d.receiver)
+        cl->SetGraphicsRootConstantBufferView(kRootShadowReceiver, bound.receiver = d.receiver);
+    // 그래픽스의 u1 = 1차 AS 가 쓰는 보류 meshlet 목록. 아니면 사용 안 함 (유효한 주소로만 채움)
+    const D3D12_GPU_VIRTUAL_ADDRESS cullOutVA = (hizFlags & kHiZDeferMeshlet) != 0 ? hizList->GetGPUVirtualAddress() : statsVA;
+    if (bound.cullOut != cullOutVA)
+        cl->SetGraphicsRootUnorderedAccessView(kRootCullOut, bound.cullOut = cullOutVA);
+    if (listDraw)
+        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, hizList, hizListOffset, nullptr, 0);
+    else if (chunkMode || (indirect && prepared))
+        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, cull, UINT64(d.workBase) * 4, nullptr, 0); // 인자 = 청크 인자 CS / CSPrepareArgs 결과
+    else if (indirect)
+        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, args, UINT64(d.slot) * kArgsSlotSize, nullptr, 0);
+    else
+        cl->DispatchMesh(p->dispatchGroups, d.dispatchY, 1);
     if (!prepared)
     {
         if (listDraw)
-            barrier(hizList.Get(), kListReadState, hizListShared ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COMMON);
+            barrier(hizList, kListReadState, d.hizListShared ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COMMON);
         else if ((hizFlags & kHiZDeferMeshlet) != 0)
-            barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+            barrier(hizList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         if (chunkMode)
             barrier(cull, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         else if (indirect)
@@ -4265,11 +4790,11 @@ void DrawMeshlets(const MeshletDrawParams* p)
         }
     }
     if (instanceBarriers)
-        barrier(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        barrier(d.instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if ((dbg & kDbgGlobalBarrier) != 0)
         globalBarrier();
 
-    if (statsEnd)
+    if (d.statsEnd)
     {
         // 누적이 끝난 슬롯을 readback 링으로 복사하고, 이 프레임 펜스가 지나면 C# 이 읽는다
         // 같은 프레임(펜스 값)에 같은 슬롯을 여러 번 복사하면 마지막 엔트리를 덮어쓴다 (프레임당 기록 1개).
@@ -4297,24 +4822,129 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
     else if (statsBound)
         transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+}
 
+// 한 패스의 드로우들을 순서대로 그린다 (이벤트 하나 = 목록 하나, 예전 방식은 드로우 하나).
+//   (1) 드로우마다 검사 + 상수 / 테이블 쓰기 → (2) 읽는 Unity 리소스의 상태를 한 번씩 요청 → (3) 기록 (바뀐 것만 다시 묶는다) → (4) 상태를 한 번씩 알린다
+void DrawMeshletList(const MeshletDrawParams* const* params, size_t count)
+{
+    ComPtr<ID3D12GraphicsCommandList6> holder;
+    DrawEvent e;
+    e.cl = count > 0 ? AcquireCommandList(holder) : nullptr;
+    if (!e.cl)
+        return;
+    e.nextFence = g.d3d12->GetNextFrameFenceValue();
+    e.completedFence = CompletedFrameFence();
+    e.dbg = g.debugFlags.load(std::memory_order_relaxed);
+    e.layout = std::clamp(g.layout.load(std::memory_order_relaxed), 0, kLayoutCount - 1);
+    e.perfDiag = std::clamp(g.perfDiag.load(std::memory_order_relaxed), 0, kPerfDiagCount - 1);
+    e.L = &g.layouts[e.layout];
+    if (g.tablesFence != e.nextFence)
+    {
+        g.tablesFence = e.nextFence;
+        ResetTables();
+    }
+    ++scratch.event;
+    scratch.tables.Clear();
+    scratch.cameras.clear();
+    scratch.targets.clear();
+    scratch.pipelines.clear();
+    scratch.trackedMap.Clear();
+    scratch.tracked.clear();
+
+    auto& draws = scratch.draws;
+    draws.clear();
+    draws.resize(count);
+    {
+        // 모아서 준비한 것을 꺼낸다 (한 번만)
+        CpuTimer timer(kCpuDrawLookup);
+        std::lock_guard<std::mutex> lock(g.cullMutex);
+        for (size_t i = 0; i < count; ++i)
+        {
+            draws[i].p = params[i];
+            draws[i].prepared = TakePrepared(params[i], e.nextFence, draws[i].prep);
+        }
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!ResolveDraw(e, draws[i]))
+            continue;
+        if (used != i)
+            draws[used] = std::move(draws[i]);
+        ++used;
+    }
+
+    CpuTimer timer(kCpuDrawStates);
+    for (const auto& [resource, state] : scratch.tracked)
+        g.d3d12->RequestResourceState(resource, state);
+    timer.Next(kCpuDrawRecord);
+    for (size_t i = 0; i < used;)
+    {
+        const DrawTargets& targets = scratch.targets[draws[i].targets];
+        BindTargets(e.cl, targets.t);
+        if (targets.passKind == kPassGBuffer)
+            e.cl->OMSetStencilRef(static_cast<const GBufferParams*>(targets.colorBuffer1)->stencilRef);
+        {
+            // UnityRHI HeapHook: 우리 힙 바인딩을 "플러그인 소유"로 표시 → 끝나면 Unity 힙 복원
+            HeapHookScope hookScope(e.cl);
+            // 테이블을 쓰는 첫 바인딩(컬링 CS 포함) 전에 우리 힙을 바인딩한다 (HeapHook 괄호 안).
+            // 이벤트 후 Unity 가 자기 힙을 다시 바인딩한다 (ModifiesCommandBuffersState).
+            ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
+            e.cl->SetDescriptorHeaps(1, heaps);
+            GraphicsBindings bound;
+            const MeshletDrawParams* view = nullptr; // 지금 뷰포트의 드로우
+            const UINT current = draws[i].targets;
+            for (; i < used && draws[i].targets == current; ++i)
+            {
+                const MeshletDrawParams* p = draws[i].p;
+                if (!view || p->viewportX != view->viewportX || p->viewportY != view->viewportY || p->viewportWidth != view->viewportWidth ||
+                    p->viewportHeight != view->viewportHeight)
+                {
+                    const uint32_t viewport[4] = {p->viewportX, p->viewportY, p->viewportWidth, p->viewportHeight};
+                    SetViewport(e.cl, targets.t, viewport);
+                    view = p;
+                }
+                RecordDraw(e, draws[i], bound);
+            }
+        }
+        NotifyTargets(targets.t);
+    }
     timer.Next(kCpuDrawNotify);
-    for (ID3D12Resource* r : srvs)
-        g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
-    for (ID3D12Resource* r : textures)
-        if (r)
-            g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
-    if (instances && !pluginInstances)
-        g.d3d12->NotifyResourceState(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
-    if (shadowMap)
-        g.d3d12->NotifyResourceState(shadowMap, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
-    if (urpSnapshot)
-        g.d3d12->NotifyResourceState(urpSnapshot, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, false);
-    for (ID3D12Resource* r : urpTextures)
-        if (r && r != shadowMap)
-            g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
-    NotifyTargets(t);
-    g.meshletDrawCount.fetch_add(1, std::memory_order_relaxed);
+    for (const auto& [resource, state] : scratch.tracked)
+        g.d3d12->NotifyResourceState(resource, state, false);
+    g.meshletDrawCount.fetch_add(used, std::memory_order_relaxed);
+    draws.clear(); // 준비한 버퍼들을 놓는다
+}
+
+// kEventList: 블록들을 순서대로 실행한다. 같은 종류가 이어진 블록은 한 묶음
+void RunEventList(const EventBlock* block)
+{
+    auto& pointers = scratch.pointers;
+    while (block)
+    {
+        const uint32_t kind = block->kind;
+        pointers.clear();
+        for (; block && block->kind == kind; block = block->next)
+        {
+            const uint64_t* items = block->Items();
+            if (kind == kBlockUploads)
+            {
+                for (uint32_t i = 0; i + 1 < block->count; i += 2)
+                {
+                    const InstanceEventParams upload{kInstanceOpUpload, int32_t(items[i]), items[i + 1]};
+                    InstanceEvent(&upload);
+                }
+            }
+            else
+                for (uint32_t i = 0; i < block->count; ++i)
+                    pointers.push_back(reinterpret_cast<const MeshletDrawParams*>(uintptr_t(items[i])));
+        }
+        if (kind == kBlockDraws)
+            DrawMeshletList(pointers.data(), pointers.size());
+        else if (kind == kBlockPrepare)
+            PrepareDraws(pointers.data(), pointers.size());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4544,13 +5174,24 @@ void UNITY_INTERFACE_API OnRenderEventAndData(int eventId, void* data)
         if (eventId == kEventCubes)
             DrawCubes(static_cast<const DrawParams*>(data));
         else if (eventId == kEventMeshlet)
-            DrawMeshlets(static_cast<const MeshletDrawParams*>(data));
+        {
+            const MeshletDrawParams* draw = static_cast<const MeshletDrawParams*>(data);
+            DrawMeshletList(&draw, 1);
+        }
         else if (eventId == kEventInstances)
             InstanceEvent(static_cast<const InstanceEventParams*>(data));
         else if (eventId == kEventHiZ)
             BuildHiZ(static_cast<const HiZEventParams*>(data));
         else if (eventId == kEventPrepare)
-            PrepareDraws(static_cast<const MeshletDrawParams*>(data));
+        {
+            // MeshletDrawParams 사본의 연결 리스트 (사본의 colorBuffer = 다음 사본)
+            scratch.pointers.clear();
+            for (auto* p = static_cast<const MeshletDrawParams*>(data); p; p = static_cast<const MeshletDrawParams*>(p->colorBuffer))
+                scratch.pointers.push_back(p);
+            PrepareDraws(scratch.pointers.data(), scratch.pointers.size());
+        }
+        else if (eventId == kEventList)
+            RunEventList(static_cast<const EventBlock*>(data));
     }
 
     {
@@ -4785,6 +5426,8 @@ UNITY_INTERFACE_EXPORT void UNITY_INTERFACE_API HMS_ReleaseCullBuffer(int handle
 
 // ---- 모아서 준비 (2026-12-25, C# MeshletPrepare). 예전 DLL 에는 이 export 가 없다 → 드로우마다 컬링한다 ----
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetPrepareEventId() { return kEventPrepare; }
+// 이벤트 묶음 (2026-12-25, C# MeshletEventList). 예전 DLL 에는 이 export 가 없다 → 드로우마다 이벤트 하나
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetListEventId() { return kEventList; }
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsPrepare()
 {
     return g.ready && g.prepareArgsPso && HMS_SupportsIndirect() ? 1 : 0;

@@ -80,7 +80,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public const uint k_DebugCpuTiming = 32;
 
         /// <summary>TryGetCpuTimes 의 구간 이름 (UnityMeshShader.cpp CpuPhase 의 순서).</summary>
-        public static readonly string[] cpuPhaseNames = { "Events", "DrawLookup", "DrawPipeline", "DrawTable", "DrawStates", "DrawRecord", "DrawNotify", "Prepare" };
+        public static readonly string[] cpuPhaseNames = { "Events", "DrawLookup", "DrawPipeline", "DrawTable", "DrawStates", "DrawRecord", "DrawNotify", "Prepare", "Wait" };
 
         [DllImport(k_Dll)] static extern int HMS_GetCpuTimes([Out] ulong[] ns, [Out] ulong[] calls, int count);
 

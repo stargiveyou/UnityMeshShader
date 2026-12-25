@@ -121,7 +121,7 @@ namespace HuskyLibs.Rendering.MeshShader
             GraphicsFormatUtility.IsUNormFormat(renderGraph.GetTextureDesc(normals).format);
 
         /// <summary>
-        /// 렌더 함수에서: 타깃 + Lit 스텐실 블록을 이벤트 링에 쓰고 (MeshletRenderer.IssueDraws 의 gbuffer), 깊이의 네이티브 버퍼를 얻는다.
+        /// 렌더 함수에서: 타깃 + Lit 스텐실 블록을 이벤트 링에 쓰고 (드로우의 colorBuffer1 이 가리킨다), 깊이의 네이티브 버퍼를 얻는다.
         /// 네이티브 버퍼를 하나라도 못 얻으면 false — 일부 타깃만 쓰면 그 픽셀의 조명이 다른 물체의 값과 섞이므로 그리지 않는다.
         /// </summary>
         internal static bool ResolveTargets(TextureHandle[] targets, TextureHandle depthHandle, out IntPtr gbuffer, out IntPtr depthBuffer)

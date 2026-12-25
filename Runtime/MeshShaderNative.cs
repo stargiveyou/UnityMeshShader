@@ -240,6 +240,36 @@ namespace HuskyLibs.Rendering.MeshShader
 
         internal static int prepareEventId => s_PrepareEventId;
 
+        // ---- 이벤트 묶음 (2026-12-25, MeshletEventList) ----
+        [DllImport(k_Dll)] static extern int HMS_GetListEventId();
+        static int s_EventListSupport; // 0 = 모름, 1 = 지원, -1 = 미지원 (예전 DLL)
+        static int s_ListEventId;
+
+        /// <summary>패스의 드로우를 이벤트 하나로 넘길 수 있는가. 예전 DLL 이면 false (드로우마다 이벤트 하나).</summary>
+        public static bool supportsEventLists
+        {
+            get
+            {
+                if (!s_Loaded)
+                    return false;
+                if (s_EventListSupport == 0)
+                {
+                    try
+                    {
+                        s_ListEventId = HMS_GetListEventId();
+                        s_EventListSupport = 1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_EventListSupport = -1;
+                    }
+                }
+                return s_EventListSupport > 0;
+            }
+        }
+
+        internal static int listEventId => s_ListEventId;
+
         /// <summary>진단: 모아서 준비한 드로우 수 / 그 결과로 그린 드로우 수 (누적), 지금 잡아 둔 버퍼 수 / 바이트. 예전 DLL 이면 false.</summary>
         public static bool TryGetPrepareInfo(out ulong prepared, out ulong consumed, out uint buffers, out ulong bytes)
         {

@@ -12,7 +12,7 @@
 
 using System;
 using System.Reflection;
-using System.Runtime.InteropServices;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
@@ -164,14 +164,16 @@ namespace HuskyLibs.Rendering.MeshShader
         };
 
         /// <summary>
-        /// MeshRenderer 처럼 UnityPerDraw 를 채운다: 라이트 프로브(있으면 probePosition 에서 보간, 없으면 앰비언트 프로브) SH 를
+        /// 렌더러의 UnityPerDraw 를 이벤트 링에 쓴다. MeshRenderer 처럼 채운다: 라이트 프로브(있으면 probePosition 에서 보간, 없으면 앰비언트 프로브) SH 를
         /// 엔진과 같은 변환(MaterialPropertyBlock.CopySHCoefficientArraysFrom)으로 unity_SHAr..SHC 에, 렌더링 레이어
         /// (renderingLayerMask — URP 라이트 레이어: 라이트의 레이어와 겹치지 않으면 그 라이트를 받지 않는다. 기본 1 = Default),
         /// unity_LightData.z = 1 (메인 라이트가 이 오브젝트를 비춤), 변환 / 음수 스케일.
         /// </summary>
-        public static void FillPerDraw(byte[] blob, Vector3 probePosition, Matrix4x4 objectToWorld, uint renderingLayerMask = 1u)
+        public static unsafe IntPtr WritePerDraw(Vector3 probePosition, Matrix4x4 objectToWorld, uint renderingLayerMask = 1u)
         {
-            Array.Clear(blob, 0, blob.Length);
+            IntPtr slot = NativeEventRing.Allocate();
+            byte* blob = (byte*)slot;
+            UnsafeUtility.MemClear(blob, MeshletUrpLayout.UnityPerDrawSize);
             SphericalHarmonicsL2 sh;
             var probes = LightmapSettings.lightProbes;
             if (probes != null && probes.count > 0)
@@ -193,46 +195,22 @@ namespace HuskyLibs.Rendering.MeshShader
                 s_HasLastSh = true;
             }
             for (int i = 0; i < 7; i++)
-                PutVector(blob, k_ShOffsets[i], s_ShVectors[i]);
+                Put(blob, k_ShOffsets[i], s_ShVectors[i]);
 
-            PutMatrix(blob, MeshletUrpLayout.unity_ObjectToWorld, objectToWorld);
-            PutMatrix(blob, MeshletUrpLayout.unity_WorldToObject, objectToWorld.inverse);
-            PutVector(blob, MeshletUrpLayout.unity_WorldTransformParams, new Vector4(0f, 0f, 0f, objectToWorld.determinant < 0f ? -1f : 1f));
-            PutUInt(blob, MeshletUrpLayout.unity_RenderingLayer, renderingLayerMask); // asuint(unity_RenderingLayer.x) = Renderer.renderingLayerMask
-            PutVector(blob, MeshletUrpLayout.unity_LightData, new Vector4(0f, 0f, 1f, 0f));
-            PutVector(blob, MeshletUrpLayout.unity_ProbesOcclusion, Vector4.one);
+            Put(blob, MeshletUrpLayout.unity_ObjectToWorld, objectToWorld); // Matrix4x4 의 메모리 = column_major float4x4
+            Put(blob, MeshletUrpLayout.unity_WorldToObject, objectToWorld.inverse);
+            Put(blob, MeshletUrpLayout.unity_WorldTransformParams, new Vector4(0f, 0f, 0f, objectToWorld.determinant < 0f ? -1f : 1f));
+            Put(blob, MeshletUrpLayout.unity_RenderingLayer, renderingLayerMask); // asuint(unity_RenderingLayer.x) = Renderer.renderingLayerMask
+            Put(blob, MeshletUrpLayout.unity_LightData, new Vector4(0f, 0f, 1f, 0f));
+            Put(blob, MeshletUrpLayout.unity_ProbesOcclusion, Vector4.one);
+            return slot;
         }
 
-        static void PutFloat(byte[] b, int offset, float v)
+        /// <summary>오프셋이 음수면 (이 URP 의 셰이더에 없는 값) 쓰지 않는다.</summary>
+        static unsafe void Put<T>(byte* blob, int offset, in T value) where T : unmanaged
         {
-            int bits = BitConverter.SingleToInt32Bits(v);
-            b[offset] = (byte)bits;
-            b[offset + 1] = (byte)(bits >> 8);
-            b[offset + 2] = (byte)(bits >> 16);
-            b[offset + 3] = (byte)(bits >> 24);
-        }
-
-        static void PutUInt(byte[] b, int offset, uint v)
-        {
-            b[offset] = (byte)v;
-            b[offset + 1] = (byte)(v >> 8);
-            b[offset + 2] = (byte)(v >> 16);
-            b[offset + 3] = (byte)(v >> 24);
-        }
-
-        static void PutVector(byte[] b, int offset, Vector4 v)
-        {
-            PutFloat(b, offset, v.x);
-            PutFloat(b, offset + 4, v.y);
-            PutFloat(b, offset + 8, v.z);
-            PutFloat(b, offset + 12, v.w);
-        }
-
-        // column_major float4x4: 레지스터 k = 열 k
-        static void PutMatrix(byte[] b, int offset, Matrix4x4 m)
-        {
-            for (int k = 0; k < 4; k++)
-                PutVector(b, offset + 16 * k, m.GetColumn(k));
+            if (offset >= 0)
+                *(T*)(blob + offset) = value;
         }
 
         // ------------------------------------------------------------------
@@ -327,22 +305,21 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         /// <summary>렌더 함수에서: 카메라 블록을 이벤트 링에 쓴다.</summary>
-        public static IntPtr WriteFrame(in FrameTextures t)
+        public static unsafe IntPtr WriteFrame(in FrameTextures t)
         {
+            // 스냅샷 버퍼 포인터, SRV 포인터 n 개, SRV 종류 n 개 (frameSize)
+            const int n = MeshletUrpLayout.SrvCount;
             IntPtr block = NativeEventRing.Allocate();
-            int n = MeshletUrpLayout.SrvCount;
-            Marshal.WriteIntPtr(block, 0, s_BufferPtr);
-            for (int i = 0; i < n; i++)
-            {
-                Marshal.WriteIntPtr(block, IntPtr.Size * (1 + i), IntPtr.Zero);
-                Marshal.WriteInt32(block, IntPtr.Size * (1 + n) + 4 * i, (int)k_SrvNone);
-            }
+            UnsafeUtility.MemClear((void*)block, frameSize); // 종류 0 = k_SrvNone
+            IntPtr* resources = (IntPtr*)block + 1;
+            uint* kinds = (uint*)(resources + n);
+            *(IntPtr*)block = s_BufferPtr;
             void Set(int index, IntPtr ptr, uint kind)
             {
                 if (index < 0 || index >= n || ptr == IntPtr.Zero)
                     return;
-                Marshal.WriteIntPtr(block, IntPtr.Size * (1 + index), ptr);
-                Marshal.WriteInt32(block, IntPtr.Size * (1 + n) + 4 * index, (int)kind);
+                resources[index] = ptr;
+                kinds[index] = kind;
             }
             Set(MeshletUrpLayout.Srv_GlossyEnvironmentCubeMap, MeshletTextureCache.Get(ReflectionProbe.defaultTexture), k_SrvResource);
             Set(MeshletUrpLayout.Srv_MainLightShadowmapTexture, t.mainShadowmap, k_SrvRenderBuffer);
@@ -374,14 +351,6 @@ namespace HuskyLibs.Rendering.MeshShader
             Set(MeshletUrpLayout.Srv_ScreenSpaceReflectionRayDistanceTexture, t.reflectionDistance, k_SrvRenderBuffer);
             Set(MeshletUrpLayout.Srv_ScreenSpaceIrradiance, t.irradiance, k_SrvRenderBuffer);
             return block;
-        }
-
-        /// <summary>UnityPerDraw 바이트를 이벤트 링에 쓴다 (렌더 함수에서, 패스당 한 번).</summary>
-        public static IntPtr WritePerDraw(byte[] blob)
-        {
-            IntPtr slot = NativeEventRing.Allocate();
-            Marshal.Copy(blob, 0, slot, MeshletUrpLayout.UnityPerDrawSize);
-            return slot;
         }
 
         /// <summary>URP 포그 키워드 (FOG_LINEAR / EXP / EXP2) 에 해당하는 모드. 0 = 포그 없음.</summary>

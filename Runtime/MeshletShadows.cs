@@ -341,6 +341,15 @@ namespace HuskyLibs.Rendering.MeshShader
             receiver = default;
             if (!TryGetCascades(renderingData, cameraData, lightData, shadowData, cascades, out int count, out atlasWidth, out atlasHeight, out _, out reason))
                 return false;
+            BuildReceiver(cameraData, lightData, shadowData, cascades, count, atlasWidth, atlasHeight, out receiver);
+            return true;
+        }
+
+        /// <summary>TryGetCascades 가 채운 캐스케이드로 수신 상수를 만든다 (shadowMap 은 렌더 함수가 채운다).</summary>
+        internal static void BuildReceiver(UniversalCameraData cameraData, UniversalLightData lightData, UniversalShadowData shadowData,
+            MeshletShadowCascade[] cascades, int count, int atlasWidth, int atlasHeight, out MeshletShadowReceiver receiver)
+        {
+            receiver = default;
             VisibleLight visibleLight = lightData.visibleLights[lightData.mainLightIndex];
             Light light = visibleLight.light;
             bool reversedZ = SystemInfo.usesReversedZBuffer;
@@ -375,7 +384,6 @@ namespace HuskyLibs.Rendering.MeshShader
             receiver.shadowOffset0 = new Vector4(-invHalfWidth, -invHalfHeight, invHalfWidth, -invHalfHeight);
             receiver.shadowOffset1 = new Vector4(-invHalfWidth, invHalfHeight, invHalfWidth, invHalfHeight);
             receiver.shadowmapSize = new Vector4(invWidth, invHeight, atlasWidth, atlasHeight);
-            return true;
         }
 
         /// <summary>URP ShadowUtils.GetScaleAndBiasForLinearDistanceFade (internal) 와 같은 식. fadeDistance = 최대 섀도 거리².</summary>

@@ -89,6 +89,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     g.Dispose();
                 s_GroupList.Clear();
                 s_Groups.Clear();
+                MeshletCameraCache.ReleaseAll();
                 MeshletHiZ.ReleaseAll();
                 MeshletRayTracing.ReleaseAll();
                 if (s_Subscribed)
@@ -138,6 +139,9 @@ namespace HuskyLibs.Rendering.MeshShader
         {
             using var cpu = MeshletCpu.BeginCamera.Auto();
             NativeEventRing.BeginCamera();
+            MeshletCameraCache.BeginCamera();
+            MeshletDrawList.BeginCamera();
+            MeshletEvents.BeginCamera();
             MeshletPrepare.BeginCamera();
             MeshletUrpReflection.CheckOnce(); // URP 내부 멤버가 없어진 버전이면 콘솔에 한 번 알린다 (2026-12-23)
             Regroup();
@@ -222,7 +226,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 var r = s_Renderers[i];
                 if (!enabled || !r.batchEligible)
                 {
-                    r.batchStatus = !enabled ? "혼자 그림 (배처 전역 스위치 꺼짐)"
+                    r.m_AloneStatus = !enabled ? "혼자 그림 (배처 전역 스위치 꺼짐)"
                         : !r.batching ? "혼자 그림 (batching 꺼짐)"
                         : r.instancing != MeshletInstancingMode.Off ? "혼자 그림 (GPU 인스턴싱 사용 중)"
                         : r.highlightSelected || r.freezeCulling ? "혼자 그림 (Highlight / Freeze Culling 사용 중)"
@@ -253,7 +257,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 else if (!g.active)
                 {
                     g.ReleaseGpu(); // 혼자 남으면 단독으로 그린다
-                    g.members[0].batchStatus = "혼자 그림 (같은 설정의 렌더러 없음)";
+                    g.members[0].m_AloneStatus = "혼자 그림 (같은 설정의 렌더러 없음)";
                 }
             }
         }
@@ -403,8 +407,8 @@ namespace HuskyLibs.Rendering.MeshShader
             MeshletRenderer[] m_BufRenderers = Array.Empty<MeshletRenderer>();
             Matrix4x4[] m_BufCur = Array.Empty<Matrix4x4>(), m_BufPrev = Array.Empty<Matrix4x4>();
             Bounds m_WorldBounds;
-            bool m_MembershipChanged = true;
-            readonly List<MeshletRenderer> m_Order = new List<MeshletRenderer>();
+            bool m_MembershipChanged = true, m_AssetFailed;
+            readonly List<MeshletRenderer> m_Order = new List<MeshletRenderer>(), m_Mirrored = new List<MeshletRenderer>();
 
             internal MeshletRenderer.DrawSource source;
             internal bool hasInstances => m_Handle != 0 && m_Count > 0;
@@ -443,27 +447,31 @@ namespace HuskyLibs.Rendering.MeshShader
                 {
                     stats |= m.collectStats;
                     m.UpdateTransformHistoryForBatch();
-                    moving |= m.currentLocalToWorld != m.previousLocalToWorld;
+                    moving = moving || m.currentLocalToWorld != m.previousLocalToWorld;
                 }
                 anyMemberMoving = moving;
                 anyMemberCollectsStats = stats;
-                if (!lead.PrepareAsset())
-                {
-                    lead.batchStatus = "그룹 리더: 에셋 준비 실패";
+                m_AssetFailed = !lead.PrepareAsset();
+                if (m_AssetFailed)
                     return;
-                }
                 UpdateBuffer(lead.assetSphere, lead.gpuAsset);
                 lead.BeginCamera(context, camera, this);
 
-                // 상태 / 통계 (멤버는 그리지 않으므로 리더 = 그룹 전체 합을 보여 준다)
+                // 통계 (멤버는 그리지 않으므로 리더 = 그룹 전체 합을 보여 준다)
                 var leaderStats = lead.batchLeaderStats;
-                string mode = source.mode == MeshletInstancingMode.Indirect ? "Indirect" : "Direct";
-                lead.batchStatus = $"그룹 리더: 렌더러 {members.Count}개 ({mode}, 버퍼 전체 쓰기 {rebuildCount}회 · 부분 갱신 {partialUpdateCount}회)";
                 for (int i = 1; i < members.Count; i++)
-                {
                     members[i].SetBatchFollowerStats(leaderStats);
-                    members[i].batchStatus = $"그룹 멤버: 리더 '{lead.name}' 가 렌더러 {members.Count}개를 한 번에 그림";
-                }
+            }
+
+            /// <summary>멤버의 batchStatus (읽을 때 만든다).</summary>
+            internal string StatusOf(MeshletRenderer r)
+            {
+                if (!ReferenceEquals(r, leader))
+                    return $"그룹 멤버: 리더 '{leader.name}' 가 렌더러 {members.Count}개를 한 번에 그림";
+                if (m_AssetFailed)
+                    return "그룹 리더: 에셋 준비 실패";
+                string mode = source.mode == MeshletInstancingMode.Indirect ? "Indirect" : "Direct";
+                return $"그룹 리더: 렌더러 {members.Count}개 ({mode}, 버퍼 전체 쓰기 {rebuildCount}회 · 부분 갱신 {partialUpdateCount}회)";
             }
 
             /// <summary>
@@ -474,11 +482,11 @@ namespace HuskyLibs.Rendering.MeshShader
             {
                 // 순서: 행렬식 양수 먼저 (멤버 순서), 음수(거울상) 뒤 — 배치 분할과 하드웨어 컬링 방향이 배치 단위로 같도록
                 m_Order.Clear();
+                m_Mirrored.Clear();
                 foreach (var m in members)
-                    if (m.currentLocalToWorld.determinant >= 0f) m_Order.Add(m);
+                    (m.currentLocalToWorld.determinant < 0f ? m_Mirrored : m_Order).Add(m);
                 int positive = m_Order.Count;
-                foreach (var m in members)
-                    if (m.currentLocalToWorld.determinant < 0f) m_Order.Add(m);
+                m_Order.AddRange(m_Mirrored);
                 int n = m_Order.Count;
 
                 if (m_Handle == 0)

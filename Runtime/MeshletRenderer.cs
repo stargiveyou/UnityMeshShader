@@ -272,42 +272,49 @@ namespace HuskyLibs.Rendering.MeshShader
         public bool allInstancesBeyondCullDistance { get; private set; }
         /// <summary>마지막으로 모션 벡터를 기록한 프레임 (Time.frameCount, 없으면 -1)과 그때의 카메라 / 사유.</summary>
         public int motionVectorFrame { get; private set; } = -1;
-        public string motionVectorStatus { get; private set; } = string.Empty;
+        public string motionVectorStatus => m_MotionStatus.ToString();
         /// <summary>마지막 그림자 패스 상태 (Game 카메라): 그린 캐스케이드 수 또는 건너뛴 이유, 그때의 프레임.</summary>
-        public string shadowStatus { get; private set; } = string.Empty;
+        public string shadowStatus => m_ShadowStatus.ToString();
         /// <summary>LOD 선택이 실제로 켜져 있는가 (lodMode != Off, 에셋에 LOD 데이터, GPU 버퍼 준비).</summary>
         public bool lodActive => lodMode != MeshletLodMode.Off && asset != null && asset.hasLod && m_Gpu != null && m_Gpu.hasLod;
         /// <summary>LOD 크로스페이드가 실제로 쓰이는가 (LOD 켬 + lodCrossFade + 고정 레벨 아님).</summary>
         public bool lodCrossFadeActive => lodActive && lodCrossFade && lodForceLevel < 0 && lodCrossFadeWidth > 0f;
         public int shadowFrame { get; private set; } = -1;
         /// <summary>마지막 Game 카메라에서 불투명 서브메시를 그린 방식 (Forward 와 그 이유 / G 버퍼와 Forward 로 나눈 것), 그때의 프레임.</summary>
-        public string shadingPathStatus { get; private set; } = string.Empty;
+        public string shadingPathStatus => m_ShadingStatus.ToString();
         public int shadingPathFrame { get; private set; } = -1;
         /// <summary>배칭 상태 (혼자 그림 / 그룹 리더 / 그룹 멤버 + 렌더러 수). MeshletBatcher 가 카메라마다 갱신.</summary>
-        public string batchStatus { get; internal set; } = string.Empty;
+        public string batchStatus => m_BatchGroup != null ? m_BatchGroup.StatusOf(this) : m_AloneStatus;
         /// <summary>지금 속한 배칭 그룹의 렌더러 수 (혼자 그리면 0).</summary>
         public int batchGroupSize => m_BatchGroup != null ? m_BatchGroup.memberCount : 0;
         /// <summary>마지막 그림자 받기 상태 (Game 카메라 색 패스): 캐스케이드 수·소프트 품질 또는 받지 않은 이유, 그때의 프레임.</summary>
-        public string shadowReceiveStatus { get; private set; } = string.Empty;
+        public string shadowReceiveStatus => m_ReceiveStatus.ToString();
         public int shadowReceiveFrame { get; private set; } = -1;
         /// <summary>마지막 SSAO 프리패스 상태 (Game 카메라): 쓴 텍스처 또는 넣지 않은 이유, 그때의 프레임.</summary>
-        public string ssaoStatus { get; private set; } = string.Empty;
+        public string ssaoStatus => m_PrepassStatus.ToString();
         public int ssaoFrame { get; private set; } = -1;
         /// <summary>마지막 데칼 상태 (Game 카메라, 2026-12-02): DBuffer 프리패스 / 색 패스가 읽은 텍스처 수 또는 받지 않은 이유, 그때의 프레임.</summary>
-        public string decalStatus { get; private set; } = string.Empty;
+        public string decalStatus => m_DecalStatus.ToString();
         public int decalFrame { get; private set; } = -1;
         /// <summary>마지막 레이트레이싱 그림자 상태 (Game 카메라): 받는 중 또는 받지 않은 이유, 그때의 프레임.</summary>
-        public string rayTracingStatus { get; private set; } = string.Empty;
+        public string rayTracingStatus => m_RayTracingStatus.ToString();
         public int rayTracingFrame { get; private set; } = -1;
+        // 상태 줄의 값 (문장은 읽을 때 만든다)
+        MeshletTextStatus m_MotionStatus, m_RayTracingStatus;
+        MeshletShadowStatus m_ShadowStatus;
+        MeshletReceiveStatus m_ReceiveStatus;
+        MeshletDecalStatus m_DecalStatus;
+        MeshletPrepassStatus m_PrepassStatus;
+        MeshletShadingStatus m_ShadingStatus;
+        internal string m_AloneStatus = string.Empty; // 배칭 그룹에 속하지 않을 때 (MeshletBatcher)
         /// <summary>플러그인 인스턴스 버퍼의 마지막 업로드 번호 (인스턴스가 바뀌면 달라진다 — MeshletRayTracing 이 가속 구조 갱신 판단에 쓴다).</summary>
         internal ulong instanceUploadSeq => m_InstanceHandle != 0 ? m_InstanceInfo.seq : 0ul;
 
         /// <summary>
-        /// 셰이더 / 그림자 컬링에 쓰는 렌더링 레이어. URP 에셋이 렌더링 레이어를 쓰지 않으면 URP 도 레이어를 보지 않으므로 Default (1) 로 둔다
+        /// 셰이더에 쓰는 렌더링 레이어. URP 에셋이 렌더링 레이어를 쓰지 않으면 URP 도 레이어를 보지 않으므로 Default (1) 로 둔다
         /// (그때는 라이트 쪽 레이어 값이 설정되지 않는다 — 2026-11-27 이전과 같은 값).
         /// </summary>
-        internal uint effectiveRenderingLayers =>
-            UniversalRenderPipeline.asset != null && UniversalRenderPipeline.asset.useRenderingLayers ? (uint)renderingLayerMask : 1u;
+        uint EffectiveRenderingLayers(MeshletCameraCache cache) => cache.renderingLayers ? (uint)renderingLayerMask : 1u;
 
         /// <summary>컬링 버퍼 앞부분의 배치 카운터 수 (MeshletRender.hlsl CULL_HEADER).</summary>
         public const int k_MaxBatches = 256;
@@ -338,7 +345,8 @@ namespace HuskyLibs.Rendering.MeshShader
         bool m_KeepInstanceMotion;      // 그 전체 설정에서 인스턴스별 모션 벡터를 유지할지 (SetInstances keepMotion)
         int m_CullHandle, m_CullCapacity, m_CullWorkCapacity;
         MeshletInstance[] m_GizmoInstances = Array.Empty<MeshletInstance>();
-        byte[] m_UrpPerDraw;            // URP Lit: UnityPerDraw (색 패스마다 다시 채움)
+        IntPtr m_UrpPerDraw;            // URP Lit: 이번 카메라의 UnityPerDraw 블록 (이벤트 링, PerDrawBlock)
+        uint m_UrpPerDrawGeneration;    //   그 카메라 (MeshletCameraCache.generation)
         bool m_WarnedInstanceApi;
 
         // 렌더러 이동 이력 (모션 벡터). URP 카메라 이력과 같은 Time.frameCount 기준으로 프레임당 한 번 갱신.
@@ -370,8 +378,7 @@ namespace HuskyLibs.Rendering.MeshShader
         bool m_PrepassForDecals;        // 이번 카메라: 프리패스가 데칼 때문에도 들어갔다 (데칼 레이어면 렌더링 레이어 텍스처에 쓴다)
         bool m_PrepassToShadowDistance; // 이번 카메라: 프리패스를 그림자 거리까지도 그린다 (Deferred 의 Screen Space Shadows, 거리는 기록할 때 안다)
         string m_PrepassFeatures = string.Empty; // 이번 카메라: 프리패스를 넣게 한 URP 화면 공간 기능 (상태 표시용, MeshletUrpFeatures)
-        string m_DecalPrepassText = string.Empty; // 이번 카메라의 데칼 프리패스 상태 (색 패스가 decalStatus 에 붙인다)
-        readonly TextureHandle[] m_DBuffer = new TextureHandle[3]; // 색 패스 기록용 (URP DBuffer 핸들)
+        MeshletDecalStatus.Prepass m_DecalPrepass; // 이번 카메라의 데칼 프리패스 상태 (색 패스가 decalStatus 에 함께 담는다)
         string m_SamplerName;
         readonly Plane[] m_Planes = new Plane[6];
 
@@ -380,9 +387,6 @@ namespace HuskyLibs.Rendering.MeshShader
         Vector3 m_FrozenCameraPos;
         Matrix4x4 m_FrozenCameraToWorld;
         float m_FrozenFov, m_FrozenAspect, m_FrozenNear, m_FrozenFar;
-
-        static readonly Vector3[] s_ShDirections = { Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back };
-        static readonly Color[] s_ShSamples = new Color[6];
 
         void OnEnable()
         {
@@ -1128,7 +1132,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (!m_HasOpaque)
             {
                 // 투명만: 투명 패스뿐. 그림자 / 깊이 프리패스 / 모션 벡터 / HiZ / 깊이 텍스처 갱신 없음 (URP 투명과 같음)
-                SetSsaoStatus(camera, "넣지 않음: 투명 머티리얼만 (URP 처럼 프리패스에 그리지 않음)");
+                SetPrepassStatus(camera, new MeshletPrepassStatus { text = "넣지 않음: 투명 머티리얼만 (URP 처럼 프리패스에 그리지 않음)" });
                 SetRayTracingStatus(camera, "받지 않음: 투명 머티리얼만");
                 return;
             }
@@ -1140,7 +1144,7 @@ namespace HuskyLibs.Rendering.MeshShader
             // split = G 버퍼에 넣을 수 없는 서브메시가 섞여 있다 → 그것만 색 패스가 Deferred 조명 뒤에 그린다 (URP 의 Forward 전용 물체와 같음)
             bool gbuffer = WantsGBuffer(camera, rayTraced, out bool split, out string pathReason);
             if (!gbuffer)
-                SetShadingPathStatus(camera, "Forward: " + pathReason); // G 버퍼면 그 패스가 쓴다
+                SetShadingPathStatus(camera, new MeshletShadingStatus { forward = pathReason }); // G 버퍼면 그 패스가 쓴다
             else if (rayTraced)
             {
                 rayTraced = false;
@@ -1171,7 +1175,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (WantsSsaoPrepass(data.scriptableRenderer, camera, out string ssaoReason, out float ssaoMaxDepth))
             {
                 if (!prepass && haveBounds && MeshletSsao.BeyondDepth(camera, prepassBounds, ssaoMaxDepth))
-                    SetSsaoStatus(camera, $"넣지 않음: 렌더러가 SSAO Falloff 너머 (깊이 > {ssaoMaxDepth:0.#} m)");
+                    SetPrepassStatus(camera, new MeshletPrepassStatus { kind = MeshletPrepassStatus.Kind.BeyondFalloff, maxDepth = ssaoMaxDepth });
                 else
                 {
                     prepassDepth = Mathf.Max(prepassDepth, MeshletSsao.limitDepth && !camera.orthographic ? ssaoMaxDepth : float.PositiveInfinity);
@@ -1179,22 +1183,26 @@ namespace HuskyLibs.Rendering.MeshShader
                 }
             }
             else
-                SetSsaoStatus(camera, prepass ? $"{ssaoReason} (프리패스는 {(rayTraced ? "레이트레이싱 그림자" : m_PrepassFeatures)}용으로 넣음)" : ssaoReason);
+                SetPrepassStatus(camera, new MeshletPrepassStatus
+                {
+                    kind = prepass ? MeshletPrepassStatus.Kind.ForOthers : MeshletPrepassStatus.Kind.Text,
+                    text = ssaoReason, features = rayTraced ? "레이트레이싱 그림자" : m_PrepassFeatures,
+                });
             // DBuffer 데칼 (2026-12-02): URP 데칼 투영기가 meshlet 깊이 / 노멀 (/ 렌더링 레이어) 를 보도록 같은 프리패스를 보이는 데칼 깊이까지
             if (WantsDecals(camera, out string decalReason, out float decalMaxDepth))
             {
                 if (!rayTraced && haveBounds && MeshletDecals.BeyondDepth(camera, prepassBounds, decalMaxDepth))
-                    m_DecalPrepassText = $"프리패스 넣지 않음: 렌더러가 보이는 데칼보다 멀다 (깊이 > {decalMaxDepth:0.#} m)";
+                    m_DecalPrepass = new MeshletDecalStatus.Prepass { reason = decalReason, beyondDepth = decalMaxDepth };
                 else
                 {
                     prepassDepth = Mathf.Max(prepassDepth, decalMaxDepth);
                     prepass = true;
                     m_PrepassForDecals = true;
-                    m_DecalPrepassText = "프리패스: " + decalReason;
+                    m_DecalPrepass = new MeshletDecalStatus.Prepass { reason = decalReason, enqueued = true };
                 }
             }
             else
-                m_DecalPrepassText = "프리패스 없음: " + decalReason;
+                m_DecalPrepass = new MeshletDecalStatus.Prepass { reason = decalReason };
             if (prepass)
                 m_PrepassMaxDepth = camera.orthographic ? float.PositiveInfinity : prepassDepth;
             if (prepass)
@@ -1268,58 +1276,56 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 가려진 것은 깊이 테스트로 어차피 안 남는다. 빌드 번호가 다르면 (빌드 안 됨) 플러그인이 판정을 끈다.
         /// Indirect 는 인스턴스와 meshlet, Direct / 인스턴싱 끔은 meshlet 만 판정한다.
         /// </summary>
-        void TestHiZ(MeshletDrawParams[] draws)
+        void TestHiZ(MeshletDrawList draws)
         {
-            for (int i = 0; i < draws.Length; i++)
+            for (int i = 0; i < draws.Count; i++)
             {
-                if (draws[i].instancingMode != (uint)MeshletInstancingMode.Indirect && !MeshletHiZ.meshletLists)
+                ref MeshletDrawParams p = ref draws[i];
+                if (p.instancingMode != (uint)MeshletInstancingMode.Indirect && !MeshletHiZ.meshletLists)
                     continue;
-                draws[i].hizHandle = (uint)m_HiZHandle;
-                draws[i].hizMode = MeshletDrawParams.k_HiZModeTest;
-                draws[i].hizSeq = m_HiZSeq;
+                p.hizHandle = (uint)m_HiZHandle;
+                p.hizMode = MeshletDrawParams.k_HiZModeTest;
+                p.hizSeq = m_HiZSeq;
             }
         }
 
         /// <summary>
         /// HiZ: 1차 드로우에 Main 모드를 넣고 (제자리), 2차 드로우들을 돌려준다: 보류 meshlet (List 모드, 1차 드로우마다) → 보류 인스턴스 (Post 모드, Indirect 만).
         /// 통계: 1차 첫 드로우가 슬롯을 0 으로, 2차 마지막 드로우가 readback (1차 마지막의 복사는 같은 프레임 기록이라 덮어써진다).
-        /// 2차가 없으면 (Direct / 인스턴싱 끔인데 meshlet 단위 판정을 못 쓸 때) null.
+        /// 2차가 없으면 (Direct / 인스턴싱 끔인데 meshlet 단위 판정을 못 쓸 때) null. 2차 드로우는 1차의 값을 그대로 복사하므로 다른 값을 다 정한 뒤에 부른다.
         /// </summary>
-        MeshletDrawParams[] SplitHiZ(MeshletDrawParams[] draws)
+        MeshletDrawList SplitHiZ(MeshletDrawList draws)
         {
             using var cpu = MeshletCpu.Split.Auto();
             bool lists = MeshletHiZ.meshletLists;
-            var second = new List<MeshletDrawParams>(draws.Length * 2);
-            var post = new List<MeshletDrawParams>(draws.Length);
-            for (int i = 0; i < draws.Length; i++)
+            MeshletDrawList second = MeshletDrawList.Rent();
+            for (int i = 0; i < draws.Count; i++)
             {
-                bool indirect = draws[i].instancingMode == (uint)MeshletInstancingMode.Indirect;
-                if (!indirect && !lists)
+                ref MeshletDrawParams first = ref draws[i];
+                if (!lists && first.instancingMode != (uint)MeshletInstancingMode.Indirect)
                     continue;
                 uint listId = lists ? MeshletHiZ.NextListId() << MeshletDrawParams.k_HiZListIdShift : 0u;
-                draws[i].hizHandle = (uint)m_HiZHandle;
-                draws[i].hizSeq = m_HiZSeq;
-                draws[i].hizMode = MeshletDrawParams.k_HiZModeMain | listId;
-                MeshletDrawParams p = draws[i];
+                first.hizHandle = (uint)m_HiZHandle;
+                first.hizSeq = m_HiZSeq;
+                first.hizMode = MeshletDrawParams.k_HiZModeMain | listId;
+                if (!lists)
+                    continue;
+                ref MeshletDrawParams p = ref second.Add(first);
                 p.statsFlags = 0u;
-                if (lists)
-                {
-                    p.hizMode = MeshletDrawParams.k_HiZModeList | listId;
-                    second.Add(p);
-                }
-                if (indirect)
-                {
-                    p.hizMode = MeshletDrawParams.k_HiZModePost;
-                    post.Add(p);
-                }
+                p.hizMode = MeshletDrawParams.k_HiZModeList | listId;
             }
-            second.AddRange(post);
+            for (int i = 0; i < draws.Count; i++)
+            {
+                if (draws[i].instancingMode != (uint)MeshletInstancingMode.Indirect)
+                    continue;
+                ref MeshletDrawParams p = ref second.Add(draws[i]);
+                p.statsFlags = 0u;
+                p.hizMode = MeshletDrawParams.k_HiZModePost;
+            }
             if (second.Count == 0)
                 return null;
-            MeshletDrawParams last = second[second.Count - 1];
-            last.statsFlags = draws[draws.Length - 1].statsFlags & 2u;
-            second[second.Count - 1] = last;
-            return second.ToArray();
+            second[second.Count - 1].statsFlags = draws[draws.Count - 1].statsFlags & 2u;
+            return second;
         }
 
         bool m_MotionEarly;          // 이번 카메라: 모션 벡터 패스를 깊이 프리패스 바로 뒤에 그린다 (레이트레이싱 디노이즈, SSR, Surface Cache GI)
@@ -1388,15 +1394,12 @@ namespace HuskyLibs.Rendering.MeshShader
 
         static Vector4 ToVector(Plane p) => new Vector4(p.normal.x, p.normal.y, p.normal.z, p.distance);
 
-        MeshletConstants BuildConstants(UniversalCameraData cameraData, in DrawSource src)
+        MeshletConstants BuildConstants(MeshletCameraCache cache, in DrawSource src)
         {
-            Camera camera = cameraData.camera;
             Matrix4x4 o2w = src.localToWorld;
-
             var c = new MeshletConstants
             {
-                // 중간 RT 에 그리므로 renderIntoTexture = true. TAA/DLSS 지터 포함 투영.
-                viewProj = GL.GetGPUProjectionMatrix(cameraData.GetProjectionMatrix(), true) * cameraData.GetViewMatrix(),
+                viewProj = cache.viewProj,
                 objectToWorld0 = o2w.GetRow(0),
                 objectToWorld1 = o2w.GetRow(1),
                 objectToWorld2 = o2w.GetRow(2),
@@ -1408,24 +1411,20 @@ namespace HuskyLibs.Rendering.MeshShader
             if (coneCulling) flags |= MeshletDrawFlags.ConeCull;
             if (wireframe) flags |= MeshletDrawFlags.Wireframe;
             if (highlightSelected) flags |= MeshletDrawFlags.Highlight;
-            if (wantsStats && m_StatsSlot > 0 && camera.cameraType == CameraType.Game) flags |= MeshletDrawFlags.Stats;
+            if (m_StatsSlot > 0 && cache.isGame && wantsStats) flags |= MeshletDrawFlags.Stats;
             c.flags = MeshletConstants.PackFlags(flags, asset.maxVertices, asset.maxTriangles, debugMode);
             return c; // meshletOffset / meshletCount 는 서브메시마다 채운다
         }
 
-        /// <summary>컬링 + 조명 (모든 서브메시 공통). 머티리얼 필드는 서브메시마다 MeshletMaterialInfo.ApplyTo 로 채운다.</summary>
-        MeshletDrawData BuildDrawData(UniversalCameraData cameraData, UniversalLightData lightData, in DrawSource src)
+        /// <summary>
+        /// 컬링 + 조명 (모든 서브메시 공통): 카메라의 값 (MeshletCameraCache.drawData) 에 이 렌더러의 것 (크기, 컬링 고정, 거리 컬링, LOD) 을 더한다.
+        /// 머티리얼 필드는 서브메시마다 MeshletMaterialInfo.ApplyTo 로 채운다.
+        /// </summary>
+        MeshletDrawData BuildDrawData(MeshletCameraCache cache, UniversalLightData lightData, in DrawSource src)
         {
-            Camera camera = cameraData.camera;
-            var d = new MeshletDrawData
-            {
-                maxScale = src.maxScale,
-                cameraPos = cameraData.worldSpaceCameraPos,
-                mainLightDir = Vector3.up,
-                // URP 전역 밉 바이어스 (2026-12-02): 네이티브 그림자 / 프리패스 / 모션 벡터의 텍스처 샘플이 URP 패스와 같은 밉을 읽게
-                mipBias = MeshletUrpLighting.GlobalMipBias(cameraData),
-            };
-
+            cache.EnsureLight(lightData);
+            MeshletDrawData d = cache.drawData;
+            d.maxScale = src.maxScale;
             if (m_Frozen)
             {
                 d.cullPlane0 = m_FrozenPlane0;
@@ -1433,15 +1432,6 @@ namespace HuskyLibs.Rendering.MeshShader
                 d.cullPlane2 = m_FrozenPlane2;
                 d.cullPlane3 = m_FrozenPlane3;
                 d.cullCameraPos = m_FrozenCameraPos;
-            }
-            else
-            {
-                GeometryUtility.CalculateFrustumPlanes(camera.projectionMatrix * camera.worldToCameraMatrix, m_Planes);
-                d.cullPlane0 = ToVector(m_Planes[0]);
-                d.cullPlane1 = ToVector(m_Planes[1]);
-                d.cullPlane2 = ToVector(m_Planes[2]);
-                d.cullPlane3 = ToVector(m_Planes[3]);
-                d.cullCameraPos = camera.transform.position;
             }
             // 인스턴스 거리 컬링 (2026-12-01): cullCameraPos 기준. 이 렌더러 자신의 인스턴스일 때만 (배칭 그룹 소스면 0)
             d.instanceCullDistance = m_ActiveGroup == null ? effectiveInstanceCullDistance : 0f;
@@ -1451,19 +1441,19 @@ namespace HuskyLibs.Rendering.MeshShader
             if (lodActive)
             {
                 float tau = Mathf.Max(0.01f, lodPixelError);
-                float height = Mathf.Max(1, camera.pixelHeight);
-                if (camera.orthographic)
+                float height = Mathf.Max(1, cache.pixelHeight);
+                if (cache.orthographic)
                 {
-                    d.lodScale = height / (2f * Mathf.Max(1e-6f, camera.orthographicSize)) / tau;
+                    d.lodScale = height / (2f * Mathf.Max(1e-6f, cache.orthographicSize)) / tau;
                     d.lodFlags |= MeshletDrawData.k_LodFlagOrtho;
                 }
                 else
                 {
-                    float fov = m_Frozen ? m_FrozenFov : camera.fieldOfView;
+                    float fov = m_Frozen ? m_FrozenFov : cache.fieldOfView;
                     d.lodScale = height * 0.5f / Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad) / tau;
                 }
-                d.lodCameraPos = m_Frozen ? m_FrozenCameraPos : camera.transform.position;
-                d.lodNear = Mathf.Max(1e-4f, m_Frozen ? m_FrozenNear : camera.nearClipPlane);
+                d.lodCameraPos = d.cullCameraPos; // 컬링과 같은 카메라 위치 (고정했으면 고정한 것)
+                d.lodNear = Mathf.Max(1e-4f, m_Frozen ? m_FrozenNear : cache.nearClipPlane);
                 if (lodForceLevel >= 0)
                     d.lodFlags |= MeshletDrawData.k_LodFlagForceLevel | (uint)Mathf.Min(lodForceLevel, 255);
                 // LOD 크로스페이드 (2026-12-01): 픽셀 디더 k 의 임계 τ_k = τ_e·2^(-w·(k+0.5)/N) — 셰이더가 K(E) = floor(-log2(E/τ_e)·N/w - 0.5) 로.
@@ -1478,38 +1468,15 @@ namespace HuskyLibs.Rendering.MeshShader
                         d.lodFadeDither = (uint)Mathf.Min(lodCrossFadeDebugDither, MeshletDrawData.k_LodFadeLevels - 1) + 1u;
                 }
             }
-
-            // URP 메인 라이트 (UniversalLightData.mainLightIndex → _MainLightPosition / _MainLightColor 와 같은 값)
-            if (lightData != null && lightData.mainLightIndex >= 0 && lightData.mainLightIndex < lightData.visibleLights.Length)
-            {
-                VisibleLight light = lightData.visibleLights[lightData.mainLightIndex];
-                d.mainLightDir = -((Vector3)light.localToWorldMatrix.GetColumn(2)).normalized;
-                Color lc = light.finalColor;
-                d.mainLightColor = new Vector3(lc.r, lc.g, lc.b);
-            }
-
-            // 앰비언트 프로브 → SH L0/L1. 축 ±방향 6개를 평가하면 L2 항은 합/차에서 상쇄되어 L0/L1 이 정확히 나온다.
-            RenderSettings.ambientProbe.Evaluate(s_ShDirections, s_ShSamples);
-            d.shR = ShChannel(0);
-            d.shG = ShChannel(1);
-            d.shB = ShChannel(2);
             return d;
-        }
-
-        static Vector4 ShChannel(int ch)
-        {
-            float px = s_ShSamples[0][ch], nx = s_ShSamples[1][ch];
-            float py = s_ShSamples[2][ch], ny = s_ShSamples[3][ch];
-            float pz = s_ShSamples[4][ch], nz = s_ShSamples[5][ch];
-            return new Vector4((px - nx) * 0.5f, (py - ny) * 0.5f, (pz - nz) * 0.5f, (px + nx + py + ny + pz + nz) / 6f);
         }
 
         /// <summary>
         /// Unity 앞면(노멀 쪽) = !SV_IsFrontFace 인가. GPU 투영(renderIntoTexture)의 Y 뒤집힘, 음수 행렬식, 노멀과 반대인 와인딩이 각각 뒤집는다.
         /// </summary>
-        bool FlipFacing(in DrawSource src)
+        bool FlipFacing(MeshletCameraCache cache, in DrawSource src)
         {
-            bool flip = SystemInfo.graphicsUVStartsAtTop; // GL.GetGPUProjectionMatrix(.., true) 가 Y 를 뒤집는 플랫폼
+            bool flip = cache.flipY;
             if (src.localToWorld.determinant < 0f) flip = !flip;
             if (asset.faceNormalsFlipped) flip = !flip;
             return flip;
@@ -1530,10 +1497,11 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 그림자 패스가 캐스케이드마다 덮어쓴다.
         /// Indirect 는 모든 패스(캐스케이드)가 배치의 첫 서브메시에서 컬링 CS 를 다시 돌린다 (패스 간 상태 공유 없음).
         /// surfaces = 색 패스가 그리는 서브메시. G 버퍼 패스는 늘 G 버퍼로 나타낼 수 있는 것만, 나머지 패스는 불투명 전부.
-        /// 그릴 것이 없으면 null.
+        /// 그릴 것이 없으면 null. 돌려주는 목록은 이 카메라를 다 그릴 때까지 쓰는 링 목록 — Shadow 만 다음 BuildDraws 까지 쓰는 작업용 목록이다
+        /// (그림자 패스가 캐스케이드마다 복사한다).
         /// </summary>
-        MeshletDrawParams[] BuildDraws(UniversalCameraData cameraData, UniversalLightData lightData, MeshletPassKind pass, out InstanceUpload upload,
-            Surfaces surfaces = Surfaces.Opaque)
+        MeshletDrawList BuildDraws(MeshletCameraCache cache, UniversalCameraData cameraData, UniversalLightData lightData, MeshletPassKind pass,
+            out InstanceUpload upload, Surfaces surfaces = Surfaces.Opaque)
         {
             using var cpu = MeshletCpu.BuildDraws.Auto();
             bool transparentPass = surfaces == Surfaces.Transparent;
@@ -1557,27 +1525,33 @@ namespace HuskyLibs.Rendering.MeshShader
             bool indirect = mode == MeshletInstancingMode.Indirect;
             // LOD 켬: 서브메시의 모든 레벨 meshlet 을 디스패치 (AS 가 컷을 고른다), 끔: 레벨 0 만
             bool lod = lodActive;
+            MeshletAsset source = asset;
+            MeshletGpuAsset gpu = m_Gpu;
+            int submeshCount = source.submeshCount;
             int maxGroups = 1;
-            for (int s = 0; s < asset.submeshCount; s++)
+            for (int s = 0; s < submeshCount; s++)
             {
-                MeshletSubmesh sm = asset.GetSubmesh(s);
+                MeshletSubmesh sm = source.GetSubmesh(s);
                 maxGroups = Mathf.Max(maxGroups, (int)(((lod ? sm.totalMeshletCount : sm.meshletCount) + 31) / 32));
             }
-            var batches = new List<InstanceBatch>();
+            List<InstanceBatch> batches = s_Batches;
             if (instanced)
                 BuildBatches(maxGroups, src.positiveCount, src.instanceCount, batches);
             else
+            {
+                batches.Clear();
                 batches.Add(new InstanceBatch { offset = 0, count = 1 });
+            }
             if (shaded || (shadow && shadowCasting == ShadowCastingMode.ShadowsOnly))
             {
                 effectiveInstancing = mode;
                 batchCount = batches.Count;
             }
 
-            // 보이는 서브메시마다 DispatchMesh 한 번 (meshlet 범위가 서브메시별로 연속). 먼저 서브메시 템플릿을 만들고
-            // 배치마다 복제한다 (머티리얼 읽기/텍스처 조회는 서브메시당 한 번).
+            // 보이는 서브메시마다 DispatchMesh 한 번 (meshlet 범위가 서브메시별로 연속). 먼저 서브메시 템플릿을 만들고 배치마다 복제한다.
+            // 배치가 하나면 템플릿이 곧 드로우이므로 결과 목록에 바로 만든다.
             MeshletCpu.DrawData.Begin();
-            MeshletConstants constants = BuildConstants(cameraData, src);
+            MeshletConstants constants = BuildConstants(cache, src);
             constants.assetSphere = m_AssetSphere;
             if (instanced)
                 constants.flags |= (uint)MeshletDrawFlags.Instanced | (indirect ? (uint)MeshletDrawFlags.Indirect : 0u);
@@ -1585,10 +1559,10 @@ namespace HuskyLibs.Rendering.MeshShader
                 constants.flags &= ~(uint)MeshletDrawFlags.Stats; // 통계는 색 / G 버퍼 패스만
             if (shadow) // 콘 컬링은 카메라 위치 기준이라 빛에는 맞지 않는다. 와이어/하이라이트는 PS 전용
                 constants.flags &= ~(uint)(MeshletDrawFlags.ConeCull | MeshletDrawFlags.Wireframe | MeshletDrawFlags.Highlight);
-            MeshletDrawData drawData = BuildDrawData(cameraData, lightData, src);
+            MeshletDrawData drawData = BuildDrawData(cache, lightData, src);
             if (motion)
             {
-                UrpMotion.GetViewProjections(cameraData, out drawData.nonJitteredViewProj, out drawData.prevViewProj);
+                cache.GetMotionMatrices(cameraData, out drawData.nonJitteredViewProj, out drawData.prevViewProj);
                 drawData.prevObjectToWorld0 = src.prevLocalToWorld.GetRow(0);
                 drawData.prevObjectToWorld1 = src.prevLocalToWorld.GetRow(1);
                 drawData.prevObjectToWorld2 = src.prevLocalToWorld.GetRow(2);
@@ -1596,101 +1570,106 @@ namespace HuskyLibs.Rendering.MeshShader
             MeshletCpu.DrawData.End();
             // MainLightShadow 뷰는 Lit 과 같은 래스터 컬링 / 알파 클립 / 그림자 받기 (URP 수신자와 같은 픽셀을 비교하도록)
             bool lit = debugMode == MeshletDebugMode.Lit || debugMode == MeshletDebugMode.MainLightShadow;
-            bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
             bool urpLighting = shaded && debugMode == MeshletDebugMode.Lit && MeshletUrpLighting.available;
-            bool baseFlip = FlipFacing(src);
+            uint fogMode = urpLighting ? MeshletUrpLighting.fogMode : 0u;
+            bool baseFlip = FlipFacing(cache, src);
             // 투명 머티리얼 (2026-12-02): Lit 뷰에서만 따로 (디버그 뷰는 예전처럼 불투명). 색 패스는 불투명 / 투명 패스가 나눠 그리고,
             // 깊이 프리패스 / 모션 벡터 / 그림자는 URP 처럼 투명을 그리지 않는다 (URP 는 렌더 큐 2500 넘는 물체를 섀도 캐스터에서 뺀다 — 확인 2026-12-02)
             bool routeTransparent = debugMode == MeshletDebugMode.Lit;
             bool anyOpaque = false;
-            var templates = new List<(MeshletDrawParams p, bool cullBack)>(asset.submeshCount);
-            for (int s = 0; s < asset.submeshCount; s++)
+            bool inPlace = batches.Count == 1;
+            MeshletDrawList draws = shadow ? s_ShadowDraws : MeshletDrawList.Rent();
+            MeshletDrawList templates = inPlace ? draws : s_Templates;
+            draws.Clear();
+            templates.Clear();
+            for (int s = 0; s < submeshCount; s++)
             {
-                MeshletSubmesh sub = asset.GetSubmesh(s);
+                MeshletSubmesh sub = source.GetSubmesh(s);
                 if (sub.meshletCount == 0 || !IsSubmeshVisible(s))
                     continue;
                 MeshletCpu.Material.Begin();
-                MeshletMaterialInfo material = MeshletMaterialReader.Read(GetMaterial(s));
+                MeshletMaterialEntry entry = cache.GetMaterial(GetMaterial(s));
                 MeshletCpu.Material.End();
+                ref MeshletMaterialInfo material = ref entry.info;
                 bool transparentSub = routeTransparent && material.transparent;
                 anyOpaque |= !transparentSub;
                 if (pass == MeshletPassKind.Color ? transparentSub != transparentPass : transparentSub)
                     continue;
-                if ((gbuffer || surfaces == Surfaces.ForwardOnly) && MeshletMaterialReader.FitsGBuffer(GetMaterial(s)) != gbuffer)
+                if ((gbuffer || surfaces == Surfaces.ForwardOnly) && entry.fitsGBuffer != gbuffer)
                     continue; // Deferred 카메라에서 나눠 그림: G 버퍼 패스 = 넣을 수 있는 것, 색 패스 = 나머지
-                MeshletConstants c = constants;
                 uint dispatchCount = lod ? sub.totalMeshletCount : sub.meshletCount;
+                bool materialClip = lit && material.alphaClip;
+                bool lodFade = lod && drawData.lodFadeScale > 0f;
+
+                ref MeshletDrawParams p = ref templates.Add();
+                p = default;
+                p.vertices = gpu.verticesPtr;
+                p.meshlets = gpu.meshletsPtr;
+                p.meshletVertices = gpu.meshletVerticesPtr;
+                p.meshletTriangles = gpu.meshletTrianglesPtr;
+                p.bounds = gpu.boundsPtr;
+                p.instances = instanced ? (IntPtr)src.instanceHandle : IntPtr.Zero;
+                p.drawFlags = instanced ? MeshletDrawParams.k_DrawFlagInstanceHandle : 0u;
+                p.instancingMode = (uint)mode;
+                p.cullHandle = indirect ? (uint)src.cullHandle : 0u;
+                p.passKind = (uint)pass;
+                p.reversedZ = cache.reversedZ ? 1u : 0u;
+                p.dispatchGroups = (dispatchCount + 31) / 32;
+                p.lods = lod ? gpu.lodsPtr : IntPtr.Zero;
+                // 알파 테스트 PSO (discard): 머티리얼 알파 클립 (Lit 계열 뷰) 또는 LOD 크로스페이드 (모든 뷰 / 패스, 2026-12-01)
+                p.alphaTest = materialClip || lodFade ? 1u : 0u;
+
+                ref MeshletConstants c = ref p.constants;
+                c = constants;
                 c.meshletOffset = sub.meshletOffset;
                 c.meshletCount = dispatchCount;
                 if (material.doubleSided)
                     c.flags &= ~(uint)MeshletDrawFlags.ConeCull; // 뒷면도 보여야 하므로 백페이스(콘) 컬링 불가
-                MeshletDrawData d = drawData;
+
+                ref MeshletDrawData d = ref p.drawData;
+                d = drawData;
                 material.ApplyTo(ref d);
-                bool materialClip = lit && material.alphaClip;
-                bool lodFade = lod && drawData.lodFadeScale > 0f;
                 // M8-4 계층 컬링: Indirect + LOD 면 청크 컬링 CS 가 (인스턴스, 청크) 를 LOD 로 먼저 거른다 (플러그인이 작업 영역을 확인).
                 // 그림자 패스는 제외: 캐스케이드 × 서브메시마다 CS 2 개 + 배리어가 붙는데, 캐스케이드 안 인스턴스가 적어 아낄 AS 가 적다
                 // (Gate 1만 그림자 패스 측정: 평평 ≈ 0.4 ms, 청크 ≈ 1.1 ms — 2026-11-27).
-                if (lod && indirect && !shadow && lodChunkCulling && s < m_Gpu.lodChunkCount.Length && m_Gpu.lodChunkCount[s] > 0)
+                if (lod && indirect && !shadow && lodChunkCulling && s < gpu.lodChunkCount.Length && gpu.lodChunkCount[s] > 0)
                 {
                     d.lodFlags |= MeshletDrawData.k_LodFlagChunks;
-                    d.lodChunkOffset = m_Gpu.lodChunkOffset[s];
-                    d.lodChunkCount = m_Gpu.lodChunkCount[s];
+                    d.lodChunkOffset = gpu.lodChunkOffset[s];
+                    d.lodChunkCount = gpu.lodChunkCount[s];
                 }
-                if (m_Gpu.isPacked)
+                if (gpu.isPacked)
                 {
-                    MeshletVertexDecode decode = m_Gpu.VertexDecode(s);
+                    MeshletVertexDecode decode = gpu.VertexDecode(s);
                     d.positionOrigin = decode.positionOrigin;
                     d.positionStep = decode.positionStep;
                     d.uvOrigin = decode.uvOrigin;
                     d.uvStep = decode.uvStep;
-                }
-
-                var p = new MeshletDrawParams
-                {
-                    vertices = m_Gpu.verticesPtr,
-                    meshlets = m_Gpu.meshletsPtr,
-                    meshletVertices = m_Gpu.meshletVerticesPtr,
-                    meshletTriangles = m_Gpu.meshletTrianglesPtr,
-                    bounds = m_Gpu.boundsPtr,
-                    instances = instanced ? (IntPtr)src.instanceHandle : IntPtr.Zero,
-                    drawFlags = instanced ? MeshletDrawParams.k_DrawFlagInstanceHandle : 0u,
-                    instancingMode = (uint)mode,
-                    cullHandle = indirect ? (uint)src.cullHandle : 0u,
-                    passKind = (uint)pass,
-                    reversedZ = SystemInfo.usesReversedZBuffer ? 1u : 0u,
-                    dispatchGroups = (dispatchCount + 31) / 32,
-                    lods = lod ? m_Gpu.lodsPtr : IntPtr.Zero,
-                    // 알파 테스트 PSO (discard): 머티리얼 알파 클립 (Lit 계열 뷰) 또는 LOD 크로스페이드 (모든 뷰 / 패스, 2026-12-01)
-                    alphaTest = materialClip || lodFade ? 1u : 0u,
-                    constants = c,
-                    drawData = d,
-                };
-                // 출력 정점 64 선언 PSO (2026-12-03): 이 드로우가 디스패치하는 meshlet (LOD 켬 = 모든 레벨) 이 모두 정점 64 이하일 때
-                if (m_Gpu.MaxMeshletVertices(s, lod) <= 64)
-                    p.drawFlags |= MeshletDrawParams.k_DrawFlagSmallMeshlets;
-                if (m_Gpu.isPacked)
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagPackedVertices;
+                }
+                // 출력 정점 64 선언 PSO (2026-12-03): 이 드로우가 디스패치하는 meshlet (LOD 켬 = 모든 레벨) 이 모두 정점 64 이하일 때
+                if (gpu.MaxMeshletVertices(s, lod) <= 64)
+                    p.drawFlags |= MeshletDrawParams.k_DrawFlagSmallMeshlets;
                 // PS 의 머티리얼 클립 여부 = MAT_ALPHA_CLIP (크로스페이드만으로 알파 테스트 PSO 를 쓰는 드로우 / 디버그 뷰는 클립하지 않는다)
                 if (!materialClip)
-                    p.drawData.materialFlags &= ~(uint)MeshletMaterialFlags.AlphaClip;
+                    d.materialFlags &= ~(uint)MeshletMaterialFlags.AlphaClip;
                 // 투명: 투명 색 패스만 블렌드 / 투명 플래그 (그림자 / 디버그 뷰는 불투명과 같게)
                 if (transparentSub && pass == MeshletPassKind.Color)
                     p.blendState = material.blendState;
                 else
-                    p.drawData.materialFlags &= ~(uint)(MeshletMaterialFlags.Transparent | MeshletMaterialFlags.AlphaPremultiply |
-                                                        MeshletMaterialFlags.AlphaModulate);
-                if (shadow && SystemInfo.usesReversedZBuffer)
-                    p.drawData.materialFlags |= (uint)MeshletMaterialFlags.ReversedZ;
+                    d.materialFlags &= ~(uint)(MeshletMaterialFlags.Transparent | MeshletMaterialFlags.AlphaPremultiply |
+                                               MeshletMaterialFlags.AlphaModulate);
+                if (shadow && cache.reversedZ)
+                    d.materialFlags |= (uint)MeshletMaterialFlags.ReversedZ;
                 // 그림자 받기: 색 패스의 Lit 계열 뷰, 렌더러 + 머티리얼 설정 (Unlit 은 URP 처럼 받지 않음). 실제 블록은 색 패스 렌더 함수가 붙인다
                 if (pass == MeshletPassKind.Color && lit && receiveShadows && material.receiveShadows &&
                     (material.flags & MeshletMaterialFlags.Unlit) == 0)
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagReceiveShadows;
                 // G 버퍼 패스: 그림자는 Deferred 조명이 읽으므로 받지 않는 것만 머티리얼 플래그로 알린다
                 if (gbuffer && !(receiveShadows && material.receiveShadows))
-                    p.drawData.urpFlags |= MeshletDrawData.k_UrpFlagGBufferShadowsOff;
+                    d.urpFlags |= MeshletDrawData.k_UrpFlagGBufferShadowsOff;
                 if (material.screenSpaceReflectionsOff && (shaded || depthNormals))
-                    p.drawData.urpFlags |= MeshletDrawData.k_UrpFlagReflectionOff;
+                    d.urpFlags |= MeshletDrawData.k_UrpFlagReflectionOff;
                 // URP Lit PS (2026-11-26): Lit 뷰의 색 패스 (MainLightShadow 디버그 뷰는 예전 PS). 카메라 블록과
                 // UnityPerDraw 는 색 패스 렌더 함수가 붙이고, 캐스케이드 수(그림자 받기)는 색 패스가 urpFlags 에 쓴다.
                 // Unlit 머티리얼도 (2026-12-02): 같은 PS 의 URP Unlit 분기 (포그 / SSAO / 데칼 / 알파 투 커버리지 — 예전 PS 는 베이스 색 + 이미션만)
@@ -1701,79 +1680,57 @@ namespace HuskyLibs.Rendering.MeshShader
                         p.drawFlags |= MeshletDrawParams.k_DrawFlagUrpSpecular;
                     if (material.alphaToMask) // MSAA 타깃이면 플러그인이 알파 투 커버리지 PSO 를 고른다 (URP AlphaToMask)
                         p.drawFlags |= MeshletDrawParams.k_DrawFlagAlphaToCoverage;
-                    p.drawData.fogMode = MeshletUrpLighting.fogMode;
+                    d.fogMode = fogMode;
                 }
                 // 텍스처는 Lit 모드에서만 바인딩 (디버그 뷰는 null SRV). 모션 벡터 / 그림자 패스는 알파 클립에 베이스 맵만 쓴다.
-                // SSAO 프리패스는 노멀 (노멀맵 + 디테일 마스크 / 노멀), 알파 클립용 베이스 맵, 패럴랙스 높이 맵 (URP DepthNormals 도 UV 를 옮긴다),
-                // SSR 이 읽는 스무스니스의 메탈릭 맵 (2026-12-25).
                 // 커스텀 셰이더는 슬롯의 의미가 셰이더마다 다르므로 (알파 / 노멀이 어느 슬롯을 읽을지 모른다) 모든 패스에 전부 바인딩한다.
                 bool customShader = material.shaderId != 0;
-                MeshletCpu.Textures.Begin();
                 if (lit && (shaded || depthNormals || material.alphaClip))
                 {
-                    for (int t = 0; t < MeshletTextureSlots.k_Count; t++)
-                    {
-                        var slot = (MeshletTextureSlot)t;
-                        bool wanted = customShader || shaded ||
-                                      (depthNormals
-                                          ? slot == MeshletTextureSlot.Base || slot == MeshletTextureSlot.Normal ||
-                                            slot == MeshletTextureSlot.DetailMask || slot == MeshletTextureSlot.DetailNormal ||
-                                            slot == MeshletTextureSlot.Parallax || slot == MeshletTextureSlot.MetallicGloss
-                                          : slot == MeshletTextureSlot.Base);
-                        if (!wanted)
-                            continue;
-                        Texture tex = material.GetTexture(slot);
-                        if (tex == null)
-                            continue;
-                        p.SetTexture(slot, MeshletTextureCache.Get(tex));
-                        if (linear && tex.isDataSRGB)
-                            p.textureSRGBMask |= 1u << t;
-                        if (tex.wrapMode == TextureWrapMode.Clamp)
-                            p.drawData.textureClampMask |= 1u << t; // MeshletRender.hlsl D.textureClampMask (2026-12-02 전에는 materialFlags bit 16+)
-                    }
+                    MeshletCpu.Textures.Begin();
+                    entry.EnsureTextures();
+                    uint wanted = entry.textureMask & (customShader || shaded ? ~0u : depthNormals ? k_PrepassTextures : 1u << (int)MeshletTextureSlot.Base);
+                    for (int t = 0; wanted >> t != 0; t++)
+                        if ((wanted >> t & 1u) != 0)
+                            p.SetTexture((MeshletTextureSlot)t, entry.textures[t]);
+                    p.textureSRGBMask = entry.srgbMask & wanted;
+                    d.textureClampMask = entry.clampMask & wanted; // MeshletRender.hlsl D.textureClampMask (2026-12-02 전에는 materialFlags bit 16+)
+                    MeshletCpu.Textures.End();
                 }
-                MeshletCpu.Textures.End();
                 // 정점 색: 정점 색을 읽는 커스텀 셰이더 + 에셋에 정점 색이 있을 때만 (PS 가 삼각형의 정점 색을 읽어 보간 — 색 / SSAO 프리패스).
                 // 없으면 플래그가 꺼져 셰이더가 흰색을 쓴다 (정점 색 없는 메시에 Unity 가 주는 값)
-                if (lit && material.usesVertexColor && m_Gpu.vertexColorsPtr != IntPtr.Zero && (shaded || depthNormals))
+                if (lit && material.usesVertexColor && gpu.vertexColorsPtr != IntPtr.Zero && (shaded || depthNormals))
                 {
-                    p.vertexColors = m_Gpu.vertexColorsPtr;
-                    p.drawData.materialFlags |= (uint)MeshletMaterialFlags.VertexColor;
+                    p.vertexColors = gpu.vertexColorsPtr;
+                    d.materialFlags |= (uint)MeshletMaterialFlags.VertexColor;
                 }
                 // 번호 없는 MS 출력 (2026-12-03): PS 가 meshlet / 인스턴스 번호를 쓰지 않는 드로우 — 표준 셰이더 (커스텀 셰이더는 MeshletPixel 로 번호를 받는다),
                 // 정점 색 없음 (MeshletVertexColor 가 meshlet 번호로 읽는다), Lit 뷰 색 / G 버퍼 패스의 하이라이트 없음 또는 SSAO 프리패스.
                 // 인스턴스 틴트는 플러그인이 따진다 (틴트를 쓴 적 있는 버퍼면 번호 있는 PSO)
-                if (!customShader && (p.drawData.materialFlags & (uint)MeshletMaterialFlags.VertexColor) == 0 &&
+                if (!customShader && (d.materialFlags & (uint)MeshletMaterialFlags.VertexColor) == 0 &&
                     (depthNormals || (shaded && debugMode == MeshletDebugMode.Lit &&
-                                      (p.constants.flags & (uint)MeshletDrawFlags.Highlight) == 0)))
+                                      (c.flags & (uint)MeshletDrawFlags.Highlight) == 0)))
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagNoIds;
                 // 하드웨어 뒷면 컬링: 색/모션 = Lit 모드의 단면 머티리얼 (디버그 뷰는 컬링 없음, CPU 디버그 메시 비교 유지).
                 // 그림자 = 단면 머티리얼이면 디버그 모드와 관계없이 (URP ShadowCaster Cull[_Cull]), TwoSided 면 없음.
                 bool cullBack = shadow ? !material.doubleSided && shadowCasting != ShadowCastingMode.TwoSided : lit && !material.doubleSided;
                 // 단면 캐스터: 빛을 등진 meshlet 은 하드웨어 뒷면 컬링으로 어차피 안 그려지므로 AS 에서 미리 버린다 (빛 방향 콘 컬링)
                 if (shadow && cullBack && s_ShadowLightConeCulling)
-                    p.constants.passFlags |= MeshletConstants.k_PassFlagLightConeCull;
-                templates.Add((p, cullBack));
+                    c.passFlags |= MeshletConstants.k_PassFlagLightConeCull;
+                p.rasterCull = cullBack ? 1u : 0u; // 어느 면인지는 아래에서 배치마다
             }
             if (templates.Count == 0)
                 return null;
+
             // 통계: 불투명 패스가 세고, 투명 패스는 불투명 서브메시가 없는 렌더러만 (슬롯을 0 으로 지우고 다시 세므로 둘 다 세면 투명만 남는다).
             // G 버퍼와 나눠 그리면 G 버퍼 패스만 센다 (Indirect 는 패스마다 컬링 CS 를 돌려 인스턴스를 두 번 세게 된다)
-            if ((transparentPass && anyOpaque) || surfaces == Surfaces.ForwardOnly)
-                constants.flags &= ~(uint)MeshletDrawFlags.Stats;
+            bool stats = (constants.flags & (uint)MeshletDrawFlags.Stats) != 0 && !(transparentPass && anyOpaque) && surfaces != Surfaces.ForwardOnly;
 
             // 배치 × 서브메시. 배치의 첫 서브메시가 Indirect 컬링 CS 를 돌리고 (나머지는 그 결과를 재사용),
             // Direct 에서는 인스턴스 통계를 센다 (색 패스만).
-            bool stats = (constants.flags & (uint)MeshletDrawFlags.Stats) != 0;
-            if (!stats)
-                for (int t = 0; t < templates.Count; t++)
-                {
-                    var tp = templates[t];
-                    tp.p.constants.flags &= ~(uint)MeshletDrawFlags.Stats;
-                    templates[t] = tp;
-                }
+            // 통계: 플러그인 소유 슬롯에 서브메시 디스패치들이 누적. 첫 이벤트 전에 0, 마지막 이벤트 후 readback.
             using var cpuExpand = MeshletCpu.Expand.Auto();
-            var draws = new List<MeshletDrawParams>(batches.Count * templates.Count);
+            int last = batches.Count * templates.Count - 1;
             for (int b = 0; b < batches.Count; b++)
             {
                 InstanceBatch batch = batches[b];
@@ -1781,41 +1738,56 @@ namespace HuskyLibs.Rendering.MeshShader
                 bool flip = baseFlip ^ batch.mirrored;
                 for (int t = 0; t < templates.Count; t++)
                 {
-                    MeshletDrawParams p = templates[t].p;
+                    ref MeshletDrawParams p = ref (inPlace ? ref templates[t] : ref draws.Add(templates[t]));
                     p.instanceCount = (uint)batch.count;
                     p.constants.instanceOffset = (uint)batch.offset;
                     p.constants.instanceCount = (uint)batch.count;
                     p.constants.cullBatch = (uint)b;
                     if (flip)
                         p.drawData.materialFlags |= (uint)MeshletMaterialFlags.FlipFacing;
-                    p.rasterCull = templates[t].cullBack ? (flip ? 1u : 2u) : 0u;
-                    if (t == 0)
+                    if (p.rasterCull != 0)
+                        p.rasterCull = flip ? 1u : 2u;
+                    if (t == 0 && indirect)
+                        p.cullFlags = 1u;
+                    if (!stats)
                     {
-                        if (indirect)
-                            p.cullFlags = 1u;
-                        else if (instanced && stats)
-                            p.constants.flags |= (uint)MeshletDrawFlags.InstanceStats;
+                        p.constants.flags &= ~(uint)MeshletDrawFlags.Stats;
+                        continue;
                     }
-                    draws.Add(p);
-                }
-            }
-
-            // 통계: 플러그인 소유 슬롯에 서브메시 디스패치들이 누적. 첫 이벤트 전에 0, 마지막 이벤트 후 readback.
-            if (stats && m_StatsSlot > 0)
-            {
-                for (int i = 0; i < draws.Count; i++)
-                {
-                    var p = draws[i];
+                    if (t == 0 && instanced && !indirect)
+                        p.constants.flags |= (uint)MeshletDrawFlags.InstanceStats;
+                    int index = b * templates.Count + t;
                     p.statsSlot = (uint)m_StatsSlot;
-                    p.statsFlags = (i == 0 ? 1u : 0u) | (i == draws.Count - 1 ? 2u : 0u);
-                    draws[i] = p;
+                    p.statsFlags = (index == 0 ? 1u : 0u) | (index == last ? 2u : 0u);
                 }
             }
-            return draws.ToArray();
+            return draws;
+        }
+
+        static readonly List<InstanceBatch> s_Batches = new List<InstanceBatch>();
+        // 작업용 드로우 목록 (BuildDraws): 배치가 여럿일 때의 서브메시 템플릿 / 그림자 패스가 캐스케이드마다 복사할 드로우
+        static readonly MeshletDrawList s_Templates = new MeshletDrawList(true), s_ShadowDraws = new MeshletDrawList(true);
+
+        // SSAO 프리패스가 읽는 텍스처: 노멀 (노멀맵 + 디테일 마스크 / 노멀), 알파 클립용 베이스 맵, 패럴랙스 높이 맵 (URP DepthNormals 도 UV 를 옮긴다),
+        // SSR 이 읽는 스무스니스의 메탈릭 맵 (2026-12-25)
+        const uint k_PrepassTextures = 1u << (int)MeshletTextureSlot.Base | 1u << (int)MeshletTextureSlot.Normal | 1u << (int)MeshletTextureSlot.DetailMask |
+                                       1u << (int)MeshletTextureSlot.DetailNormal | 1u << (int)MeshletTextureSlot.Parallax | 1u << (int)MeshletTextureSlot.MetallicGloss;
+
+        /// <summary>이번 카메라의 UnityPerDraw 블록 (이벤트 링): 색 / G 버퍼 / HiZ 2차 패스가 함께 쓴다.</summary>
+        IntPtr PerDrawBlock(MeshletCameraCache cache)
+        {
+            if (m_UrpPerDrawGeneration == cache.generation)
+                return m_UrpPerDraw;
+            using var cpu = MeshletCpu.PerDraw.Auto();
+            m_UrpPerDrawGeneration = cache.generation;
+            Vector3 probePosition = TryGetWorldBounds(out Bounds wb) ? wb.center : transform.position;
+            Matrix4x4 localToWorld = m_ActiveGroup != null ? m_ActiveGroup.source.localToWorld : transform.localToWorldMatrix; // CurrentSource 와 같은 값
+            m_UrpPerDraw = MeshletUrpLighting.WritePerDraw(probePosition, localToWorld, EffectiveRenderingLayers(cache));
+            return m_UrpPerDraw;
         }
 
         /// <summary>이 카메라에 모션 벡터를 기록할지 (Auto = URP 가 모션 벡터를 그리는 카메라만).</summary>
-        bool WantsMotionVectors(UniversalCameraData cameraData, out string reason)
+        bool WantsMotionVectors(MeshletCameraCache cache, UniversalCameraData cameraData, out string reason)
         {
             switch (motionVectors)
             {
@@ -1824,49 +1796,36 @@ namespace HuskyLibs.Rendering.MeshShader
                     return false;
                 case MeshletMotionVectorMode.Always:
                     reason = "Always";
-                    return cameraData.camera.cameraType == CameraType.Game;
+                    return cache.isGame;
                 default:
-                    if (UrpMotion.IsTemporalAAEnabled(cameraData))
-                    {
-                        reason = "Auto: TAA / 시간적 업스케일러";
-                        return true;
-                    }
-                    if (UrpMotion.IsObjectMotionBlurActive(cameraData))
-                    {
-                        reason = "Auto: 오브젝트 모션 블러";
-                        return true;
-                    }
-                    reason = "Auto: 이 카메라는 모션 벡터를 쓰지 않음 (TAA/업스케일러/모션 블러 없음)";
-                    return false;
+                    return cache.WantsMotion(cameraData, out reason);
             }
         }
 
-        /// <summary>두 패스가 같이 쓰는 RenderGraph 데이터.</summary>
+        /// <summary>모든 meshlet 패스의 RenderGraph 데이터 (RenderGraph 가 재사용하므로 Set 이 전부 채운다).</summary>
         class PassData
         {
-            public TextureHandle color;
-            public TextureHandle depth;
-            public MeshletDrawParams[] draws;
-            public InstanceUpload upload; // 인스턴싱: 드로우 앞에 넣을 동적 인스턴스 업로드 (handle 0 = 없음)
+            public MeshletPassInputs inputs;     // 같은 이벤트의 패스들이 함께 쓰는 대상 / URP 텍스처
+            public MeshletDrawList draws;
+            public InstanceUpload upload;        // 인스턴싱: 드로우 앞에 넣을 동적 인스턴스 업로드 (handle 0 = 없음)
             public MeshletPrepare.Phase prepare; // Indirect: 같은 단계의 패스들과 함께 컬링한다 (없으면 null)
-            public bool forceLinear; // 모션 벡터 텍스처 (sRGB 뷰 금지)
-            // 그림자 받기 (색 패스): URP 섀도 아틀라스 + 수신 상수. 섀도맵 크기가 다르면(빈 1×1 등) 받지 않는다
-            public bool receive;
-            public TextureHandle shadowMap;
-            public MeshletShadowReceiver receiver;
-            public int shadowWidth, shadowHeight;
-            // URP Lit (색 패스): UnityPerDraw 바이트 + 카메라 텍스처 (SSAO / 추가 라이트 섀도맵, 없으면 무효 핸들)
-            public bool urp;
-            public byte[] urpPerDraw;
-            public TextureHandle ssao, additionalShadowMap;
-            public TextureHandle rtShadow; // 레이트레이싱 그림자 (없으면 무효 핸들)
-            public RenderTexture probeAtlas;
-            public readonly TextureHandle[] dbuffer = new TextureHandle[3]; // URP DBuffer 데칼 (2026-12-02, 없으면 무효 핸들)
-            public TextureHandle exposure; // URP 노출 배율 (2026-12-23, 없으면 무효 핸들)
-            public MeshletScreenTextures screen; // SSR / Surface Cache GI (2026-12-25)
+            public bool receive;                 // 그림자 받기 (색 패스): URP 섀도 아틀라스 + 수신 상수
+            public bool rayTraced;               // 레이트레이싱 그림자를 읽는다
+            public IntPtr urpPerDraw;            // URP Lit: UnityPerDraw 블록 (0 = URP Lit 드로우 없음)
+
+            public void Set(MeshletPassInputs passInputs, MeshletDrawList drawList, in InstanceUpload instanceUpload, MeshletPassKind kind,
+                bool receiveShadows = false, bool rayTracedShadows = false, IntPtr perDraw = default)
+            {
+                inputs = passInputs;
+                draws = drawList;
+                upload = instanceUpload;
+                prepare = MeshletPrepare.Join(kind, passInputs.passEvent, drawList, instanceUpload);
+                receive = receiveShadows;
+                rayTraced = rayTracedShadows;
+                urpPerDraw = perDraw;
+            }
         }
 
-        /// <summary>공용 렌더 함수: 대상 색/깊이 버퍼를 채워 드로우마다 플러그인 이벤트를 넣는다.</summary>
         /// <summary>
         /// RenderTexture 의 네이티브 렌더 버퍼 (플러그인 TextureFromRenderBuffer 용). RenderGraph 가 이번 프레임에 새로 만든 RT 는
         /// IsCreated() 인데도 GetNativeRenderBufferPtr() 가 0 을 돌려준다 (네이티브 서피스가 렌더 스레드에서 아직 안 만들어짐).
@@ -1902,128 +1861,42 @@ namespace HuskyLibs.Rendering.MeshShader
             return colorBuffer != IntPtr.Zero;
         }
 
+        /// <summary>공용 렌더 함수: 대상과 카메라 블록을 드로우마다 채우고 플러그인 이벤트를 넣는다.</summary>
         static void ExecuteDraws(PassData data, UnsafeGraphContext ctx)
         {
-            if (!ResolveTargets(data.color, data.depth, data.forceLinear, out IntPtr colorBuffer, out IntPtr depthBuffer, out uint srgb))
+            using var cpu = MeshletCpu.Issue.Auto();
+            if (!data.inputs.ResolveTargets(out MeshletDrawTargets targets))
                 return;
             // Unity 가 다루는 리소스 작업(SetBufferData/AsyncReadback)을 플러그인 이벤트와 섞지 않는다.
             CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-            MeshletPrepare.Issue(cmd, data.prepare, data.upload);
-            IssueDraws(cmd, colorBuffer, depthBuffer, srgb, data.draws, data.receive, data.receiver, data.shadowWidth, data.shadowHeight, data.shadowMap,
-                data.urp, data.urpPerDraw, data.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure, data.screen);
-        }
-
-        static IntPtr ColorBuffer(TextureHandle handle)
-        {
-            RTHandle texture = handle.IsValid() ? (RTHandle)handle : null;
-            return texture != null && texture.rt != null ? NativeRenderBuffer(texture.rt, false) : IntPtr.Zero;
+            var events = new MeshletEventList();
+            MeshletPrepare.Issue(cmd, ref events, data.prepare, data.upload);
+            BindDraws(data.draws, data.inputs, targets, data.receive, data.rayTraced, data.urpPerDraw);
+            MeshletEvents.Draw(cmd, ref events, data.draws);
+            events.Issue(cmd);
         }
 
         /// <summary>
-        /// 드로우 목록의 플러그인 이벤트 (렌더 함수 안에서). 그림자 받기 블록 / URP Lit 카메라 블록 + UnityPerDraw 를 이벤트 링에 쓰고
-        /// 드로우마다 붙인다. 색 패스 · 모션 벡터 패스 · HiZ 2차 패스 (MeshletHiZ, 렌더러들의 1차 패스가 준비한 값) · G 버퍼 패스
-        /// (gbuffer = MeshletGBufferParams 블록, colorBuffer 는 쓰지 않음) 공용.
+        /// 렌더 함수에서: 드로우에 그리는 대상, 그림자 받기 블록, URP Lit 카메라 블록 + UnityPerDraw 를 채운다. 블록은 같은 이벤트의 패스들이
+        /// 함께 쓴다 (MeshletPassInputs). 모든 meshlet 패스와 HiZ 2차 패스 (MeshletHiZ, 렌더러들의 1차 패스가 준비한 값) 공용.
         /// </summary>
-        internal static void IssueDraws(CommandBuffer cmd, IntPtr colorBuffer, IntPtr depthBuffer, uint srgb, MeshletDrawParams[] draws,
-            bool receive, in MeshletShadowReceiver receiverData, int shadowWidth, int shadowHeight, TextureHandle shadowMapHandle,
-            bool urp, byte[] urpPerDrawBytes, RenderTexture probeAtlas, TextureHandle ssaoHandle, TextureHandle additionalShadowHandle,
-            TextureHandle rtShadowHandle, TextureHandle[] dbufferHandles, TextureHandle exposureHandle, in MeshletScreenTextures screen,
-            IntPtr gbuffer = default)
+        internal static void BindDraws(MeshletDrawList draws, MeshletPassInputs inputs, in MeshletDrawTargets targets, bool receive, bool rayTraced, IntPtr urpPerDraw)
         {
-            using var cpu = MeshletCpu.Issue.Auto();
-            // 그림자 받기 블록: 카메라(패스)마다 1개를 이벤트 링에 쓰고 받는 드로우들이 같이 가리킨다
-            IntPtr receiver = IntPtr.Zero;
-            if (receive)
+            IntPtr receiver = receive ? inputs.ReceiverBlock() : IntPtr.Zero;
+            IntPtr urpFrame = urpPerDraw != IntPtr.Zero ? inputs.FrameBlock(receive || inputs.isGBuffer, rayTraced) : IntPtr.Zero;
+            for (int i = 0; i < draws.Count; i++)
             {
-                RTHandle shadowMap = shadowMapHandle;
-                if (shadowMap != null && shadowMap.rt != null && shadowMap.rt.width == shadowWidth && shadowMap.rt.height == shadowHeight)
-                {
-                    MeshletShadowReceiver r = receiverData;
-                    r.shadowMap = NativeRenderBuffer(shadowMap.rt, true);
-                    if (r.shadowMap != IntPtr.Zero)
-                        receiver = NativeEventRing.Write(r);
-                }
-            }
-
-            // URP Lit: 카메라 블록 (스냅샷 버퍼 + 섀도맵 / SSAO / 환경 큐브맵 / 추가 라이트 섀도맵) + UnityPerDraw
-            IntPtr urpFrame = IntPtr.Zero, urpPerDraw = IntPtr.Zero;
-            if (urp && urpPerDrawBytes != null)
-            {
-                var textures = new MeshletUrpLighting.FrameTextures { probeAtlas = probeAtlas };
-                if ((receive || gbuffer != IntPtr.Zero) && shadowMapHandle.IsValid())
-                {
-                    RTHandle sm = shadowMapHandle;
-                    if (sm != null && sm.rt != null)
-                        textures.mainShadowmap = NativeRenderBuffer(sm.rt, true);
-                }
-                if (additionalShadowHandle.IsValid())
-                {
-                    RTHandle asm = additionalShadowHandle;
-                    if (asm != null && asm.rt != null)
-                        textures.additionalShadowmap = NativeRenderBuffer(asm.rt, true);
-                }
-                if (ssaoHandle.IsValid())
-                {
-                    RTHandle ao = ssaoHandle;
-                    if (ao != null && ao.rt != null)
-                        textures.ssao = NativeRenderBuffer(ao.rt, false);
-                }
-                if (rtShadowHandle.IsValid())
-                {
-                    RTHandle rtShadow = rtShadowHandle;
-                    if (rtShadow != null && rtShadow.rt != null)
-                        textures.rtShadow = NativeRenderBuffer(rtShadow.rt, false);
-                    // 추가 라이트 그림자: 이 카메라의 그림자 패스가 방금 쓴 텍스처 (없으면 흰 텍스처 — 슬롯이 전부 -1)
-                    RenderTexture additional = MeshletRayTracing.executedAdditionalShadows;
-                    if (additional != null)
-                        textures.rtAdditionalShadow = NativeRenderBuffer(additional, false);
-                }
-                // DBuffer 데칼 (2026-12-02): URP DBuffer 패스가 그린 텍스처 (드로우의 urpFlags 텍스처 수만큼 셰이더가 읽는다)
-                if (dbufferHandles != null)
-                {
-                    for (int i = 0; i < dbufferHandles.Length && i < 3; i++)
-                    {
-                        if (!dbufferHandles[i].IsValid())
-                            break;
-                        RTHandle db = dbufferHandles[i];
-                        if (db == null || db.rt == null)
-                            break;
-                        IntPtr ptr = NativeRenderBuffer(db.rt, false);
-                        if (i == 0) { textures.dbuffer0 = ptr; textures.dbuffer0Srgb = db.rt.sRGB; }
-                        else if (i == 1) textures.dbuffer1 = ptr;
-                        else textures.dbuffer2 = ptr;
-                    }
-                }
-                if (exposureHandle.IsValid())
-                {
-                    RTHandle exposure = exposureHandle;
-                    if (exposure != null && exposure.rt != null)
-                        textures.exposure = NativeRenderBuffer(exposure.rt, false);
-                }
-                textures.reflection = ColorBuffer(screen.reflection);
-                textures.reflectionDistance = ColorBuffer(screen.reflectionDistance);
-                textures.irradiance = ColorBuffer(screen.irradiance);
-                urpFrame = MeshletUrpLighting.WriteFrame(textures);
-                urpPerDraw = MeshletUrpLighting.WritePerDraw(urpPerDrawBytes);
-            }
-
-            for (int i = 0; i < draws.Length; i++)
-            {
-                var p = draws[i];
-                p.colorBuffer = colorBuffer;
-                p.colorBuffer1 = gbuffer;
-                p.depthBuffer = depthBuffer;
-                p.colorSRGB = srgb;
+                ref MeshletDrawParams p = ref draws[i];
+                p.colorBuffer = targets.colorBuffer;
+                p.colorBuffer1 = targets.colorBuffer1;
+                p.depthBuffer = targets.depthBuffer;
+                p.colorSRGB = targets.srgb;
                 p.shadowReceiver = (p.drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0 ? receiver : IntPtr.Zero;
                 if ((p.drawFlags & MeshletDrawParams.k_DrawFlagUrpLit) != 0)
                 {
                     p.urpFrame = urpFrame;
                     p.urpPerDraw = urpPerDraw;
                 }
-                MeshletCpu.Ring.Begin();
-                IntPtr slot = NativeEventRing.Write(p);
-                MeshletCpu.Ring.End();
-                cmd.IssuePluginEventAndData(MeshShaderNative.eventFunc, MeshShaderNative.meshletEventId, slot);
             }
         }
 
@@ -2058,12 +1931,12 @@ namespace HuskyLibs.Rendering.MeshShader
             return true;
         }
 
-        void SetShadingPathStatus(Camera camera, string text)
+        void SetShadingPathStatus(Camera camera, MeshletShadingStatus value)
         {
-            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
-            shadingPathStatus = $"{text} — {camera.name}";
+            value.camera = MeshletCameraCache.NameOf(camera);
+            m_ShadingStatus = value;
             shadingPathFrame = Time.frameCount;
         }
 
@@ -2103,12 +1976,13 @@ namespace HuskyLibs.Rendering.MeshShader
             return MeshletDecals.WantsPrepass(camera, out maxDepth, out reason);
         }
 
-        void SetDecalStatus(Camera camera, string text)
+        void SetDecalStatus(Camera camera, MeshletDecalStatus value)
         {
-            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
-            decalStatus = $"{text} — {camera.name}";
+            value.camera = MeshletCameraCache.NameOf(camera);
+            value.prepass = m_DecalPrepass;
+            m_DecalStatus = value;
             decalFrame = Time.frameCount;
         }
 
@@ -2126,33 +2000,39 @@ namespace HuskyLibs.Rendering.MeshShader
             return true;
         }
 
-        void SetRayTracingStatus(Camera camera, string text)
+        void SetRayTracingStatus(Camera camera, string reason, string head = null, string tail = null)
         {
-            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
-            rayTracingStatus = $"{text} — {camera.name}";
+            m_RayTracingStatus = new MeshletTextStatus { head = head, reason = reason, tail = tail, camera = MeshletCameraCache.NameOf(camera) };
             rayTracingFrame = Time.frameCount;
         }
 
-        void SetSsaoStatus(Camera camera, string text)
+        void SetPrepassStatus(Camera camera, MeshletPrepassStatus value)
         {
-            using var cpu = MeshletCpu.Status.Auto();
             if (camera.cameraType != CameraType.Game)
                 return;
-            ssaoStatus = $"{text} — {camera.name}";
+            value.camera = MeshletCameraCache.NameOf(camera);
+            m_PrepassStatus = value;
             ssaoFrame = Time.frameCount;
         }
 
-        const string k_DeferredReceiveText = "URP 의 Deferred 조명이 계산";
-
-        void SetReceiveStatus(UniversalCameraData cameraData, string text)
+        void SetReceiveStatus(Camera camera, MeshletReceiveStatus value)
         {
-            using var cpu = MeshletCpu.Status.Auto();
-            if (cameraData.camera.cameraType != CameraType.Game)
+            if (camera.cameraType != CameraType.Game)
                 return;
-            shadowReceiveStatus = $"{text} — {cameraData.camera.name}";
+            value.camera = MeshletCameraCache.NameOf(camera);
+            m_ReceiveStatus = value;
             shadowReceiveFrame = Time.frameCount;
+        }
+
+        void SetShadowStatus(Camera camera, MeshletShadowStatus value)
+        {
+            if (camera.cameraType != CameraType.Game)
+                return;
+            value.camera = MeshletCameraCache.NameOf(camera);
+            m_ShadowStatus = value;
+            shadowFrame = Time.frameCount;
         }
 
         /// <summary>
@@ -2165,7 +2045,6 @@ namespace HuskyLibs.Rendering.MeshShader
             readonly MeshletRenderer m_Owner;
             readonly bool m_Transparent;   // 투명 머티리얼 패스 (2026-12-02): 투명 서브메시만, 블렌드, HiZ / 레이트레이싱 그림자 / 통계 상태 없음
             readonly string m_Name;
-            readonly MeshletShadowCascade[] m_Cascades = new MeshletShadowCascade[MeshletShadows.k_MaxCascades];
 
             public MeshletPass(MeshletRenderer owner, bool transparent)
             {
@@ -2186,176 +2065,141 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return; // 중간 텍스처(단일 뷰)만 지원
 
+                Camera camera = cameraData.camera;
                 var lightData = frameData.Get<UniversalLightData>();
-                bool split = !m_Transparent && o.m_SplitCamera == cameraData.camera; // G 버퍼 패스가 나머지 불투명 서브메시를 이미 그렸다
-                MeshletDrawParams[] draws = o.BuildDraws(cameraData, lightData, MeshletPassKind.Color, out InstanceUpload upload,
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                bool split = !m_Transparent && o.m_SplitCamera == camera; // G 버퍼 패스가 나머지 불투명 서브메시를 이미 그렸다
+                MeshletDrawList draws = o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.Color, out InstanceUpload upload,
                     m_Transparent ? Surfaces.Transparent : split ? Surfaces.ForwardOnly : Surfaces.Opaque);
                 if (draws == null)
                     return;
-                // HiZ: 1차 / 2차 드로우로 나눈다 (이 카메라에서 참여했을 때 — 불투명 패스만). 이번 HiZ 가 G 버퍼 단계에서 이미 만들어졌으면 판정만 한다
-                MeshletDrawParams[] postDraws = null;
-                if (!m_Transparent && o.JoinedHiZ(cameraData.camera))
+                // urp = URP Lit 드로우가 있다, urpShaded = 그중 Unlit 이 아닌 것 (그림자를 받을 수 있는 것), wantsReceive = 섀도맵 그림자를 받으려는 것
+                bool urp = false, urpShaded = false, wantsReceive = false;
+                for (int i = 0; i < draws.Count; i++)
                 {
-                    if (MeshletHiZ.builtInGBufferStage)
-                        o.TestHiZ(draws);
-                    else if (!split) // 나눠 그리는 렌더러는 G 버퍼 패스가 참여한 것이고, 이 패스의 이벤트는 HiZ 빌드 앞이라는 보장이 없다
-                        postDraws = o.SplitHiZ(draws);
+                    ref MeshletDrawParams p = ref draws[i];
+                    wantsReceive |= (p.drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0;
+                    if ((p.drawFlags & MeshletDrawParams.k_DrawFlagUrpLit) == 0)
+                        continue;
+                    urp = true;
+                    urpShaded |= (p.drawData.materialFlags & (uint)MeshletMaterialFlags.Unlit) == 0;
+                }
+
+                // 이 이벤트의 색 패스들이 함께 쓰는 대상과 URP 텍스처
+                MeshletPassInputs inputs = cache.GetInputs(m_Transparent ? MeshletPassInputs.Use.Transparent : MeshletPassInputs.Use.Color, renderPassEvent, out bool created);
+                if (created)
+                {
+                    inputs.color = resourceData.activeColorTexture;
+                    inputs.depth = resourceData.activeDepthTexture;
+                    inputs.shadowMap = resourceData.mainShadowsTexture;
+                    inputs.SetUrpInputs(resourceData, cameraData, lightData, m_Transparent, false);
                 }
 
                 // 그림자 받기: 받는 드로우가 있고 URP 가 실제 섀도맵을 그리는 카메라일 때 (빈 섀도맵이면 URP 수신자도 그림자 없음)
-                bool wantsReceive = false;
-                foreach (var d in draws)
-                    wantsReceive |= (d.drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0;
                 bool receive = false;
-                MeshletShadowReceiver receiver = default;
-                int shadowWidth = 0, shadowHeight = 0;
-                // 상태 줄은 불투명 패스가 쓴다 (투명 패스는 불투명 서브메시가 없을 때만)
-                bool writeStatus = !m_Transparent || !o.m_HasOpaque;
-                string receiveText;
+                var receiveStatus = new MeshletReceiveStatus { notReceived = true };
                 if (!wantsReceive)
-                    receiveText = o.receiveShadows ? "받지 않음: Lit / Main Light Shadow 뷰가 아니거나 머티리얼이 끔" : "Off";
+                {
+                    receiveStatus.notReceived = o.receiveShadows;
+                    receiveStatus.reason = o.receiveShadows ? "Lit / Main Light Shadow 뷰가 아니거나 머티리얼이 끔" : "Off";
+                }
                 else if (!MeshShaderNative.supportsShadowReceive)
-                    receiveText = "받지 않음: 플러그인 DLL 이 예전 버전 (그림자 받기 없음)";
-                else if (!MeshletShadows.TryGetReceiver(frameData.Get<UniversalRenderingData>(), cameraData, lightData, frameData.Get<UniversalShadowData>(),
-                             m_Cascades, out receiver, out shadowWidth, out shadowHeight, out string reason))
-                    receiveText = "받지 않음: " + reason;
-                else if (!resourceData.mainShadowsTexture.IsValid())
-                    receiveText = "받지 않음: mainShadowsTexture 없음";
+                    receiveStatus.reason = "플러그인 DLL 이 예전 버전 (그림자 받기 없음)";
+                else if (!cache.TryGetReceiver(frameData, cameraData))
+                    receiveStatus.reason = cache.shadowReason;
+                else if (!inputs.shadowMap.IsValid())
+                    receiveStatus.reason = "mainShadowsTexture 없음";
                 else
                 {
                     receive = true;
-                    receiveText = $"캐스케이드 {receiver.cascadeCount}, 소프트 품질 {receiver.shadowParams.y:0}, 강도 {receiver.shadowParams.x:0.##} " +
-                                  $"(아틀라스 {shadowWidth}×{shadowHeight})";
+                    if (inputs.receiverWidth == 0)
+                        inputs.SetReceiver(cache);
+                    receiveStatus.cascades = cache.receiver.cascadeCount;
+                    receiveStatus.quality = cache.receiver.shadowParams.y;
+                    receiveStatus.strength = cache.receiver.shadowParams.x;
+                    receiveStatus.width = cache.shadowWidth;
+                    receiveStatus.height = cache.shadowHeight;
                 }
+                // 상태 줄은 불투명 패스가 쓴다 (투명 패스는 불투명 서브메시가 없을 때만)
+                bool writeStatus = !m_Transparent || !o.m_HasOpaque;
                 if (writeStatus)
-                    o.SetReceiveStatus(cameraData, split ? $"{(o.receiveShadows ? k_DeferredReceiveText : "Off")} / Forward 서브메시: {receiveText}" : receiveText);
-
-                // URP Lit 드로우: 그림자를 받으면 캐스케이드 수 (URP _MAIN_LIGHT_SHADOWS(_CASCADE) 키워드 대신), UnityPerDraw (렌더러별 SH 등)
-                // + 추가 라이트 유무 (추가 라이트 루프를 직접 도는 커스텀 셰이더가 없을 때 건너뛴다)
-                uint lightFlags = MeshletUrpLighting.GetLightFlags(cameraData, lightData);
-                // DBuffer 데칼 (2026-12-02): URP DBuffer 패스가 이번 카메라에 만든 텍스처 수 (_DBUFFER_MRT1..3) → 셰이더가 그만큼 읽는다.
-                // 색 패스가 DBuffer 패스 (AfterRenderingPrePasses + 1) 보다 먼저면 아직 없다 (0)
-                int dbufferCount = MeshletDecals.GetDBuffer(resourceData, o.m_DBuffer);
-                lightFlags |= (uint)dbufferCount << MeshletDrawData.k_UrpFlagDBufferShift;
-                // 노출 (Use Exposure, 2026-12-23): 이 카메라의 노출 텍스처가 있으면 셰이더가 곱한다
-                TextureHandle exposure = MeshletUrpLighting.GetExposureTexture(resourceData);
-                if (exposure.IsValid())
-                    lightFlags |= MeshletDrawData.k_UrpFlagExposure;
-                MeshletScreenTextures screen = MeshletUrpFeatures.GetTextures(resourceData, m_Transparent);
-                lightFlags |= screen.urpFlags;
-                bool urp = false, urpShaded = false;   // urpShaded = Unlit 이 아닌 URP 드로우 (그림자를 받을 수 있는 것)
-                for (int i = 0; i < draws.Length; i++)
                 {
-                    if ((draws[i].drawFlags & MeshletDrawParams.k_DrawFlagUrpLit) == 0)
-                        continue;
-                    urp = true;
-                    if ((draws[i].drawData.materialFlags & (uint)MeshletMaterialFlags.Unlit) == 0)
-                        urpShaded = true;
-                    bool drawReceives = receive && (draws[i].drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0;
-                    draws[i].drawData.urpFlags |= (drawReceives ? Math.Min(receiver.cascadeCount, 7u) : 0u) | lightFlags;
+                    if (split)
+                        receiveStatus.deferred = o.receiveShadows ? MeshletReceiveStatus.k_Deferred : "Off";
+                    o.SetReceiveStatus(camera, receiveStatus);
                 }
+
                 // 레이트레이싱 그림자: 이 카메라의 그림자 패스가 기록됐으면 그림자를 받는 URP Lit 드로우가 섀도맵 대신 그 텍스처를 읽는다
-                TextureHandle rtShadow = TextureHandle.nullHandle;
-                uint rtFlag = 0;
-                if (!m_Transparent && o.m_RtCamera == cameraData.camera)   // 투명은 섀도맵으로 받는다 (RT 그림자 텍스처 = 불투명 깊이의 값)
+                bool rayTraced = false;
+                if (!m_Transparent && o.m_RtCamera == camera)   // 투명은 섀도맵으로 받는다 (RT 그림자 텍스처 = 불투명 깊이의 값)
                 {
                     if (!urpShaded)
-                        o.SetRayTracingStatus(cameraData.camera, "받지 않음: URP Lit 드로우가 없음 (Unlit 머티리얼 등)");
-                    else if (!MeshletRayTracing.TryGetShadowTexture(cameraData.camera, out rtShadow))
-                        o.SetRayTracingStatus(cameraData.camera, "받지 않음: 그림자 패스가 돌지 않음 (" + MeshletRayTracing.status + ")");
+                        o.SetRayTracingStatus(camera, "받지 않음: URP Lit 드로우가 없음 (Unlit 머티리얼 등)");
+                    else if (!MeshletRayTracing.TryGetShadowTexture(camera, out TextureHandle rtShadow))
+                        o.SetRayTracingStatus(camera, MeshletRayTracing.status, "받지 않음: 그림자 패스가 돌지 않음 (", ")");
                     else
                     {
-                        rtFlag = MeshletDrawData.k_UrpFlagRtShadow;
-                        for (int i = 0; i < draws.Length; i++)
-                            if ((draws[i].drawFlags & (MeshletDrawParams.k_DrawFlagUrpLit | MeshletDrawParams.k_DrawFlagReceiveShadows)) ==
-                                (MeshletDrawParams.k_DrawFlagUrpLit | MeshletDrawParams.k_DrawFlagReceiveShadows))
-                                draws[i].drawData.urpFlags |= rtFlag;
-                        // MeshletRayTracing.status 끝의 카메라 이름은 뗀다 (SetRayTracingStatus 가 붙인다)
-                        string detail = MeshletRayTracing.status;
-                        int cut = detail.LastIndexOf(" — ", StringComparison.Ordinal);
-                        o.SetRayTracingStatus(cameraData.camera, "받는 중 (" + (cut > 0 ? detail.Substring(0, cut) : detail) + ")");
+                        rayTraced = true;
+                        inputs.rtShadow = rtShadow;
+                        if (inputs.text == null)
+                        {
+                            // MeshletRayTracing.status 끝의 카메라 이름은 뗀다 (상태 줄이 붙인다)
+                            string detail = MeshletRayTracing.status;
+                            int cut = detail.LastIndexOf(" — ", StringComparison.Ordinal);
+                            inputs.text = cut > 0 ? detail.Substring(0, cut) : detail;
+                        }
+                        o.SetRayTracingStatus(camera, inputs.text, "받는 중 (", ")");
                     }
                 }
                 if (writeStatus)
-                    o.SetDecalStatus(cameraData.camera, o.m_DecalPrepassText + (split ? " / G 버퍼 패스와 색 패스: " : " / 색 패스: ") +
-                        (!urp ? "URP Lit 드로우 없음" : m_Transparent ? "투명 (URP 처럼 데칼 없음)" : dbufferCount > 0 ? $"DBuffer {dbufferCount}장 읽음" : "DBuffer 없음"));
+                    o.SetDecalStatus(camera, new MeshletDecalStatus
+                    {
+                        pass = split ? MeshletDecalStatus.Pass.Split : MeshletDecalStatus.Pass.Color,
+                        noUrpDraws = !urp, transparent = m_Transparent, dbufferCount = inputs.dbufferCount,
+                    });
+
+                // URP Lit 드로우: 카메라의 플래그 + 그림자를 받으면 캐스케이드 수 (URP _MAIN_LIGHT_SHADOWS(_CASCADE) 키워드 대신)
+                IntPtr perDraw = IntPtr.Zero;
                 if (urp)
                 {
-                    o.m_UrpPerDraw ??= new byte[MeshletUrpLayout.UnityPerDrawSize];
-                    Vector3 probePosition = o.TryGetWorldBounds(out Bounds wb) ? wb.center : o.transform.position;
-                    MeshletCpu.PerDraw.Begin();
-                    MeshletUrpLighting.FillPerDraw(o.m_UrpPerDraw, probePosition, o.CurrentSource().localToWorld, o.effectiveRenderingLayers);
-                    MeshletCpu.PerDraw.End();
-                }
-                RenderTexture probeAtlas = urp ? MeshletUrpLighting.GetProbeAtlas(cameraData) : null;
-                if (postDraws != null)
-                {
-                    // 2차 드로우도 같은 캐스케이드 수 + 이 패스의 값 (UnityPerDraw 배열은 이 카메라를 다 그릴 때까지 바뀌지 않는다)
-                    for (int i = 0; i < postDraws.Length; i++)
-                        if ((postDraws[i].drawFlags & MeshletDrawParams.k_DrawFlagUrpLit) != 0)
-                            postDraws[i].drawData.urpFlags |= (receive && (postDraws[i].drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0
-                                ? Math.Min(receiver.cascadeCount, 7u) : 0u) | lightFlags |
-                                ((postDraws[i].drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0 ? rtFlag : 0u);
-                    MeshletHiZ.AddPostRecord(cameraData.camera, new MeshletHiZ.PostRecord
+                    uint receiveFlags = (receive ? Math.Min(cache.receiver.cascadeCount, 7u) : 0u) | (rayTraced ? MeshletDrawData.k_UrpFlagRtShadow : 0u);
+                    for (int i = 0; i < draws.Count; i++)
                     {
-                        draws = postDraws, receive = receive, receiver = receiver, shadowWidth = shadowWidth, shadowHeight = shadowHeight,
-                        urp = urp, urpPerDraw = urp ? o.m_UrpPerDraw : null, probeAtlas = probeAtlas,
-                    });
+                        ref MeshletDrawParams p = ref draws[i];
+                        if ((p.drawFlags & MeshletDrawParams.k_DrawFlagUrpLit) != 0)
+                            p.drawData.urpFlags |= inputs.urpFlags | ((p.drawFlags & MeshletDrawParams.k_DrawFlagReceiveShadows) != 0 ? receiveFlags : 0u);
+                    }
+                    perDraw = o.PerDrawBlock(cache);
+                }
+
+                // HiZ: 1차 / 2차 드로우로 나눈다 (이 카메라에서 참여했을 때 — 불투명 패스만). 이번 HiZ 가 G 버퍼 단계에서 이미 만들어졌으면 판정만 한다.
+                // 나눠 그리는 렌더러는 G 버퍼 패스가 참여한 것이고, 이 패스의 이벤트는 HiZ 빌드 앞이라는 보장이 없다
+                if (!m_Transparent && o.JoinedHiZ(camera))
+                {
+                    if (MeshletHiZ.builtInGBufferStage)
+                        o.TestHiZ(draws);
+                    else if (!split && o.SplitHiZ(draws) is { } postDraws)
+                        MeshletHiZ.AddPostRecord(camera, new MeshletHiZ.PostRecord { draws = postDraws, receive = receive, urpPerDraw = perDraw });
                 }
 
                 using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
-                    passData.color = resourceData.activeColorTexture;
-                    passData.depth = resourceData.activeDepthTexture;
-                    passData.draws = draws;
-                    passData.upload = upload;
-                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.Color, renderPassEvent, draws, upload);
-                    passData.forceLinear = false;
-                    passData.urp = urp;
-                    passData.urpPerDraw = urp ? o.m_UrpPerDraw : null;
-                    passData.probeAtlas = probeAtlas;
-                    passData.ssao = urp && resourceData.ssaoTexture.IsValid() ? resourceData.ssaoTexture : TextureHandle.nullHandle;
-                    passData.additionalShadowMap = urp && resourceData.additionalShadowsTexture.IsValid() ? resourceData.additionalShadowsTexture : TextureHandle.nullHandle;
-                    if (passData.ssao.IsValid())
-                        builder.UseTexture(passData.ssao, AccessFlags.Read);
-                    if (passData.additionalShadowMap.IsValid())
-                        builder.UseTexture(passData.additionalShadowMap, AccessFlags.Read);
-                    passData.rtShadow = rtFlag != 0 ? rtShadow : TextureHandle.nullHandle;
-                    if (passData.rtShadow.IsValid())
-                        builder.UseTexture(passData.rtShadow, AccessFlags.Read);
-                    for (int i = 0; i < passData.dbuffer.Length; i++)
-                    {
-                        passData.dbuffer[i] = urp && i < dbufferCount ? o.m_DBuffer[i] : TextureHandle.nullHandle;
-                        if (passData.dbuffer[i].IsValid())
-                            builder.UseTexture(passData.dbuffer[i], AccessFlags.Read);
-                    }
-                    passData.exposure = urp ? exposure : TextureHandle.nullHandle;
-                    if (passData.exposure.IsValid())
-                        builder.UseTexture(passData.exposure, AccessFlags.Read);
-                    passData.screen = urp ? screen : default;
-                    passData.screen.UseTextures(builder);
-                    passData.receive = receive;
-                    passData.receiver = receiver;
-                    passData.shadowMap = receive ? resourceData.mainShadowsTexture : TextureHandle.nullHandle;
-                    passData.shadowWidth = shadowWidth;
-                    passData.shadowHeight = shadowHeight;
-
-                    builder.UseTexture(passData.color, AccessFlags.ReadWrite);
-                    if (passData.depth.IsValid())
-                        builder.UseTexture(passData.depth, AccessFlags.ReadWrite);
+                    passData.Set(inputs, draws, upload, MeshletPassKind.Color, receive, rayTraced, perDraw);
+                    if (urp)
+                        inputs.UseUrpInputs(builder);
+                    if (rayTraced)
+                        builder.UseTexture(inputs.rtShadow, AccessFlags.Read);
+                    builder.UseTexture(inputs.color, AccessFlags.ReadWrite);
+                    if (inputs.depth.IsValid())
+                        builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
                     if (receive)
-                        builder.UseTexture(passData.shadowMap, AccessFlags.Read); // URP + meshlet 캐스터가 다 그린 뒤
+                        builder.UseTexture(inputs.shadowMap, AccessFlags.Read); // URP + meshlet 캐스터가 다 그린 뒤
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);
                     builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
                 }
             }
-        }
-
-        class GBufferPassData : PassData
-        {
-            public readonly TextureHandle[] targets = new TextureHandle[MeshletGBufferParams.k_TargetCount]; // 번호 = MeshletGBufferTarget
         }
 
         /// <summary>
@@ -2386,94 +2230,62 @@ namespace HuskyLibs.Rendering.MeshShader
                     return;
                 if (!MeshletGBuffer.HasTargets(resourceData))
                 {
-                    o.SetShadingPathStatus(cameraData.camera, "그리지 않음: 카메라에 G 버퍼가 없음");
+                    o.SetShadingPathStatus(cameraData.camera, default);
                     return;
                 }
                 var lightData = frameData.Get<UniversalLightData>();
-                MeshletDrawParams[] draws = o.BuildDraws(cameraData, lightData, MeshletPassKind.GBuffer, out InstanceUpload upload);
+                Camera camera = cameraData.camera;
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                MeshletDrawList draws = o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.GBuffer, out InstanceUpload upload);
                 if (draws == null)
                     return;
 
                 using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<GBufferPassData>(m_Name, out var passData, profilingSampler))
+                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
-                    int targetCount = MeshletGBuffer.UseTargets(builder, renderGraph, resourceData, passData.targets);
-                    bool octNormals = MeshletGBuffer.IsOctNormals(renderGraph, passData.targets[(int)MeshletGBufferTarget.Normal]);
-                    int dbufferCount = MeshletDecals.GetDBuffer(resourceData, o.m_DBuffer);
-                    TextureHandle exposure = MeshletUrpLighting.GetExposureTexture(resourceData);
-                    uint urpFlags = MeshletUrpLighting.GetLightFlags(cameraData, lightData) | (uint)dbufferCount << MeshletDrawData.k_UrpFlagDBufferShift;
-                    if (exposure.IsValid())
-                        urpFlags |= MeshletDrawData.k_UrpFlagExposure;
-                    if (octNormals)
-                        urpFlags |= MeshletDrawData.k_UrpFlagGBufferNormalsOct;
-                    MeshletScreenTextures screen = MeshletUrpFeatures.GetTextures(resourceData, false);
-                    urpFlags |= screen.urpFlags;
-                    uint layers = o.effectiveRenderingLayers & MeshletDecals.renderingLayerMaxInt;
-                    for (int i = 0; i < draws.Length; i++)
+                    MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.GBuffer, renderPassEvent, out bool created);
+                    int targetCount = MeshletGBuffer.UseTargets(builder, renderGraph, resourceData, inputs.targets);
+                    if (created)
                     {
-                        draws[i].drawData.urpFlags |= urpFlags;
-                        draws[i].drawData.renderingLayers = layers;
+                        inputs.depth = resourceData.activeDepthTexture;
+                        inputs.octNormals = MeshletGBuffer.IsOctNormals(renderGraph, inputs.targets[(int)MeshletGBufferTarget.Normal]);
+                        // 섀도맵: G 버퍼 셰이더는 읽지 않지만, 이미션에 라이트를 직접 더하는 커스텀 셰이더 (VegetationSSS 등) 는 색 패스처럼 읽는다
+                        inputs.shadowMap = resourceData.mainShadowsTexture;
+                        inputs.SetUrpInputs(resourceData, cameraData, lightData, false, true);
+                        if (inputs.octNormals)
+                            inputs.urpFlags |= MeshletDrawData.k_UrpFlagGBufferNormalsOct;
+                        inputs.layerMask = MeshletDecals.renderingLayerMaxInt;
                     }
-                    o.m_UrpPerDraw ??= new byte[MeshletUrpLayout.UnityPerDrawSize];
-                    Vector3 probePosition = o.TryGetWorldBounds(out Bounds wb) ? wb.center : o.transform.position;
-                    MeshletCpu.PerDraw.Begin();
-                    MeshletUrpLighting.FillPerDraw(o.m_UrpPerDraw, probePosition, o.CurrentSource().localToWorld, o.effectiveRenderingLayers);
-                    MeshletCpu.PerDraw.End();
-                    RenderTexture probeAtlas = MeshletUrpLighting.GetProbeAtlas(cameraData);
+                    uint layers = o.EffectiveRenderingLayers(cache) & inputs.layerMask;
+                    for (int i = 0; i < draws.Count; i++)
+                    {
+                        ref MeshletDrawData d = ref draws[i].drawData;
+                        d.urpFlags |= inputs.urpFlags;
+                        d.renderingLayers = layers;
+                    }
+                    IntPtr perDraw = o.PerDrawBlock(cache);
 
                     // HiZ: 1차 / 2차 드로우로 나눈다 (위에서 정한 값까지 복사된다)
-                    MeshletDrawParams[] postDraws = o.JoinedHiZ(cameraData.camera) && MeshletHiZ.builtInGBufferStage ? o.SplitHiZ(draws) : null;
+                    MeshletDrawList postDraws = o.JoinedHiZ(camera) && MeshletHiZ.builtInGBufferStage ? o.SplitHiZ(draws) : null;
                     if (postDraws != null)
-                        MeshletHiZ.AddPostRecord(cameraData.camera, new MeshletHiZ.PostRecord
-                        {
-                            draws = postDraws, urp = true, urpPerDraw = o.m_UrpPerDraw, probeAtlas = probeAtlas,
-                        });
+                        MeshletHiZ.AddPostRecord(camera, new MeshletHiZ.PostRecord { draws = postDraws, urpPerDraw = perDraw });
 
-                    passData.depth = resourceData.activeDepthTexture;
-                    passData.draws = draws;
-                    passData.upload = upload;
-                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.GBuffer, renderPassEvent, draws, upload);
-                    passData.urpPerDraw = o.m_UrpPerDraw;
-                    passData.probeAtlas = probeAtlas;
-                    for (int i = 0; i < passData.dbuffer.Length; i++)
-                    {
-                        passData.dbuffer[i] = i < dbufferCount ? o.m_DBuffer[i] : TextureHandle.nullHandle;
-                        if (passData.dbuffer[i].IsValid())
-                            builder.UseTexture(passData.dbuffer[i], AccessFlags.Read);
-                    }
-                    // 섀도맵: G 버퍼 셰이더는 읽지 않지만, 이미션에 라이트를 직접 더하는 커스텀 셰이더 (VegetationSSS 등) 는 색 패스처럼 읽는다
-                    passData.shadowMap = resourceData.mainShadowsTexture;
-                    if (passData.shadowMap.IsValid())
-                        builder.UseTexture(passData.shadowMap, AccessFlags.Read);
-                    passData.additionalShadowMap = resourceData.additionalShadowsTexture;
-                    if (passData.additionalShadowMap.IsValid())
-                        builder.UseTexture(passData.additionalShadowMap, AccessFlags.Read);
-                    passData.exposure = exposure;
-                    if (exposure.IsValid())
-                        builder.UseTexture(exposure, AccessFlags.Read);
-                    passData.screen = screen;
-                    screen.UseTextures(builder);
-                    builder.UseTexture(passData.depth, AccessFlags.ReadWrite);
+                    passData.Set(inputs, draws, upload, MeshletPassKind.GBuffer, perDraw: perDraw);
+                    inputs.UseUrpInputs(builder);
+                    if (inputs.shadowMap.IsValid())
+                        builder.UseTexture(inputs.shadowMap, AccessFlags.Read);
+                    builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);
-                    builder.SetRenderFunc(static (GBufferPassData data, UnsafeGraphContext ctx) => ExecuteGBufferDraws(data, ctx));
+                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
 
-                    o.SetShadingPathStatus(cameraData.camera, $"G 버퍼: 타깃 {targetCount}장{(octNormals ? ", 옥타헤드럴 노멀" : "")}{(postDraws != null ? ", HiZ 2 단계" : "")}" +
-                        (o.m_SplitCamera == cameraData.camera ? ", Unlit / 클리어코트 서브메시는 Forward (통계 제외)" : ""));
-                    o.SetReceiveStatus(cameraData, o.receiveShadows ? k_DeferredReceiveText : "Off");
-                    o.SetDecalStatus(cameraData.camera, o.m_DecalPrepassText + " / G 버퍼 패스: " + (dbufferCount > 0 ? $"DBuffer {dbufferCount}장 읽음" : "DBuffer 없음"));
+                    o.SetShadingPathStatus(camera, new MeshletShadingStatus
+                    {
+                        targets = targetCount, octNormals = inputs.octNormals, hiz = postDraws != null, split = o.m_SplitCamera == camera,
+                    });
+                    o.SetReceiveStatus(camera, new MeshletReceiveStatus { reason = o.receiveShadows ? MeshletReceiveStatus.k_Deferred : "Off" });
+                    o.SetDecalStatus(camera, new MeshletDecalStatus { pass = MeshletDecalStatus.Pass.GBuffer, dbufferCount = inputs.dbufferCount });
                 }
-            }
-
-            static void ExecuteGBufferDraws(GBufferPassData data, UnsafeGraphContext ctx)
-            {
-                if (!MeshletGBuffer.ResolveTargets(data.targets, data.depth, out IntPtr targets, out IntPtr depthBuffer))
-                    return;
-                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-                MeshletPrepare.Issue(cmd, data.prepare, data.upload);
-                IssueDraws(cmd, IntPtr.Zero, depthBuffer, 0u, data.draws, false, default, 0, 0, data.shadowMap,
-                    true, data.urpPerDraw, data.probeAtlas, TextureHandle.nullHandle, data.additionalShadowMap, TextureHandle.nullHandle,
-                    data.dbuffer, data.exposure, data.screen, targets);
             }
         }
 
@@ -2504,7 +2316,9 @@ namespace HuskyLibs.Rendering.MeshShader
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return;
-                bool wanted = o.WantsMotionVectors(cameraData, out string reason);
+                Camera camera = cameraData.camera;
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                bool wanted = o.WantsMotionVectors(cache, cameraData, out string reason);
                 if (!wanted && o.m_MotionForFeatures)
                 {
                     wanted = true;
@@ -2519,8 +2333,8 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (!wanted)
                 {
                     // 같은 프레임에 이미 기록한 카메라가 있으면 그 상태를 유지 (필요 없는 카메라가 덮어쓰지 않게)
-                    if (cameraData.camera.cameraType == CameraType.Game && o.motionVectorFrame != Time.frameCount)
-                        o.motionVectorStatus = $"{reason} — {cameraData.camera.name}";
+                    if (cache.isGame && o.motionVectorFrame != Time.frameCount)
+                        o.m_MotionStatus = new MeshletTextStatus { reason = reason, camera = MeshletCameraCache.NameOf(camera) };
                     return;
                 }
                 // 모션 벡터 텍스처는 MSAA 가 없다 → 깊이도 단일 샘플이어야 테스트할 수 있다 (TAA/업스케일러는 MSAA 를 끈다).
@@ -2528,74 +2342,56 @@ namespace HuskyLibs.Rendering.MeshShader
                 if ((cameraData.cameraTargetDescriptor.msaaSamples > 1 && !o.m_MotionEarly) || !resourceData.motionVectorColor.IsValid() ||
                     !resourceData.activeDepthTexture.IsValid())
                 {
-                    o.motionVectorStatus = "건너뜀: MSAA 또는 모션 벡터/깊이 텍스처 없음";
+                    o.m_MotionStatus = new MeshletTextStatus { reason = "건너뜀: MSAA 또는 모션 벡터/깊이 텍스처 없음" };
                     return;
                 }
 
-                // 깊이: 평소에는 카메라 깊이 첨부 (불투명 패스 뒤). 당겨 그릴 때는 이 렌더러의 깊이 프리패스가 쓴 대상
-                TextureHandle depthTarget = resourceData.activeDepthTexture;
-                if (o.m_MotionEarly)
+                MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.Motion, renderPassEvent, out bool created);
+                if (created)
                 {
-                    if (!MeshletSsao.TryGetTargets(renderGraph, resourceData, cameraData, out _, out depthTarget, out _, out _, out _, out string why))
-                    {
-                        o.motionVectorStatus = "건너뜀: 프리패스 깊이 대상 없음 (" + why + ")";
-                        return;
-                    }
-                    reason += ", 깊이 프리패스 뒤";
+                    inputs.color = resourceData.motionVectorColor;
+                    inputs.forceLinear = true;
+                    // 깊이: 평소에는 카메라 깊이 첨부 (불투명 패스 뒤). 당겨 그릴 때는 (이벤트가 다르다) 깊이 프리패스가 쓴 대상
+                    if (!o.m_MotionEarly)
+                        inputs.depth = resourceData.activeDepthTexture;
+                    else if (MeshletSsao.TryGetTargets(renderGraph, resourceData, cameraData, out _, out TextureHandle prepassDepth, out _, out _, out _, out string why))
+                        inputs.depth = prepassDepth;
+                    else
+                        inputs.text = why;
+                }
+                if (!inputs.depth.IsValid())
+                {
+                    o.m_MotionStatus = new MeshletTextStatus { head = "건너뜀: 프리패스 깊이 대상 없음 (", reason = inputs.text, tail = ")" };
+                    return;
                 }
 
-                MeshletDrawParams[] draws = o.BuildDraws(cameraData, frameData.Get<UniversalLightData>(), MeshletPassKind.Motion, out InstanceUpload upload);
+                MeshletDrawList draws = o.BuildDraws(cache, cameraData, frameData.Get<UniversalLightData>(), MeshletPassKind.Motion, out InstanceUpload upload);
                 if (draws == null)
                     return;
                 // HiZ (2026-11-27): 이 카메라의 이번 HiZ (색 / G 버퍼 패스에서 참여했을 때) 로 판정만
-                if (o.JoinedHiZ(cameraData.camera) && !o.m_MotionEarly) // 당겨 그릴 때는 이번 HiZ 가 아직 없다
+                if (o.JoinedHiZ(camera) && !o.m_MotionEarly) // 당겨 그릴 때는 이번 HiZ 가 아직 없다
                     o.TestHiZ(draws);
-                if (cameraData.camera.cameraType == CameraType.Game || o.motionVectorFrame != Time.frameCount) // Scene 뷰 (SSR / GI) 가 게임 카메라의 상태를 덮지 않게
+                if (cache.isGame || o.motionVectorFrame != Time.frameCount) // Scene 뷰 (SSR / GI) 가 게임 카메라의 상태를 덮지 않게
                 {
                     o.motionVectorFrame = Time.frameCount;
-                    o.motionVectorStatus = $"{reason} — {cameraData.camera.name}" + (UrpMotion.usesUrpData ? "" : " (URP 카메라 이력 대신 자체 계산)");
+                    o.m_MotionStatus = new MeshletTextStatus
+                    {
+                        reason = reason, tail = o.m_MotionEarly ? ", 깊이 프리패스 뒤" : null, camera = MeshletCameraCache.NameOf(camera),
+                        note = UrpMotion.usesUrpData ? null : " (URP 카메라 이력 대신 자체 계산)",
+                    };
                 }
 
                 using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
-                    passData.color = resourceData.motionVectorColor;
-                    passData.depth = depthTarget;
-                    passData.draws = draws;
-                    passData.upload = upload;
-                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.Motion, renderPassEvent, draws, upload);
-                    passData.forceLinear = true;
-                    passData.receive = false; // PassData 는 RenderGraph 가 재사용한다 (색 패스 값이 남지 않게)
-                    passData.shadowMap = TextureHandle.nullHandle;
-                    passData.urp = false;
-                    passData.urpPerDraw = null;
-                    passData.probeAtlas = null;
-                    passData.ssao = TextureHandle.nullHandle;
-                    passData.additionalShadowMap = TextureHandle.nullHandle;
-                    passData.rtShadow = TextureHandle.nullHandle;
-                    for (int i = 0; i < passData.dbuffer.Length; i++)
-                        passData.dbuffer[i] = TextureHandle.nullHandle;
-                    passData.exposure = TextureHandle.nullHandle;
-                    passData.screen = default;
-
-                    builder.UseTexture(passData.color, AccessFlags.ReadWrite); // URP 가 그린 나머지 픽셀은 유지
-                    builder.UseTexture(passData.depth, AccessFlags.Read);
+                    passData.Set(inputs, draws, upload, MeshletPassKind.Motion);
+                    builder.UseTexture(inputs.color, AccessFlags.ReadWrite); // URP 가 그린 나머지 픽셀은 유지
+                    builder.UseTexture(inputs.depth, AccessFlags.Read);
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);
                     builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
                 }
             }
-        }
-
-        /// <summary>SSAO 프리패스 RenderGraph 데이터.</summary>
-        class DepthNormalsPassData
-        {
-            public TextureHandle normals; // 무효면 깊이만 (SSAO 소스 = 깊이)
-            public TextureHandle depth;
-            public TextureHandle layers;  // URP 렌더링 레이어 텍스처 (2026-12-02 데칼 레이어, 무효면 쓰지 않음)
-            public MeshletDrawParams[] draws;
-            public InstanceUpload upload;
-            public MeshletPrepare.Phase prepare;
         }
 
         /// <summary>
@@ -2628,131 +2424,85 @@ namespace HuskyLibs.Rendering.MeshShader
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return;
+                Camera camera = cameraData.camera;
                 float maxDepth = o.m_PrepassMaxDepth;
                 if (o.m_PrepassToShadowDistance) // Screen Space Shadows (2026-12-25)
                 {
                     maxDepth = Mathf.Max(maxDepth, MeshletSsao.limitDepth ? cameraData.maxShadowDistance : float.PositiveInfinity);
-                    if (o.TryGetWorldBounds(out Bounds bounds) && MeshletSsao.BeyondDepth(cameraData.camera, bounds, maxDepth))
+                    if (o.TryGetWorldBounds(out Bounds bounds) && MeshletSsao.BeyondDepth(camera, bounds, maxDepth))
                     {
-                        o.SetSsaoStatus(cameraData.camera, $"넣지 않음: 렌더러가 그림자 거리 너머 (깊이 > {maxDepth:0.#} m) ({o.m_PrepassFeatures})");
+                        o.SetPrepassStatus(camera, new MeshletPrepassStatus
+                        {
+                            kind = MeshletPrepassStatus.Kind.BeyondShadows, maxDepth = maxDepth, features = o.m_PrepassFeatures,
+                        });
                         return;
                     }
                 }
-                if (!MeshletSsao.TryGetTargets(renderGraph, resourceData, cameraData, out TextureHandle normals, out TextureHandle depth,
-                        out bool copy, out bool snorm, out bool oct, out string targets))
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.DepthNormals, renderPassEvent, out bool created);
+                if (created)
                 {
-                    o.SetSsaoStatus(cameraData.camera, "건너뜀: " + targets);
+                    if (MeshletSsao.TryGetTargets(renderGraph, resourceData, cameraData, out TextureHandle normals, out TextureHandle depth,
+                            out inputs.copyDepth, out inputs.snorm, out inputs.octNormals, out inputs.text))
+                    {
+                        inputs.color = normals; // 무효면 깊이만 (SSAO 소스 = 깊이)
+                        inputs.depth = depth;
+                    }
+                    // 렌더링 레이어 (2026-12-02, 데칼 레이어): URP 깊이-노멀 프리패스가 렌더링 레이어 텍스처를 그렸으면 (DBuffer + Decal Layers 등)
+                    // meshlet 도 같은 텍스처에 렌더러 레이어를 쓴다 (MRT — URP LitDepthNormalsPass 의 _WRITE_RENDERING_LAYERS 와 같은 값)
+                    if (inputs.color.IsValid() && resourceData.renderingLayersTexture.IsValid())
+                        inputs.layers = resourceData.renderingLayersTexture;
+                    inputs.layerMask = MeshletDecals.renderingLayerMaxInt;
+                    inputs.smoothness = inputs.color.IsValid() && MeshletUrpFeatures.WritesSmoothness(frameData.Get<UniversalRenderingData>()); // SSR (2026-12-25)
+                    inputs.urpFlags = (inputs.octNormals ? MeshletDrawData.k_UrpFlagGBufferNormalsOct : 0u) |
+                                      (inputs.smoothness ? MeshletDrawData.k_UrpFlagWriteSmoothness : 0u);
+                }
+                if (!inputs.depth.IsValid())
+                {
+                    o.SetPrepassStatus(camera, new MeshletPrepassStatus { text = "건너뜀: " + inputs.text });
                     return;
                 }
-                MeshletDrawParams[] draws = o.BuildDraws(cameraData, frameData.Get<UniversalLightData>(), MeshletPassKind.DepthNormals, out InstanceUpload upload);
+                MeshletDrawList draws = o.BuildDraws(cache, cameraData, frameData.Get<UniversalLightData>(), MeshletPassKind.DepthNormals, out InstanceUpload upload);
                 if (draws == null)
                     return;
-                // 렌더링 레이어 (2026-12-02, 데칼 레이어): URP 깊이-노멀 프리패스가 렌더링 레이어 텍스처를 그렸으면 (DBuffer + Decal Layers 등)
-                // meshlet 도 같은 텍스처에 렌더러 레이어를 쓴다 (MRT — URP LitDepthNormalsPass 의 _WRITE_RENDERING_LAYERS 와 같은 값)
-                TextureHandle layersTarget = normals.IsValid() && resourceData.renderingLayersTexture.IsValid()
-                    ? resourceData.renderingLayersTexture : TextureHandle.nullHandle;
-                uint layerValue = (uint)o.renderingLayerMask & MeshletDecals.renderingLayerMaxInt;
+                uint layerValue = (uint)o.renderingLayerMask & inputs.layerMask;
                 bool limited = !float.IsInfinity(maxDepth);
-                bool smoothness = normals.IsValid() && MeshletUrpFeatures.WritesSmoothness(frameData.Get<UniversalRenderingData>()); // SSR (2026-12-25)
-                for (int i = 0; i < draws.Length; i++)
+                for (int i = 0; i < draws.Count; i++)
                 {
-                    if (snorm)
-                        draws[i].drawFlags |= MeshletDrawParams.k_DrawFlagColorSNorm;
+                    ref MeshletDrawParams p = ref draws[i];
+                    if (inputs.snorm)
+                        p.drawFlags |= MeshletDrawParams.k_DrawFlagColorSNorm;
                     if (limited)
                     {
                         // SSAO Falloff / 보이는 데칼 너머는 컬링 (AS / 인스턴스 컬링 CS 의 구 판정, 최대 깊이는 그림자 바이어스 자리)
-                        draws[i].constants.passFlags |= MeshletConstants.k_PassFlagMaxDepth;
-                        draws[i].drawData.shadowDepthBias = maxDepth;
+                        p.constants.passFlags |= MeshletConstants.k_PassFlagMaxDepth;
+                        p.drawData.shadowDepthBias = maxDepth;
                     }
-                    draws[i].drawData.renderingLayers = layerValue;
-                    if (oct)
-                        draws[i].drawData.urpFlags |= MeshletDrawData.k_UrpFlagGBufferNormalsOct;
-                    if (smoothness)
-                        draws[i].drawData.urpFlags |= MeshletDrawData.k_UrpFlagWriteSmoothness;
+                    p.drawData.renderingLayers = layerValue;
+                    p.drawData.urpFlags |= inputs.urpFlags;
                 }
-                if (copy)
-                    MeshletSsao.MarkAttachmentWritten(cameraData.camera);
-                o.SetSsaoStatus(cameraData.camera, targets + (layersTarget.IsValid() ? " + 렌더링 레이어" : "") +
-                                                   (limited ? $", 깊이 ≤ {maxDepth:0.#} m" : "") + (o.m_PrepassForDecals ? " (데칼 포함)" : "") +
-                                                   (smoothness ? " + 스무스니스" : "") + (o.m_PrepassFeatures.Length > 0 ? $" ({o.m_PrepassFeatures})" : ""));
+                if (inputs.copyDepth)
+                    MeshletSsao.MarkAttachmentWritten(camera);
+                o.SetPrepassStatus(camera, new MeshletPrepassStatus
+                {
+                    kind = MeshletPrepassStatus.Kind.Drawn, text = inputs.text, features = o.m_PrepassFeatures, maxDepth = maxDepth,
+                    renderingLayers = inputs.layers.IsValid(), decals = o.m_PrepassForDecals, smoothness = inputs.smoothness,
+                });
 
                 using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<DepthNormalsPassData>(m_Name, out var passData, profilingSampler))
+                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
                 {
-                    passData.normals = normals;
-                    passData.depth = depth;
-                    passData.layers = layersTarget;
-                    passData.draws = draws;
-                    passData.upload = upload;
-                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.DepthNormals, renderPassEvent, draws, upload);
-                    if (normals.IsValid())
-                        builder.UseTexture(normals, AccessFlags.ReadWrite); // URP 프리패스가 그린 노멀에 이어서 쓴다
-                    if (layersTarget.IsValid())
-                        builder.UseTexture(layersTarget, AccessFlags.ReadWrite);
-                    builder.UseTexture(depth, AccessFlags.ReadWrite);
+                    passData.Set(inputs, draws, upload, MeshletPassKind.DepthNormals);
+                    if (inputs.color.IsValid())
+                        builder.UseTexture(inputs.color, AccessFlags.ReadWrite); // URP 프리패스가 그린 노멀에 이어서 쓴다
+                    if (inputs.layers.IsValid())
+                        builder.UseTexture(inputs.layers, AccessFlags.ReadWrite);
+                    builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);
-                    builder.SetRenderFunc(static (DepthNormalsPassData data, UnsafeGraphContext ctx) => ExecuteDepthNormalsDraws(data, ctx));
+                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
                 }
             }
-
-            static void ExecuteDepthNormalsDraws(DepthNormalsPassData data, UnsafeGraphContext ctx)
-            {
-                RTHandle depth = data.depth;
-                if (depth == null || depth.rt == null)
-                    return;
-                IntPtr depthBuffer = NativeRenderBuffer(depth.rt, true);
-                if (depthBuffer == IntPtr.Zero)
-                    return;
-                IntPtr colorBuffer = IntPtr.Zero;
-                if (data.normals.IsValid())
-                {
-                    RTHandle normals = data.normals;
-                    if (normals == null || normals.rt == null)
-                        return; // 노멀을 써야 하는데 못 찾으면 깊이만 쓰지 않는다 (SSAO 가 깊이 / 노멀이 어긋난 meshlet 을 보게 됨)
-                    colorBuffer = NativeRenderBuffer(normals.rt, false);
-                    if (colorBuffer == IntPtr.Zero)
-                        return;
-                }
-                IntPtr layersBuffer = IntPtr.Zero;
-                if (colorBuffer != IntPtr.Zero && data.layers.IsValid())
-                {
-                    RTHandle layers = data.layers;
-                    if (layers != null && layers.rt != null)
-                        layersBuffer = NativeRenderBuffer(layers.rt, false); // 0 이면 노멀 / 깊이만 (플러그인이 크기 / 포맷도 확인)
-                }
-                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-                MeshletPrepare.Issue(cmd, data.prepare, data.upload);
-                for (int i = 0; i < data.draws.Length; i++)
-                {
-                    var p = data.draws[i];
-                    p.colorBuffer = colorBuffer; // 0 = 깊이 전용
-                    p.colorBuffer1 = layersBuffer;
-                    p.depthBuffer = depthBuffer;
-                    p.colorSRGB = 0;
-                    IntPtr slot = NativeEventRing.Write(p);
-                    cmd.IssuePluginEventAndData(MeshShaderNative.eventFunc, MeshShaderNative.meshletEventId, slot);
-                }
-            }
-        }
-
-        void SetShadowStatus(UniversalCameraData cameraData, string text)
-        {
-            using var cpu = MeshletCpu.Status.Auto();
-            if (cameraData.camera.cameraType != CameraType.Game)
-                return;
-            shadowStatus = $"{text} — {cameraData.camera.name}";
-            shadowFrame = Time.frameCount;
-        }
-
-        /// <summary>그림자 패스 RenderGraph 데이터.</summary>
-        class ShadowPassData
-        {
-            public TextureHandle shadowMap;
-            public MeshletDrawParams[] draws;
-            public InstanceUpload upload;
-            public MeshletPrepare.Phase prepare;
-            public int width, height; // URP 가 만든 섀도맵 크기 (다르면 빈 섀도맵 등 → 그리지 않음)
         }
 
         /// <summary>
@@ -2765,9 +2515,7 @@ namespace HuskyLibs.Rendering.MeshShader
             readonly MeshletRenderer m_Owner;
             readonly string m_Name, m_AdditionalName;
             readonly ProfilingSampler m_AdditionalSampler;
-            readonly MeshletShadowCascade[] m_Cascades = new MeshletShadowCascade[MeshletShadows.k_MaxCascades];
-            readonly List<MeshletShadowCascade> m_Additional = new List<MeshletShadowCascade>(); // 추가 라이트 (점 / 스폿) 슬라이스
-            readonly List<MeshletShadowCascade> m_Used = new List<MeshletShadowCascade>();       // 컬링을 통과한 슬라이스
+            static int[] s_Used = new int[16]; // 컬링을 통과한 슬라이스 번호 (기록하는 동안만)
 
             public MeshletShadowPass(MeshletRenderer owner)
             {
@@ -2789,140 +2537,136 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (cameraData.xr.enabled)
                     return; // XR (캐시된 섀도맵 경로 포함) 미지원 — 색 패스와 같음
                 var lightData = frameData.Get<UniversalLightData>();
-                var shadowData = frameData.Get<UniversalShadowData>();
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
                 bool haveBounds = o.TryGetWorldBounds(out Bounds worldBounds);
+                Vector3 center = worldBounds.center;
+                float radius = haveBounds && s_ShadowCascadeCulling ? worldBounds.extents.magnitude : float.PositiveInfinity;
                 // URP 그림자 컬링의 렌더링 레이어 테스트 (파이프라인이 렌더링 레이어를 쓸 때만): 라이트의 그림자 레이어와 겹치지 않으면 드리우지 않는다
-                uint layers = o.effectiveRenderingLayers;
-                bool layerTest = UniversalRenderPipeline.asset != null && UniversalRenderPipeline.asset.useRenderingLayers;
-                MeshletDrawParams[] templates = null;
+                bool layerTest = cache.renderingLayers;
+                uint layers = (uint)o.renderingLayerMask;
+                MeshletDrawList templates = null; // 처음 쓰는 아틀라스가 만든다
                 InstanceUpload upload = default;
-                bool templatesBuilt = false;
-                MeshletDrawParams[] Templates()
-                {
-                    if (!templatesBuilt)
-                    {
-                        templatesBuilt = true;
-                        templates = o.BuildDraws(cameraData, lightData, MeshletPassKind.Shadow, out upload);
-                    }
-                    return templates;
-                }
+                var status = new MeshletShadowStatus();
 
                 // ---- 메인 라이트 (방향광 캐스케이드) ----
-                string status;
-                if (!MeshletShadows.TryGetCascades(frameData.Get<UniversalRenderingData>(), cameraData, lightData, shadowData,
-                        m_Cascades, out int cascadeCount, out int width, out int height, out Vector3 lightDirection, out string reason))
-                    status = "건너뜀: " + reason;
+                if (!cache.TryGetMainShadow(frameData, cameraData))
+                    status.skipped = cache.shadowReason;
                 else if (!resourceData.mainShadowsTexture.IsValid())
-                    status = "건너뜀: mainShadowsTexture 없음";
+                    status.skipped = "mainShadowsTexture 없음";
                 else
                 {
                     // CPU 캐스케이드 컬링 (M3-3): 렌더러 바운드(인스턴스 포함)가 그림자를 드리울 수 없는 캐스케이드는 드로우를 만들지 않는다.
                     // 섀도 거리 밖이면 전부 빠진다. GPU 결과는 같다 (AS 가 어차피 전부 컬링하던 것) — 이벤트·AS 디스패치·Indirect 컬링 CS 절약.
-                    m_Used.Clear();
-                    for (int c = 0; c < cascadeCount; c++)
-                        if ((!layerTest || (m_Cascades[c].shadowLayerMask & layers) != 0) &&
-                            (!s_ShadowCascadeCulling || !haveBounds || m_Cascades[c].Overlaps(worldBounds.center, worldBounds.extents.magnitude)))
-                            m_Used.Add(m_Cascades[c]);
-                    if (m_Used.Count == 0)
-                        status = $"캐스케이드 0/{cascadeCount}: 렌더러가 섀도 거리 밖이거나 라이트의 그림자 레이어와 겹치지 않음 (드로우 없음)";
-                    else if (Templates() == null)
-                        return;
-                    else
+                    int used = SelectSlices(cache.cascades, cache.cascadeCount, layerTest, layers, center, radius);
+                    status.cascades = used;
+                    status.cascadeCount = cache.cascadeCount;
+                    status.width = cache.shadowWidth;
+                    status.height = cache.shadowHeight;
+                    if (used > 0)
                     {
-                        status = $"캐스케이드 {m_Used.Count}/{cascadeCount} × 드로우 {templates.Length} (아틀라스 {width}×{height})";
-                        AddSlicePass(renderGraph, m_Name, profilingSampler, renderPassEvent, resourceData.mainShadowsTexture, templates, upload, m_Used, lightDirection, width, height);
+                        templates = o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.Shadow, out upload);
+                        if (templates == null)
+                            return;
+                        status.draws = templates.Count;
+                        MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.Shadow, renderPassEvent, out bool created);
+                        if (created)
+                        {
+                            inputs.depth = resourceData.mainShadowsTexture;
+                            inputs.width = cache.shadowWidth;
+                            inputs.height = cache.shadowHeight;
+                        }
+                        AddSlicePass(renderGraph, m_Name, profilingSampler, inputs, templates, upload, cache.cascades, used, cache.lightDirection);
                     }
                 }
 
                 // ---- 추가 라이트 (점 / 스폿, 2026-11-27): URP 추가 라이트 섀도 아틀라스의 슬라이스마다 ----
-                if (MeshShaderNative.supportsPunctualShadows && resourceData.additionalShadowsTexture.IsValid() &&
-                    MeshletShadows.TryGetAdditionalSlices(cameraData, lightData, shadowData, m_Additional, out int addWidth, out int addHeight, out _))
+                if (MeshShaderNative.supportsPunctualShadows && resourceData.additionalShadowsTexture.IsValid() && cache.TryGetSlices(frameData, cameraData))
                 {
-                    m_Used.Clear();
-                    foreach (var slice in m_Additional)
-                        if ((!layerTest || (slice.shadowLayerMask & layers) != 0) &&
-                            (!s_ShadowCascadeCulling || !haveBounds || slice.Overlaps(worldBounds.center, worldBounds.extents.magnitude)))
-                            m_Used.Add(slice);
-                    if (m_Used.Count > 0 && Templates() != null)
+                    int used = SelectSlices(cache.slices, cache.sliceCount, layerTest, layers, center, radius);
+                    if (used > 0)
+                        templates ??= o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.Shadow, out upload);
+                    if (used > 0 && templates != null)
                     {
-                        status += $" + 추가 라이트 슬라이스 {m_Used.Count}/{m_Additional.Count} (아틀라스 {addWidth}×{addHeight})";
-                        AddSlicePass(renderGraph, m_AdditionalName, m_AdditionalSampler, renderPassEvent, resourceData.additionalShadowsTexture, templates, upload, m_Used,
-                            lightDirection, addWidth, addHeight);
+                        status.slices = used;
+                        status.sliceCount = cache.sliceCount;
+                        status.sliceWidth = cache.sliceWidth;
+                        status.sliceHeight = cache.sliceHeight;
+                        MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.AdditionalShadow, renderPassEvent, out bool created);
+                        if (created)
+                        {
+                            inputs.depth = resourceData.additionalShadowsTexture;
+                            inputs.width = cache.sliceWidth;
+                            inputs.height = cache.sliceHeight;
+                        }
+                        AddSlicePass(renderGraph, m_AdditionalName, m_AdditionalSampler, inputs, templates, upload, cache.slices, used, cache.lightDirection);
                     }
                 }
-                o.SetShadowStatus(cameraData, status);
+                o.SetShadowStatus(cameraData.camera, status);
             }
 
-            /// <summary>슬라이스 (캐스케이드 / 추가 라이트 타일) × 템플릿 드로우를 한 아틀라스에 그리는 Unsafe 패스.</summary>
-            static void AddSlicePass(RenderGraph renderGraph, string name, ProfilingSampler sampler, RenderPassEvent passEvent, TextureHandle shadowMap,
-                MeshletDrawParams[] templates, InstanceUpload upload, List<MeshletShadowCascade> slices, Vector3 lightDirection, int width, int height)
+            /// <summary>그림자 레이어가 겹치고 바운딩 구가 그림자를 드리울 수 있는 슬라이스를 s_Used 에 모은다. 반환 = 수.</summary>
+            static int SelectSlices(MeshletShadowCascade[] slices, int count, bool layerTest, uint layers, Vector3 center, float radius)
             {
-                var draws = new MeshletDrawParams[templates.Length * slices.Count];
-                for (int u = 0; u < slices.Count; u++)
+                if (s_Used.Length < count)
+                    s_Used = new int[Mathf.NextPowerOfTwo(count)];
+                int used = 0;
+                for (int c = 0; c < count; c++)
                 {
-                    MeshletShadowCascade slice = slices[u];
-                    for (int i = 0; i < templates.Length; i++)
-                    {
-                        MeshletDrawParams p = templates[i];
-                        p.constants.viewProj = slice.gpuViewProj;
-                        p.drawData.cullPlane0 = slice.plane0;
-                        p.drawData.cullPlane1 = slice.plane1;
-                        p.drawData.cullPlane2 = slice.plane2;
-                        p.drawData.cullPlane3 = slice.plane3;
-                        p.drawData.mainLightDir = slice.punctual ? slice.lightPosition : lightDirection;
-                        p.drawData.shadowDepthBias = slice.shadowBias.x;
-                        p.drawData.shadowNormalBias = slice.shadowBias.y;
-                        p.blendState = (uint)Mathf.RoundToInt(slice.slopeBias * MeshletDrawParams.k_ShadowSlopeUnit);
-                        p.viewportX = (uint)slice.slice.offsetX;
-                        p.viewportY = (uint)slice.slice.offsetY;
-                        p.viewportWidth = (uint)slice.slice.resolution;
-                        p.viewportHeight = (uint)slice.slice.resolution;
-                        if (slice.punctual)
-                        {
-                            // 점 / 스폿: 빛 방향이 정점마다 다르고 (셰이더가 위치로 계산) 근평면 클램프가 없다. 방향광용 빛 방향 콘 컬링은 끈다
-                            p.constants.passFlags |= MeshletConstants.k_PassFlagPunctualShadow;
-                            p.constants.passFlags &= ~MeshletConstants.k_PassFlagLightConeCull;
-                        }
-                        if (slice.flipWinding && p.rasterCull != 0)
-                            p.rasterCull = 3 - p.rasterCull; // 손잡이가 반대인 슬라이스 (점 라이트 큐브 면): 단면 캐스터의 컬링 면을 뒤집는다
-                        draws[u * templates.Length + i] = p;
-                    }
+                    ref MeshletShadowCascade slice = ref slices[c];
+                    if ((!layerTest || (slice.shadowLayerMask & layers) != 0) && (float.IsInfinity(radius) || slice.Overlaps(center, radius)))
+                        s_Used[used++] = c;
                 }
+                return used;
+            }
+
+            /// <summary>슬라이스 (캐스케이드 / 추가 라이트 타일, s_Used 의 앞 used 개) × 템플릿 드로우를 한 아틀라스에 그리는 Unsafe 패스.</summary>
+            static void AddSlicePass(RenderGraph renderGraph, string name, ProfilingSampler sampler, MeshletPassInputs inputs, MeshletDrawList templates,
+                in InstanceUpload upload, MeshletShadowCascade[] slices, int used, Vector3 lightDirection)
+            {
+                MeshletDrawList draws = MeshletDrawList.Rent();
+                using (MeshletCpu.Expand.Auto())
+                    for (int u = 0; u < used; u++)
+                    {
+                        ref MeshletShadowCascade slice = ref slices[s_Used[u]];
+                        Vector3 light = slice.punctual ? slice.lightPosition : lightDirection;
+                        uint slope = (uint)Mathf.RoundToInt(slice.slopeBias * MeshletDrawParams.k_ShadowSlopeUnit);
+                        uint x = (uint)slice.slice.offsetX, y = (uint)slice.slice.offsetY, size = (uint)slice.slice.resolution;
+                        for (int i = 0; i < templates.Count; i++)
+                        {
+                            ref MeshletDrawParams p = ref draws.Add(templates[i]);
+                            p.constants.viewProj = slice.gpuViewProj;
+                            ref MeshletDrawData d = ref p.drawData;
+                            d.cullPlane0 = slice.plane0;
+                            d.cullPlane1 = slice.plane1;
+                            d.cullPlane2 = slice.plane2;
+                            d.cullPlane3 = slice.plane3;
+                            d.mainLightDir = light;
+                            d.shadowDepthBias = slice.shadowBias.x;
+                            d.shadowNormalBias = slice.shadowBias.y;
+                            p.blendState = slope;
+                            p.viewportX = x;
+                            p.viewportY = y;
+                            p.viewportWidth = size;
+                            p.viewportHeight = size;
+                            if (slice.punctual)
+                            {
+                                // 점 / 스폿: 빛 방향이 정점마다 다르고 (셰이더가 위치로 계산) 근평면 클램프가 없다. 방향광용 빛 방향 콘 컬링은 끈다
+                                p.constants.passFlags |= MeshletConstants.k_PassFlagPunctualShadow;
+                                p.constants.passFlags &= ~MeshletConstants.k_PassFlagLightConeCull;
+                            }
+                            if (slice.flipWinding && p.rasterCull != 0)
+                                p.rasterCull = 3 - p.rasterCull; // 손잡이가 반대인 슬라이스 (점 라이트 큐브 면): 단면 캐스터의 컬링 면을 뒤집는다
+                        }
+                    }
 
                 using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<ShadowPassData>(name, out var passData, sampler))
+                using (var builder = renderGraph.AddUnsafePass<PassData>(name, out var passData, sampler))
                 {
-                    passData.shadowMap = shadowMap;
-                    passData.draws = draws;
-                    passData.upload = upload;
-                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.Shadow, passEvent, draws, upload);
-                    passData.width = width;
-                    passData.height = height;
-                    builder.UseTexture(shadowMap, AccessFlags.ReadWrite); // URP 캐스터가 그린 깊이에 이어서 쓴다
+                    passData.Set(inputs, draws, upload, MeshletPassKind.Shadow);
+                    builder.UseTexture(inputs.depth, AccessFlags.ReadWrite); // URP 캐스터가 그린 깊이에 이어서 쓴다
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);
-                    builder.SetRenderFunc(static (ShadowPassData data, UnsafeGraphContext ctx) => ExecuteShadowDraws(data, ctx));
-                }
-            }
-
-            static void ExecuteShadowDraws(ShadowPassData data, UnsafeGraphContext ctx)
-            {
-                RTHandle shadow = data.shadowMap;
-                if (shadow == null || shadow.rt == null || shadow.rt.width != data.width || shadow.rt.height != data.height)
-                    return;
-                IntPtr depthBuffer = NativeRenderBuffer(shadow.rt, true);
-                if (depthBuffer == IntPtr.Zero)
-                    return;
-                CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-                MeshletPrepare.Issue(cmd, data.prepare, data.upload);
-                for (int i = 0; i < data.draws.Length; i++)
-                {
-                    var p = data.draws[i];
-                    p.colorBuffer = IntPtr.Zero; // 깊이 전용
-                    p.depthBuffer = depthBuffer;
-                    p.colorSRGB = 0;
-                    IntPtr slot = NativeEventRing.Write(p);
-                    cmd.IssuePluginEventAndData(MeshShaderNative.eventFunc, MeshShaderNative.meshletEventId, slot);
+                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
                 }
             }
         }
@@ -2992,7 +2736,7 @@ namespace HuskyLibs.Rendering.MeshShader
         /// UniversalAdditionalCameraData.motionVectorsPersistentData(internal)를 리플렉션으로 읽는다 (URP 가 RecordRenderGraph 전에
         /// 이번 프레임 값으로 갱신). 멤버가 없으면(URP 버전 변경) 같은 식으로 직접 계산한 카메라별 이력으로 대체.
         /// </summary>
-        static class UrpMotion
+        internal static class UrpMotion
         {
             const BindingFlags k_Internal = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
             static readonly PropertyInfo s_PersistentData = typeof(UniversalAdditionalCameraData).GetProperty("motionVectorsPersistentData", k_Internal);

@@ -248,6 +248,7 @@ var results = new Dictionary<(int c, int v, char k), List<double>>();
 var images = new Dictionary<char, Color32[]>();
 var imageNotes = new Dictionary<(int c, int v), string>();
 var drawCounts = new Dictionary<(int c, int v), double>();
+var prepareMemory = new Dictionary<(int c, int v), (uint buffers, double mb)>(); // 모아서 준비한 버퍼 (I, 그리는 동안)
 int step = 0, frames = 0, lastFrame = Time.frameCount, bad = 0;
 ulong draws0 = 0;
 double Median(IEnumerable<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? double.NaN : (s[(s.Count - 1) / 2] + s[s.Count / 2]) / 2; }
@@ -298,7 +299,8 @@ void Report()
 {
     foreach (var g in steps.Select(s => (s.c, s.v)).Distinct())
     {
-        log.AppendLine($"\n== {contents[g.c].name} — {viewNames[g.v]}  (프레임당 meshlet 드로우 {(drawCounts.TryGetValue((g.c, g.v), out double d) ? d : 0):0})");
+        log.AppendLine($"\n== {contents[g.c].name} — {viewNames[g.v]}  (프레임당 meshlet 드로우 {(drawCounts.TryGetValue((g.c, g.v), out double d) ? d : 0):0}" +
+                       (prepareMemory.TryGetValue((g.c, g.v), out var m) ? $", 준비 버퍼 {m.buffers} 개 {m.mb:0.0} MB)" : ")"));
         List<double> R(char k) => results.TryGetValue((g.c, g.v, k), out var l) ? l : null;
         foreach (char k in variants)
         {
@@ -336,7 +338,11 @@ tick = () =>
         if (ns > 0) samples.Add(ns / 1e6);
         if (frames < warmup + measureFrames) return;
         var (c, v, rep, k) = steps[step];
-        if (k == 'I') drawCounts[(c, v)] = ((ulong)MeshShaderNative.meshletDrawCount - draws0) / (double)frames;
+        if (k == 'I')
+        {
+            drawCounts[(c, v)] = ((ulong)MeshShaderNative.meshletDrawCount - draws0) / (double)frames;
+            if (MeshShaderNative.TryGetPrepareInfo(out _, out _, out uint held, out ulong heldBytes)) prepareMemory[(c, v)] = (held, heldBytes / 1048576.0);
+        }
         if (samples.Count == 0 && ++bad > 5) throw new Exception("no GPU times from the Recorder");
         if (rep >= 0)
         {
@@ -355,8 +361,8 @@ tick = () =>
         if (step < steps.Count) { Apply(); return; }
         EditorApplication.update -= tick;
         Report();
-        MeshShaderNative.TryGetPrepareInfo(out ulong prepared, out ulong used, out uint buffers, out ulong bytes);
-        log.AppendLine($"\nprepared draws {prepared}, used {used}, buffers {buffers} ({bytes / 1048576.0:0.0} MB)");
+        MeshShaderNative.TryGetPrepareInfo(out ulong prepared, out ulong used, out _, out _);
+        log.AppendLine($"\nprepared draws {prepared}, used {used}");
         log.AppendLine($"\nfails +{MeshShaderNative.failCount - fails0} lastError='{MeshShaderNative.LastError}'");
         Restore();
         File.WriteAllText(outDir + $"perf_{tag}.csv", csv.ToString());

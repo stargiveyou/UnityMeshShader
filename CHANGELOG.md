@@ -15,6 +15,7 @@
 정점 데이터 압축: GPU 에 올리는 에셋 버퍼 크기 약 절반. GPU 시간은 거의 그대로다 (Unity 7000.0.0b2 / 6000.7.1f1, RTX 4080: 이전의 0.96 ~ 1.01 배). 6000.7 용 (`U67`, 6000.7.1f1) 과 Unity 7 용 (`U7`, 7000.0.0b2) DLL 을 새로 빌드해 넣었다.
 이 DLL 에는 아래 [Unreleased] 의 디퍼드 렌더러 지원과 meshlet 단위 HiZ 도 들어 있다. 사용법은 `USAGE.md`.
 렌더러를 따로 그리거나 Direct 인스턴싱을 쓰는 장면은 드로우마다 넣던 배리어를 없애 GPU 시간이 크게 줄었다 (RTX 4080: Gate 60 개 4.50 → 0.27 ms).
+Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모아 크게 줄었다 (Gate 40 렌더러 × 25: 6.86 → 0.62 ms).
 
 ### 수정
 - **이벤트 칸 (`NativeEventRing`) 이 넘쳐 에디터 / 플레이어가 죽을 수 있던 것** 두 가지.
@@ -36,7 +37,12 @@
 ### 변경
 - **드로우마다 넣던 배리어 제거**: 통계를 모으지 않는 드로우도 통계 버퍼를, 플러그인 인스턴스 버퍼를 쓰는 드로우는 그 버퍼까지 COMMON ↔ 셰이더 상태로 바꿨다.
   그때마다 GPU 가 앞 드로우를 기다렸다. 이제 통계 버퍼는 통계를 모으는 드로우만 바꾸고, 인스턴스 버퍼는 업로드할 때만 바꾼다
-  (한 프레임에 두 번 업로드하면 새 버퍼에 옛 내용을 이어받는다). Indirect 인스턴싱의 컬링 / 인자 버퍼는 아직 드로우마다 바꾼다.
+  (한 프레임에 두 번 업로드하면 새 버퍼에 옛 내용을 이어받는다).
+- **Indirect 드로우를 패스 앞에서 한꺼번에 컬링** (2026-12-25, `Runtime/MeshletPrepare.cs`, 플러그인 `PrepareDraws`): 렌더러마다 컬링 CS / 복사 / 상태 전환이 드로우 사이에 끼어
+  GPU 가 매번 앞 드로우를 기다렸고, HiZ 는 드로우를 셋으로 나눠 그것을 세 번 했다. 이제 카메라에서 같은 단계 (패스 종류 + 이벤트) 의 렌더러들을 이벤트 하나로 컬링하고,
+  드로우는 `ExecuteIndirect` 만 한다. 색 / G 버퍼 (HiZ 1차, 2차), 그림자, SSAO 프리패스, 모션 벡터에 모두 적용된다. 그림은 픽셀까지 같다.
+  - `MeshletPrepare.enabled` (기본 켬): 끄면 드로우마다 컬링한다. 예전 DLL 이거나 진단 플래그를 켜도 그렇다.
+  - 컬링 결과는 렌더러마다 하나씩 두던 버퍼 대신 단계마다 하나인 버퍼에 쓴다 (프레임마다 돌려 쓰고, 120 프레임 동안 쓰지 않으면 해제). 렌더러의 컬링 버퍼는 드로우마다 컬링할 때만 만든다.
 - **`MeshletRenderer.collectStats` 기본값 끔**. 저장된 씬 / 프리팹에는 켜진 값이 남아 있으므로, 빌드한 플레이어에서는 `MeshletRenderer.collectStatsInPlayer = true` 를
   넣어야 통계를 모은다. 통계만 다른 렌더러들도 이제 한 그룹으로 묶고, 멤버 중 하나라도 켰으면 그룹 전체를 센다.
 - **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
@@ -67,6 +73,7 @@
   - `U7` DLL 은 URP 예제의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있는 프로젝트에서 빌드해야 한다. 없으면 빌드는 되지만 VegetationSSS 의 추가 라이트 산란이 빠진다.
 - `MeshletVertexPacking.enabled` (기본 켬): 실행 중에 끄면 예전 48 bytes 정점으로 다시 올린다 (비교 / 진단용).
 - `Source~/Tests/msBottleneckDiag.cs`: 변형 번호 + 200 = 압축 끔. `variants=0,200` 이면 같은 세션에서 GPU 시간, 버퍼 크기, 화면 차이를 비교한다.
+- `Source~/Tests/prepareTest.cs` (모아서 컬링한 것과 드로우마다 컬링한 것의 화면 / 통계 비교), `Source~/Tests/indirectPerf.cs` (Indirect 의 GPU 시간이 어디서 나오는가).
 - `Source~/Tests/eventRingTest.cs` (이벤트 칸이 넘칠 때), `Source~/Tests/drawBarrierPerf.cs` (드로우마다 넣던 배리어와 통계의 GPU 시간). 진단 플래그 16
   (`MeshShaderNative.SetDebugFlags`) 이 예전 배리어를 되살린다.
 
@@ -105,6 +112,26 @@
   D3D12 디버그 레이어 (7000.0.0b2, `eventRingTest.cs` / `dynTest.cs` / `hizMeshletTest.cs`): 오류 0. 새 DLL 로 플레이어를 빌드해 보지는 않았다.
 - **드로우별 배리어 제거와 PCSS 를 합친 `U7` DLL** (저장소의 DLL, 7000.0.0b2): 위 네 테스트 통과. D3D12 디버그 레이어 (`eventRingTest.cs` / `gbufferPassTest.cs` / PCSS 비교) 오류 0.
   예전 기본값 → 지금: Gate 60 개 따로 4.09 → 0.25 ms, Gate 40 렌더러 × 25 Direct 2.89 → 0.55 ms.
+- **Indirect 를 한꺼번에 컬링** (`indirectPerf.cs`, RTX 4080, 1920x1080, 에디터 Play 모드 `-batchmode`, 카메라 전체 GPU 시간 ms 의 중앙값). 예전 = `MeshletPrepare.enabled` 끔, Direct = 같은 배치를
+  HiZ 없이 Direct 로. 그림자는 지면 시점에서 캐스케이드 4 개. 다섯 방식의 화면은 모든 장면에서 픽셀까지 같다.
+
+  | 장면 | 예전 | 지금 | HiZ 끔: 예전 | HiZ 끔: 지금 | Direct |
+  |---|---|---|---|---|---|
+  | 7000.0.0b2 Forward+, Gate 40 렌더러 × 25 | 6.86 | 0.62 | 4.14 | 0.50 | 0.54 |
+  | 7000.0.0b2 Forward+, Gate 200 × 5 | 33.33 | 1.08 | 20.00 | 0.78 | 0.63 |
+  | 7000.0.0b2 Forward+, Gate 1 × 1000 | 0.98 | 0.85 | 0.86 | 0.79 | 0.78 |
+  | 7000.0.0b2 Forward+, Cherry 76 × 43, LOD 없음 | 24.17 | 16.67 | 20.10 | 16.93 | 16.92 |
+  | 7000.0.0b2 Forward+, Gate 40 × 25 + 그림자 | 13.42 | 0.91 | 9.75 | 0.98 | 1.34 |
+  | 7000.0.0b2 Forward+, Cherry 77 × 40 + 그림자 | 28.85 | 5.02 | 22.78 | 5.27 | 8.26 |
+  | 7000.0.0b2 Forward+, Cherry 76 × 43, LOD 없음 + 그림자 | 31.10 | 11.15 | 30.68 | 16.46 | 17.58 |
+  | 7000.0.0b2 Deferred+, Gate 40 × 25 | 6.90 | 0.70 | 4.22 | 0.57 | 0.60 |
+  | 6000.7.1f1 Forward+, Gate 40 × 25 (URP Lit 머티리얼) | 8.13 | 0.70 | 5.05 | 0.58 | 0.62 |
+  | 6000.7.1f1 Forward+, Cherry 76 × 43, LOD 없음 + 그림자 (URP Lit 머티리얼) | 29.85 | 9.05 | 26.12 | 11.87 | 15.33 |
+
+  - 메인 스레드 시간은 3 ~ 17 % 만 줄었다 (Gate 40 × 25: 7.4 → 6.2 ms, 드로우마다 약 12 µs, 에디터). 이제 그림자가 없는 Cherry (LOD 없음) 말고는 모두 CPU 가 GPU 보다 오래 걸린다.
+  - 그리는 동안의 컬링 버퍼 (7000.0.0b2, 지면 시점): 1.6 ~ 1.8 MB, Cherry 77 × 40 + 그림자 14.5 MB.
+  - 두 버전에서 `prepareTest.cs` (25 경우 × 16 프레임), `hizMeshletTest.cs`, `gbufferPassTest.cs`, `gbufferTargetsTest.cs`, `dynTest.cs`, `eventRingTest.cs` 통과. `indirectInFlightTest.cs` 와 `addShadowTest.cs` 는
+    7000.0.0b2 에서 예전 방식과 값이 같다. D3D12 디버그 레이어 (7000.0.0b2, `prepareTest.cs` / `hizMeshletTest.cs`): 오류 0. 이 DLL 로 플레이어를 빌드해 보지는 않았다.
 - **Meshlet Lit / Unlit 셰이더** (`gbufferLitTest.cs` / `gbufferPassTest.cs`, 7000.0.0b2 / 6000.7.1f1, RTX 4080): URP Lit MeshRenderer 와 셰이더만 바꾼 MeshRenderer 의 최종 화면이
   Deferred+ / Deferred / Forward+ 에서 99.0 dB (같음), 알파 테스트는 98.7 dB 이상. 고치기 전 (7000.0.0b2) 은 Deferred+ 5.4 ~ 12.8 dB, Forward+ 알파 테스트 47.4 / 48.9 dB. 두 버전에서 모든 패스가 알파 테스트 켬 / 끔으로 컴파일된다.
   클리어코트를 켠 Meshlet Lit 은 Complex Lit 과 25.0 / 25.9 dB (아래 알려진 문제).
@@ -118,7 +145,8 @@
   - 빌드한 플레이어의 Surface Cache GI 와 이 기능들의 GPU 시간은 확인하지 않았다.
 
 ### 알려진 문제
-- Indirect 인스턴싱 렌더러가 많은 장면은 여전히 느리다 (위 표: 같은 배치가 Direct 0.58 ms, Indirect 6.95 ms). 자동 배칭도 Indirect 를 쓰지만 렌더러들을 드로우 몇 개로 묶어 영향이 작을 것으로 본다 (재지 않았다).
+- LOD 데이터가 있는 장면을 위에서 내려다보면 HiZ 를 켠 쪽이 끈 쪽보다 0.06 ~ 0.30 ms 느리다 (가려지는 것이 적다). 지면 시점에서는 HiZ 가 같거나 빠르다.
+- 렌더러가 많으면 GPU 보다 메인 스레드가 오래 걸린다 (드로우 값을 렌더러와 패스마다 다시 만든다).
 - Deferred / Deferred+ 에서 Meshlet Lit 의 클리어코트를 MeshRenderer 로 그리면 코팅이 빠진다 (G 버퍼에 담을 자리가 없다). MeshletRenderer 는 Forward 로 그려 코팅이 나온다.
 - 압축한 정점은 URP 와의 화면 차이를 조금 키운다 (위 "디퍼드 / HiZ 와 합친 빌드"). 픽셀까지 비교해야 하면 `MeshletVertexPacking.enabled = false`.
 - Unity 6 은 6000.7.1f1 에 맞춘다. 6000.6 용 DLL 은 다시 빌드하지 않아 6000.6 이하에서는 그리지 않는다 (C# 과 DLL 의 크기 검사에서 거부). 6000.6 프로젝트는 1.1.0 을 쓴다.

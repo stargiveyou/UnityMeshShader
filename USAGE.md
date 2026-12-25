@@ -74,7 +74,7 @@ public class SpawnMeshlet : MonoBehaviour
 
 **수천 개를 한 컴포넌트로 그릴 때:** `Instancing` 을 켭니다.
 
-- **Indirect** 를 권합니다. GPU 가 보이는 인스턴스만 골라 그리고, HiZ 컬링 (6장) 도 인스턴스 단위로 됩니다.
+- **Indirect** 를 권합니다. GPU 가 보이는 인스턴스만 골라 그리고, HiZ 컬링 (6장) 도 인스턴스 단위로 됩니다. Indirect 렌더러가 여러 개여도 컬링은 패스 앞에서 한꺼번에 합니다.
 - **Direct** 는 모든 인스턴스를 GPU 에서 검사합니다. 인스턴스가 적거나 거의 다 보일 때 쓸 수 있습니다.
 - `Instance Source` 가 Grid 면 격자로 놓고, Matrices 면 코드로 위치를 줍니다. 위치는 이 렌더러의 로컬 좌표입니다.
 

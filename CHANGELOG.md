@@ -154,7 +154,7 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
   - Meta 패스의 출력은 URP Lit / Unlit 과 같다 (머티리얼 11 개, 두 버전). Meshlet Lit 의 Meta 변형 192 개가 모두 컴파일된다.
   - `gbufferPassTest.cs`, `hizMeshletTest.cs` (두 버전), 플레이어의 모션 벡터 (7000.0.0b2, SSR 렌더러 2 개 포함, 최대 0.020 픽셀 차이) 통과. D3D12 디버그 레이어 (7000.0.0b2) 오류 0.
   - 빌드한 플레이어의 Surface Cache GI 와 이 기능들의 GPU 시간은 확인하지 않았다.
-- **드로우 준비 CPU 시간** (`cpuPerf.cs`, RTX 4080 / i9-13900K, 1920x1080, 에디터 Play 모드 `-batchmode -force-gfx-mt -releaseCodeOptimization`, 프레임당 ms). 메인 = 카메라 한 번 그리는 시간에서
+- **드로우 준비 CPU 시간** (`cpuPerf.cs`, 저장소의 `U7` / `U67` DLL, RTX 4080 / i9-13900K, 1920x1080, 에디터 Play 모드 `-batchmode -force-gfx-mt -releaseCodeOptimization`, 프레임당 ms). 메인 = 카메라 한 번 그리는 시간에서
   meshlet 이 없을 때를 뺀 값, 렌더 = 렌더 스레드에서 플러그인이 쓴 시간. 디퍼드와 모션 벡터를 켠 장면도 비슷하다.
 
   | 장면 (드로우 수) | 메인, 예전 → 지금 | 렌더, 예전 → 지금 |

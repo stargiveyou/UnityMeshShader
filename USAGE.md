@@ -144,6 +144,7 @@ HDR, 후처리, MSAA 를 모두 끈 Forward 카메라처럼 URP 가 화면에 �
 | `MeshletHiZ.enabled` | true | HiZ 컬링 전체를 끕니다 |
 | `MeshletHiZ.meshletCulling` | true | 인스턴스 단위로만 거릅니다 |
 | `MeshletPrepare.enabled` | true | Indirect 렌더러들을 패스 앞에서 한꺼번에 컬링하지 않고 드로우마다 컬링합니다 (그림은 같고, 렌더러가 많으면 느립니다) |
+| `MeshletEvents.lists` | true | 한 패스의 드로우를 플러그인 이벤트 하나로 넘기지 않고 드로우마다 하나씩 넘깁니다 (그림은 같고, 드로우가 많으면 CPU 시간이 늘어납니다) |
 | `MeshletGBuffer.enabled` | true | Deferred 카메라에서도 모두 Forward 로 그립니다 |
 | `MeshletBatcher.enabled` | true | 렌더러를 묶지 않습니다 |
 | `MeshletUrpFeatures.screenSpaceReflection` | true | meshlet 을 SSR 에 넣지 않습니다 |

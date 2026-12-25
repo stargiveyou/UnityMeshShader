@@ -272,6 +272,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 public MeshletScreenTextures screen; // SSR / Surface Cache GI (2026-12-25)
                 public readonly TextureHandle[] dbuffer = new TextureHandle[3]; // URP DBuffer 데칼 (2026-12-02) — 1차 패스가 드로우의 urpFlags 에 텍스처 수를 넣었다
                 public readonly List<PostRecord> records = new List<PostRecord>();
+                public MeshletPrepare.Phase prepare; // 모든 기록의 2차 컬링 / 목록 인자를 한꺼번에 (없으면 null)
                 public bool gbuffer;
                 public readonly TextureHandle[] targets = new TextureHandle[MeshletGBufferParams.k_TargetCount]; // G 버퍼 (번호 = MeshletGBufferTarget)
             }
@@ -331,6 +332,10 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.records.Clear();
                     passData.records.AddRange(s_Records);
                     s_Records.Clear();
+                    passData.prepare = null;
+                    foreach (var r in passData.records) // 인스턴스 업로드는 1차 패스가 이미 넣었다
+                        passData.prepare = MeshletPrepare.Join(gbuffer ? MeshletPassKind.GBuffer : MeshletPassKind.Color, renderPassEvent, r.draws, default,
+                            afterHiZ: true) ?? passData.prepare;
                     if (passData.color.IsValid())
                         builder.UseTexture(passData.color, AccessFlags.ReadWrite);
                     if (passData.depth.IsValid())
@@ -355,6 +360,8 @@ namespace HuskyLibs.Rendering.MeshShader
                                  : !MeshletRenderer.ResolveTargets(data.color, data.depth, false, out colorBuffer, out depthBuffer, out srgb))
                     return;
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
+                if (data.prepare != null)
+                    MeshletPrepare.Issue(cmd, data.prepare, default);
                 foreach (var r in data.records)
                     MeshletRenderer.IssueDraws(cmd, colorBuffer, depthBuffer, srgb, r.draws, r.receive, r.receiver, r.shadowWidth, r.shadowHeight,
                         data.shadowMap, r.urp, r.urpPerDraw, r.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure,

@@ -1838,6 +1838,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public TextureHandle depth;
             public MeshletDrawParams[] draws;
             public InstanceUpload upload; // 인스턴싱: 드로우 앞에 넣을 동적 인스턴스 업로드 (handle 0 = 없음)
+            public MeshletPrepare.Phase prepare; // Indirect: 같은 단계의 패스들과 함께 컬링한다 (없으면 null)
             public bool forceLinear; // 모션 벡터 텍스처 (sRGB 뷰 금지)
             // 그림자 받기 (색 패스): URP 섀도 아틀라스 + 수신 상수. 섀도맵 크기가 다르면(빈 1×1 등) 받지 않는다
             public bool receive;
@@ -1897,7 +1898,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 return;
             // Unity 가 다루는 리소스 작업(SetBufferData/AsyncReadback)을 플러그인 이벤트와 섞지 않는다.
             CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-            MeshShaderNative.IssueInstanceUpload(cmd, data.upload.handle, data.upload.seq);
+            MeshletPrepare.Issue(cmd, data.prepare, data.upload);
             IssueDraws(cmd, colorBuffer, depthBuffer, srgb, data.draws, data.receive, data.receiver, data.shadowWidth, data.shadowHeight, data.shadowMap,
                 data.urp, data.urpPerDraw, data.probeAtlas, data.ssao, data.additionalShadowMap, data.rtShadow, data.dbuffer, data.exposure, data.screen);
         }
@@ -2287,6 +2288,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.depth = resourceData.activeDepthTexture;
                     passData.draws = draws;
                     passData.upload = upload;
+                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.Color, renderPassEvent, draws, upload);
                     passData.forceLinear = false;
                     passData.urp = urp;
                     passData.urpPerDraw = urp ? o.m_UrpPerDraw : null;
@@ -2404,6 +2406,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.depth = resourceData.activeDepthTexture;
                     passData.draws = draws;
                     passData.upload = upload;
+                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.GBuffer, renderPassEvent, draws, upload);
                     passData.urpPerDraw = o.m_UrpPerDraw;
                     passData.probeAtlas = probeAtlas;
                     for (int i = 0; i < passData.dbuffer.Length; i++)
@@ -2441,7 +2444,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (!MeshletGBuffer.ResolveTargets(data.targets, data.depth, out IntPtr targets, out IntPtr depthBuffer))
                     return;
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-                MeshShaderNative.IssueInstanceUpload(cmd, data.upload.handle, data.upload.seq);
+                MeshletPrepare.Issue(cmd, data.prepare, data.upload);
                 IssueDraws(cmd, IntPtr.Zero, depthBuffer, 0u, data.draws, false, default, 0, 0, data.shadowMap,
                     true, data.urpPerDraw, data.probeAtlas, TextureHandle.nullHandle, data.additionalShadowMap, TextureHandle.nullHandle,
                     data.dbuffer, data.exposure, data.screen, targets);
@@ -2532,6 +2535,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.depth = depthTarget;
                     passData.draws = draws;
                     passData.upload = upload;
+                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.Motion, renderPassEvent, draws, upload);
                     passData.forceLinear = true;
                     passData.receive = false; // PassData 는 RenderGraph 가 재사용한다 (색 패스 값이 남지 않게)
                     passData.shadowMap = TextureHandle.nullHandle;
@@ -2563,6 +2567,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public TextureHandle layers;  // URP 렌더링 레이어 텍스처 (2026-12-02 데칼 레이어, 무효면 쓰지 않음)
             public MeshletDrawParams[] draws;
             public InstanceUpload upload;
+            public MeshletPrepare.Phase prepare;
         }
 
         /// <summary>
@@ -2649,6 +2654,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.layers = layersTarget;
                     passData.draws = draws;
                     passData.upload = upload;
+                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.DepthNormals, renderPassEvent, draws, upload);
                     if (normals.IsValid())
                         builder.UseTexture(normals, AccessFlags.ReadWrite); // URP 프리패스가 그린 노멀에 이어서 쓴다
                     if (layersTarget.IsValid())
@@ -2686,7 +2692,7 @@ namespace HuskyLibs.Rendering.MeshShader
                         layersBuffer = NativeRenderBuffer(layers.rt, false); // 0 이면 노멀 / 깊이만 (플러그인이 크기 / 포맷도 확인)
                 }
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-                MeshShaderNative.IssueInstanceUpload(cmd, data.upload.handle, data.upload.seq);
+                MeshletPrepare.Issue(cmd, data.prepare, data.upload);
                 for (int i = 0; i < data.draws.Length; i++)
                 {
                     var p = data.draws[i];
@@ -2714,6 +2720,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public TextureHandle shadowMap;
             public MeshletDrawParams[] draws;
             public InstanceUpload upload;
+            public MeshletPrepare.Phase prepare;
             public int width, height; // URP 가 만든 섀도맵 크기 (다르면 빈 섀도맵 등 → 그리지 않음)
         }
 
@@ -2791,7 +2798,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     else
                     {
                         status = $"캐스케이드 {m_Used.Count}/{cascadeCount} × 드로우 {templates.Length} (아틀라스 {width}×{height})";
-                        AddSlicePass(renderGraph, m_Name, profilingSampler, resourceData.mainShadowsTexture, templates, upload, m_Used, lightDirection, width, height);
+                        AddSlicePass(renderGraph, m_Name, profilingSampler, renderPassEvent, resourceData.mainShadowsTexture, templates, upload, m_Used, lightDirection, width, height);
                     }
                 }
 
@@ -2807,7 +2814,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     if (m_Used.Count > 0 && Templates() != null)
                     {
                         status += $" + 추가 라이트 슬라이스 {m_Used.Count}/{m_Additional.Count} (아틀라스 {addWidth}×{addHeight})";
-                        AddSlicePass(renderGraph, m_AdditionalName, m_AdditionalSampler, resourceData.additionalShadowsTexture, templates, upload, m_Used,
+                        AddSlicePass(renderGraph, m_AdditionalName, m_AdditionalSampler, renderPassEvent, resourceData.additionalShadowsTexture, templates, upload, m_Used,
                             lightDirection, addWidth, addHeight);
                     }
                 }
@@ -2815,8 +2822,8 @@ namespace HuskyLibs.Rendering.MeshShader
             }
 
             /// <summary>슬라이스 (캐스케이드 / 추가 라이트 타일) × 템플릿 드로우를 한 아틀라스에 그리는 Unsafe 패스.</summary>
-            static void AddSlicePass(RenderGraph renderGraph, string name, ProfilingSampler sampler, TextureHandle shadowMap, MeshletDrawParams[] templates,
-                InstanceUpload upload, List<MeshletShadowCascade> slices, Vector3 lightDirection, int width, int height)
+            static void AddSlicePass(RenderGraph renderGraph, string name, ProfilingSampler sampler, RenderPassEvent passEvent, TextureHandle shadowMap,
+                MeshletDrawParams[] templates, InstanceUpload upload, List<MeshletShadowCascade> slices, Vector3 lightDirection, int width, int height)
             {
                 var draws = new MeshletDrawParams[templates.Length * slices.Count];
                 for (int u = 0; u < slices.Count; u++)
@@ -2855,6 +2862,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     passData.shadowMap = shadowMap;
                     passData.draws = draws;
                     passData.upload = upload;
+                    passData.prepare = MeshletPrepare.Join(MeshletPassKind.Shadow, passEvent, draws, upload);
                     passData.width = width;
                     passData.height = height;
                     builder.UseTexture(shadowMap, AccessFlags.ReadWrite); // URP 캐스터가 그린 깊이에 이어서 쓴다
@@ -2873,7 +2881,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (depthBuffer == IntPtr.Zero)
                     return;
                 CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
-                MeshShaderNative.IssueInstanceUpload(cmd, data.upload.handle, data.upload.seq);
+                MeshletPrepare.Issue(cmd, data.prepare, data.upload);
                 for (int i = 0; i < data.draws.Length; i++)
                 {
                     var p = data.draws[i];

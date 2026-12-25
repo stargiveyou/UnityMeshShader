@@ -85,6 +85,9 @@ rem   + lean (HMS_LEAN, 2026-12-03 step 2): opaque PSOs without ids drop the pri
 %DXC% -nologo -T cs_6_5 -E CSCullLodChunks -O3 -Qstrip_debug -Fo "%BUILD%\cs_cull_lod_chunks.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T cs_6_5 -E CSLodChunkArgs -O3 -Qstrip_debug -Fo "%BUILD%\cs_lod_chunk_args.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T cs_6_5 -E CSHiZListArgs -O3 -Qstrip_debug -Fo "%BUILD%\cs_hiz_list_args.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T cs_6_5 -E CSCullInstances -D HMS_CULL_SOURCE_SRV=1 -O3 -Qstrip_debug -Fo "%BUILD%\cs_cull_instances_source.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T cs_6_5 -E CSPrepareClear -O3 -Qstrip_debug -Fo "%BUILD%\cs_prepare_clear.cso" "%MESHLET%" || goto :fail
+%DXC% -nologo -T cs_6_5 -E CSPrepareArgs -O3 -Qstrip_debug -Fo "%BUILD%\cs_prepare_args.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ms_6_5 -E MSMeshletMotion -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletMotion -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletMotionAlphaTest -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion_alphatest.cso" "%MESHLET%" || goto :fail
@@ -234,7 +237,8 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersFullVertexGenerated.h" 
   g_MSMeshletMotionFull="ms_meshlet_motion_full.cso" g_MSMeshletMotion64Full="ms_meshlet_motion64_full.cso" g_MSMeshletMotionLeanFull="ms_meshlet_motion_lean_full.cso" ^
   g_MSMeshletMotion64LeanFull="ms_meshlet_motion64_lean_full.cso" g_MSMeshletShadowFull="ms_meshlet_shadow_full.cso" g_MSMeshletShadow64Full="ms_meshlet_shadow64_full.cso" ^
   g_MSMeshletShadowLeanFull="ms_meshlet_shadow_lean_full.cso" g_MSMeshletShadow64LeanFull="ms_meshlet_shadow64_lean_full.cso" g_MSDiagPosFullFull="ms_diag_posfull_full.cso" ^
-  g_MSDiagPosMinFull="ms_diag_posmin_full.cso" g_MSDiagTriStatsFull="ms_diag_tristats_full.cso" g_MSDiagLegacyFull="ms_diag_legacy_full.cso" || goto :fail
+  g_MSDiagPosMinFull="ms_diag_posmin_full.cso" g_MSDiagTriStatsFull="ms_diag_tristats_full.cso" g_MSDiagLegacyFull="ms_diag_legacy_full.cso" ^
+  g_CSCullInstancesSource="cs_cull_instances_source.cso" g_CSPrepareClear="cs_prepare_clear.cso" g_CSPrepareArgs="cs_prepare_args.cso" || goto :fail
 popd
 
 call %VCVARS% >nul 2>nul

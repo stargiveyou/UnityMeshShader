@@ -710,7 +710,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public float positionStep;
         public Vector2 uvOrigin;
         public float uvStep;
-        public float vertexDecodePad;
+        public uint cullListBase;             // 플러그인이 채운다 (2026-12-25): Indirect 드로우의 보이는 인스턴스 목록이 시작하는 자리 (컬링 버퍼의 uint 번호)
 
         /// <summary>LOD 크로스페이드 디더 단계 수 (MeshletRender.hlsl LOD_FADE_LEVELS).</summary>
         public const int k_LodFadeLevels = 2048;
@@ -759,7 +759,7 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint instancingMode;     // MeshletInstancingMode
         public uint instanceCount;      // 배치의 인스턴스 수 (Direct: DispatchMesh Y, Indirect: 컬링 CS 스레드 수)
         public uint cullHandle;         // Indirect: 플러그인 컬링 버퍼 핸들
-        public uint cullFlags;          // bit0 = 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행
+        public uint cullFlags;          // bit0 = 배치의 첫 드로우 (인스턴스 컬링 CS 를 실행), bit 8..31 = 모아서 준비 번호 (MeshletPrepare, 0 = 드로우마다 컬링)
         public uint passKind;           // MeshletPassKind: 0 = 색, 1 = 모션 벡터 (URP 모션 벡터 텍스처에 깊이 테스트로), 2 = 그림자 (깊이만), 3 = SSAO 프리패스, 4 = G 버퍼
         public uint drawFlags;          // k_DrawFlagReceiveShadows
         public MeshletConstants constants;

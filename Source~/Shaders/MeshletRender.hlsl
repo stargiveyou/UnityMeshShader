@@ -18,6 +18,7 @@
 //                         [0, CULL_BATCHES)           배치별 보이는 인스턴스 수 (= ExecuteIndirect 인자 Y 로 복사)
 //                         [CULL_BATCHES, CULL_HEADER) 배치별 HiZ 보류 인스턴스 수 (2026-11-27 HiZ 1차 → 2차)
 //                         [CULL_HEADER + 2 × instanceOffset, + instanceCount) 배치의 보이는 인스턴스 인덱스 (압축), 바로 뒤 instanceCount 칸 = 보류 목록
+//                         모아서 준비한 패스 (2026-12-25) 는 패스마다 버퍼 1개를 드로우들이 나눠 쓴다 — 목록의 시작은 D.cullListBase
 //   t12 MainShadowmap   : URP 메인 라이트 섀도 아틀라스 (D16 → R16_UNORM SRV). 그림자 받기 (S.cascadeCount > 0) 일 때만 접근
 //   t17 HiZ             : 플러그인 소유 HiZ (R32_FLOAT mip 피라미드, 역Z 최솟값 = 가장 먼 깊이). D.hizInfo 에 HIZ_TEST 가 있을 때만 접근
 //   s0 / s1 (정적)      : 이방성 Wrap / Clamp
@@ -195,7 +196,7 @@ struct DrawData
     float  positionStep;
     float2 uvOrigin;
     float  uvStep;
-    float  vertexDecodePad;
+    uint   cullListBase;          // 컬링 버퍼 안 이 배치의 보이는 목록 시작 (uint 인덱스, 플러그인이 채움 — 2026-12-25)
 };
 ConstantBuffer<DrawData> D : register(b1);
 
@@ -452,9 +453,20 @@ bool InstanceWithinCullDistance(float3 c, float r)
     return dot(v, v) <= limit * limit;
 }
 
-// 컬링 버퍼 안 배치의 목록 (배치마다 [2 × instanceOffset, 2 × (instanceOffset + instanceCount)) 를 앞 / 뒤 반씩)
-uint VisibleListBase()  { return CULL_HEADER + 2 * C.instanceOffset; }
-uint DeferredListBase() { return CULL_HEADER + 2 * C.instanceOffset + C.instanceCount; }
+// 컬링 버퍼 안 배치의 목록: 보이는 인스턴스 instanceCount 칸, 바로 뒤 보류 instanceCount 칸. 시작은 플러그인이 정한다
+// (렌더러의 컬링 버퍼 = CULL_HEADER + 2 × instanceOffset, 모아서 준비한 패스 = 그 패스의 버퍼 안 자리)
+uint VisibleListBase()  { return D.cullListBase; }
+uint DeferredListBase() { return D.cullListBase + C.instanceCount; }
+
+// 2차 컬링 CS 의 입력 (1차의 보류 목록). 모아서 준비하면 (HMS_CULL_SOURCE_SRV) 2차가 따로 버퍼를 쓰므로 1차의 버퍼를 t11 로 읽는다 —
+// 개수 / 목록의 위치는 컬링 CS 가 쓰지 않는 상수 두 칸에
+#if defined(HMS_CULL_SOURCE_SRV)
+uint DeferredCount()            { return CullIn[C.selectedMeshlet]; }
+uint DeferredInstance(uint i)   { return CullIn[C.meshletOffset + i]; }
+#else
+uint DeferredCount()            { return CullOut[CULL_BATCHES + C.cullBatch]; }
+uint DeferredInstance(uint i)   { return CullOut[DeferredListBase() + i]; }
+#endif
 
 // ---------------------------------------------------------------------------
 // HiZ 오클루전 판정 (2026-11-27). HiZ mip0 = ceil(W/2) × ceil(H/2), 텍셀 = 깊이 2×2 픽셀의 최솟값 (역Z → 가장 먼 깊이),
@@ -521,7 +533,7 @@ void CSCullInstances(uint tid : SV_DispatchThreadID)
     const uint hiz = HiZFlags();
     const bool post = (hiz & HIZ_POST) != 0;
     const bool defer = (hiz & HIZ_DEFER) != 0;
-    const uint count = post ? min(CullOut[CULL_BATCHES + C.cullBatch], C.instanceCount) : C.instanceCount;
+    const uint count = post ? min(DeferredCount(), C.instanceCount) : C.instanceCount;
     bool valid = tid < count;
     bool visible = false;
     bool occluded = false;
@@ -529,7 +541,7 @@ void CSCullInstances(uint tid : SV_DispatchThreadID)
     uint instance = 0;
     if (valid)
     {
-        instance = post ? CullOut[DeferredListBase() + tid] : C.instanceOffset + tid;
+        instance = post ? DeferredInstance(tid) : C.instanceOffset + tid;
         Xform x = LoadXform(instance);
         valid = (x.flags & INST_HIDDEN) == 0; // 숨긴 인스턴스는 검사 수에도 넣지 않는다 (없는 것과 같게)
         float3 c = ToWorld(x, C.assetSphere.xyz);
@@ -780,6 +792,45 @@ void CSHiZListArgs()
     CullOut[HizListBase() + 2] = 1;
 }
 
+// ---------------------------------------------------------------------------
+// 모아서 준비 (2026-12-25, UnityMeshShader.cpp PrepareDraws): 한 패스의 Indirect 드로우를 그리기 전에 한꺼번에 컬링한다.
+//   0 으로 (CSPrepareClear) → 인스턴스 컬링 (CSCullInstances) → 청크 컬링 (CSCullLodChunks) → 인자 (CSPrepareArgs), 단계 사이에만 배리어.
+// t11 = 드로우 표 (업로드 버퍼), 드로우마다 uint 4 개:
+//   [0] 인자 위치 (CullOut 안: 인자 3 칸 + 개수 1 칸 + 항목들)   [1] 보이는 인스턴스 수의 위치
+//   [2] 평평한 판정의 X (meshlet 그룹 수), 0 = 보류 meshlet 목록   [3] 항목 용량 (0 = 청크 작업 목록 없음)
+// 상수: instanceOffset = 표에서 이 디스패치의 첫 칸, instanceCount = 드로우 수, cullBatch = 0 으로 지울 앞부분 카운터 수
+// ---------------------------------------------------------------------------
+uint PrepareEntry(uint i, uint field) { return CullIn[C.instanceOffset + 4 * i + field]; }
+
+[numthreads(CULL_GROUP_SIZE, 1, 1)]
+void CSPrepareClear(uint tid : SV_DispatchThreadID)
+{
+    if (tid < C.cullBatch)
+        CullOut[tid] = 0;
+    if (tid < C.instanceCount)
+        CullOut[PrepareEntry(tid, 0) + 3] = 0;
+}
+
+[numthreads(CULL_GROUP_SIZE, 1, 1)]
+void CSPrepareArgs(uint tid : SV_DispatchThreadID)
+{
+    if (tid >= C.instanceCount)
+        return;
+    const uint at = PrepareEntry(tid, 0), groups = PrepareEntry(tid, 2), capacity = PrepareEntry(tid, 3);
+    uint n = CullOut[at + 3];
+    uint3 args;
+    if (groups != 0 && (capacity == 0 || n > capacity))
+        args = uint3(groups, CullOut[PrepareEntry(tid, 1)], 1); // 청크 작업 목록이 없거나 넘쳤다 → 모든 meshlet 을 AS 가 판정 (ASMeshlet 도 같은 조건)
+    else
+    {
+        n = min(n, capacity);
+        args = uint3(min(n, (uint)DISPATCH_ROW), (n + DISPATCH_ROW - 1) / DISPATCH_ROW, 1); // CSLodChunkArgs 와 같은 접기
+    }
+    CullOut[at + 0] = args.x;
+    CullOut[at + 1] = args.y;
+    CullOut[at + 2] = args.z;
+}
+
 struct Payload
 {
     uint instance;
@@ -828,7 +879,10 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     const bool hizDefer = (hiz & HIZ_DEFER_MESHLET) != 0;
     const bool hizMeshlet = hizDefer || (hiz & (HIZ_TEST | HIZ_DEFER)) == HIZ_TEST;
     // M8-4: 청크 작업 목록 모드 — 그룹 1개 = 작업 1개 (보이는 인스턴스 슬롯, 청크) → 청크의 meshlet ≤ 32 개
-    const bool chunked = !hizList && indirect && lod && (D.lodFlags & LOD_FLAG_CHUNKS) != 0;
+    // 작업 목록이 용량을 넘었으면 인자가 평평한 디스패치다 (모아서 준비한 패스만 — CSPrepareArgs) → 모든 meshlet 을 여기서 판정
+    const bool chunkList = !hizList && indirect && lod && (D.lodFlags & LOD_FLAG_CHUNKS) != 0;
+    const uint chunkItems = chunkList ? CullIn[D.lodWorkBase + 3] : 0;
+    const bool chunked = chunkList && chunkItems <= D.lodWorkCapacity;
     uint instance = 0;
     uint meshletIndex = 0;  // 이 스레드의 meshlet (전역)
     bool inRange = false;   // 디스패치 범위 안의 meshlet 인가
@@ -850,7 +904,7 @@ void ASMeshlet(uint gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     else if (chunked)
     {
         uint item = gid.y * DISPATCH_ROW + gid.x;
-        bool itemValid = item < min(CullIn[D.lodWorkBase + 3], D.lodWorkCapacity);
+        bool itemValid = item < chunkItems;
         uint slot = itemValid ? CullIn[D.lodWorkBase + 4 + 2 * item] : 0;
         uint chunk = itemValid ? CullIn[D.lodWorkBase + 5 + 2 * item] : 0;
         instance = CullIn[VisibleListBase() + slot];

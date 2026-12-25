@@ -137,6 +137,7 @@ namespace HuskyLibs.Rendering.MeshShader
         static void OnBeginCamera(ScriptableRenderContext context, Camera camera)
         {
             NativeEventRing.BeginCamera();
+            MeshletPrepare.BeginCamera();
             MeshletUrpReflection.CheckOnce(); // URP 내부 멤버가 없어진 버전이면 콘솔에 한 번 알린다 (2026-12-23)
             Regroup();
             GeometryUtility.CalculateFrustumPlanes(camera, s_CameraPlanes);

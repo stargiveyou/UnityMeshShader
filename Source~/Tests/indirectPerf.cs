@@ -1,15 +1,14 @@
 // Indirect 인스턴싱의 GPU 시간이 어디서 나오는가 (2026-12-25, PLAY mode, script eval 로 실행)
-// 같은 장면을 같은 DLL 의 스위치 / 진단 플래그로 번갈아 그린다:
+// 같은 장면을 같은 DLL 의 스위치 / 진단 플래그로 번갈아 그린다. 기본값은 패스 앞에서 한꺼번에 컬링한다 (MeshletPrepare). O / P 는 그 전 방식 (드로우마다 컬링):
 //   I  지금 기본값 (HiZ 2 단계 + 청크 컬링)            H  HiZ 끔 (MeshletHiZ.enabled)            L  HiZ 인스턴스 단위만 (meshletCulling 끔)
 //   K  HiZ 끔 + 청크 컬링 끔 (lodChunkCulling)        D  HiZ 끔 + Direct 경로로 (진단 플래그 1)
-//   R  HiZ 끔 + 앞 프레임의 컬링 결과를 그대로 그림 (32: 컴퓨트 / 복사 / 배리어 없음 → ExecuteIndirect 와 AS / MS / PS 만)
-//   B  R + 배리어만 (32 + 64)                          E  meshlet 없음 → 뺄 값
-//   R / B 는 카메라가 멈춰 있고 보이는 서브메시가 1 개인 내용 (1, 5, 6) 에서만 화면이 맞다 (작업 영역을 서브메시들이 같이 쓴다)
+//   O  I 를 드로우마다 컬링으로                        P  H 를 드로우마다 컬링으로
+//   E  meshlet 없음 → 뺄 값
 // 내용: 0 Gate 40 렌더러 × 25    1 Cliff 40 × 25 (서브메시 1개)    2 Gate 1 × 1000    3 Gate 10 × 100    4 Gate 200 × 5
 //       5 Cherry 77 × 40 (서브메시 1개)    6 = 5 + 그림자 4 캐스케이드    7 = 0 + 그림자    8 Cherry 77 × 40 (모든 서브메시) + 그림자
-//       9 Cherry 76 × 43 (모든 서브메시, LOD 끔 → 청크 없는 경로)    10 = 9 + 그림자    (LOD 데이터가 없는 에셋의 배치. 여기서는 K = H, R / B 도 H 와 같다)
+//       9 Cherry 76 × 43 (모든 서브메시, LOD 끔 → 청크 없는 경로)    10 = 9 + 그림자    (LOD 데이터가 없는 에셋의 배치. 여기서는 K = H)
 // 측정값 = Recorder GPU 시간 p10 (카메라 전체) + manual=1 이면 Camera.Render 의 메인 스레드 시간 (중앙값). 활성 URP 에셋의 메모리 사본을 쓰고 끝나면 되돌린다.
-// 옵션 %TEMP%/hms-indirect/options.txt (key=value): contents=0,1,2,3,4,5,6,7,8,9,10 views=0,1 variants=I,H,L,K,D,R,B,E reps=5 warmup=12 frames=20 res=1920x1080
+// 옵션 %TEMP%/hms-indirect/options.txt (key=value): contents=0,1,2,3,4,5,6,7,8,9,10 views=0,1 variants=O,I,P,H,L,K,D,E reps=5 warmup=12 frames=20 res=1920x1080
 //   path=forward|deferred  manual=1 = 카메라를 끄고 프레임마다 Camera.Render (-batchmode)  tag=run
 // 출력 %TEMP%/hms-indirect/perf_<tag>.txt (끝 줄 DONE), .csv. 첫 반복에서 I 와 나머지의 화면이 같은지도 적는다.
 using UnityEngine;
@@ -29,7 +28,7 @@ using Object = UnityEngine.Object;
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-indirect") + "/";
 Directory.CreateDirectory(outDir);
-var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5,6,7,8,9,10", ["views"] = "0,1", ["variants"] = "I,H,L,K,D,R,B,E", ["reps"] = "5", ["warmup"] = "12",
+var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4,5,6,7,8,9,10", ["views"] = "0,1", ["variants"] = "O,I,P,H,L,K,D,E", ["reps"] = "5", ["warmup"] = "12",
                                            ["frames"] = "20", ["res"] = "1920x1080", ["path"] = "forward", ["manual"] = "0", ["tag"] = "run" };
 if (File.Exists(outDir + "options.txt"))
     foreach (string line in File.ReadAllLines(outDir + "options.txt"))
@@ -69,7 +68,7 @@ T Temp<T>(T o) where T : Object { o.hideFlags = HideFlags.DontSave; temps.Add(o)
 void Restore()
 {
     MeshShaderNative.SetDebugFlags(0);
-    MeshletHiZ.enabled = MeshletHiZ.meshletCulling = MeshletRenderer.lodChunkCulling = true;
+    MeshletHiZ.enabled = MeshletHiZ.meshletCulling = MeshletRenderer.lodChunkCulling = MeshletPrepare.enabled = true;
     QualitySettings.renderPipeline = pipelineWas;
     foreach (Behaviour b in disabled) if (b) b.enabled = true;
     for (int i = temps.Count - 1; i >= 0; --i) if (temps[i]) Object.DestroyImmediate(temps[i]);
@@ -259,10 +258,11 @@ void Apply()
 {
     var (c, v, rep, k) = steps[step];
     for (int i = 0; i < contents.Count; i++) contents[i].root.SetActive(i == c && k != 'E');
-    MeshletHiZ.enabled = k == 'I' || k == 'L';
+    MeshletPrepare.enabled = k != 'O' && k != 'P';
+    MeshletHiZ.enabled = k == 'I' || k == 'L' || k == 'O';
     MeshletHiZ.meshletCulling = k != 'L';
     MeshletRenderer.lodChunkCulling = k != 'K';
-    MeshShaderNative.SetDebugFlags(k == 'D' ? 1u : 0u); // R / B 의 플래그는 컬링 결과가 버퍼에 생긴 뒤 (tick)
+    MeshShaderNative.SetDebugFlags(k == 'D' ? 1u : 0u);
     sun.shadows = contents[c].shadows ? LightShadows.Soft : LightShadows.None;
     var view = contents[c].views[v];
     cam.transform.position = view.pos; cam.transform.LookAt(view.look); cam.farClipPlane = view.far;
@@ -323,7 +323,6 @@ tick = () =>
         if (Time.frameCount == lastFrame) return;
         lastFrame = Time.frameCount;
         if (ShaderUtil.anythingCompiling) { frames = 0; return; }
-        if (frames == warmup / 2 && (steps[step].k == 'R' || steps[step].k == 'B')) MeshShaderNative.SetDebugFlags(steps[step].k == 'R' ? 32u : 96u);
         if (manual)
         {
             watch.Restart();
@@ -356,6 +355,8 @@ tick = () =>
         if (step < steps.Count) { Apply(); return; }
         EditorApplication.update -= tick;
         Report();
+        MeshShaderNative.TryGetPrepareInfo(out ulong prepared, out ulong used, out uint buffers, out ulong bytes);
+        log.AppendLine($"\nprepared draws {prepared}, used {used}, buffers {buffers} ({bytes / 1048576.0:0.0} MB)");
         log.AppendLine($"\nfails +{MeshShaderNative.failCount - fails0} lastError='{MeshShaderNative.LastError}'");
         Restore();
         File.WriteAllText(outDir + $"perf_{tag}.csv", csv.ToString());

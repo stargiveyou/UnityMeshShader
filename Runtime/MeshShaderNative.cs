@@ -189,6 +189,49 @@ namespace HuskyLibs.Rendering.MeshShader
 
         public static int hizEventId => s_HiZEventId;
 
+        // ---- 모아서 준비 (2026-12-25, MeshletPrepare) ----
+        [DllImport(k_Dll)] static extern int HMS_GetPrepareEventId();
+        [DllImport(k_Dll)] static extern int HMS_SupportsPrepare();
+        [DllImport(k_Dll)] static extern void HMS_GetPrepareInfo(out ulong prepared, out ulong consumed, out uint buffers, out ulong bytes);
+        static int s_PrepareSupport; // 0 = 모름, 1 = 지원, -1 = 미지원 (예전 DLL / 파이프라인 실패)
+        static int s_PrepareEventId;
+
+        /// <summary>Indirect 드로우를 패스 앞에서 한꺼번에 컬링할 수 있는가. 예전 DLL 이면 false (드로우마다 컬링).</summary>
+        public static bool supportsPrepare
+        {
+            get
+            {
+                if (!s_Loaded)
+                    return false;
+                if (s_PrepareSupport == 0)
+                {
+                    try
+                    {
+                        s_PrepareEventId = HMS_GetPrepareEventId();
+                        s_PrepareSupport = HMS_SupportsPrepare() != 0 ? 1 : -1;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        s_PrepareSupport = -1;
+                    }
+                }
+                return s_PrepareSupport > 0;
+            }
+        }
+
+        internal static int prepareEventId => s_PrepareEventId;
+
+        /// <summary>진단: 모아서 준비한 드로우 수 / 그 결과로 그린 드로우 수 (누적), 지금 잡아 둔 버퍼 수 / 바이트. 예전 DLL 이면 false.</summary>
+        public static bool TryGetPrepareInfo(out ulong prepared, out ulong consumed, out uint buffers, out ulong bytes)
+        {
+            prepared = consumed = bytes = 0;
+            buffers = 0;
+            if (!supportsPrepare)
+                return false;
+            HMS_GetPrepareInfo(out prepared, out consumed, out buffers, out bytes);
+            return true;
+        }
+
         // ---- 추가 라이트 (점 / 스폿) 그림자 드리우기 (2026-11-27) ----
         [DllImport(k_Dll)] static extern int HMS_SupportsPunctualShadows();
         static int s_PunctualShadowSupport; // 0 = 모름, 1 = 지원, -1 = 미지원 (예전 DLL)

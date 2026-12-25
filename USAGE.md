@@ -74,7 +74,7 @@ public class SpawnMeshlet : MonoBehaviour
 
 **수천 개를 한 컴포넌트로 그릴 때:** `Instancing` 을 켭니다.
 
-- **Indirect** 를 권합니다. GPU 가 보이는 인스턴스만 골라 그리고, HiZ 컬링 (6장) 도 인스턴스 단위로 됩니다.
+- **Indirect** 를 권합니다. GPU 가 보이는 인스턴스만 골라 그리고, HiZ 컬링 (6장) 도 인스턴스 단위로 됩니다. Indirect 렌더러가 여러 개여도 컬링은 패스 앞에서 한꺼번에 합니다.
 - **Direct** 는 모든 인스턴스를 GPU 에서 검사합니다. 인스턴스가 적거나 거의 다 보일 때 쓸 수 있습니다.
 - `Instance Source` 가 Grid 면 격자로 놓고, Matrices 면 코드로 위치를 줍니다. 위치는 이 렌더러의 로컬 좌표입니다.
 
@@ -143,6 +143,7 @@ HDR, 후처리, MSAA 를 모두 끈 Forward 카메라처럼 URP 가 화면에 �
 |---|---|---|
 | `MeshletHiZ.enabled` | true | HiZ 컬링 전체를 끕니다 |
 | `MeshletHiZ.meshletCulling` | true | 인스턴스 단위로만 거릅니다 |
+| `MeshletPrepare.enabled` | true | Indirect 렌더러들을 패스 앞에서 한꺼번에 컬링하지 않고 드로우마다 컬링합니다 (그림은 같고, 렌더러가 많으면 느립니다) |
 | `MeshletGBuffer.enabled` | true | Deferred 카메라에서도 모두 Forward 로 그립니다 |
 | `MeshletBatcher.enabled` | true | 렌더러를 묶지 않습니다 |
 | `MeshletUrpFeatures.screenSpaceReflection` | true | meshlet 을 SSR 에 넣지 않습니다 |

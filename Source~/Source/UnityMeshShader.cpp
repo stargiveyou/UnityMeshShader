@@ -18,6 +18,7 @@
 //                 플러그인 소유 컬링 버퍼에 압축 → 카운터를 args Y 로 복사 → ExecuteIndirect(DISPATCH_MESH).
 //                 LOD 청크 모드 (M8-4, 2026-11-27, DrawData lodFlags LOD_FLAG_CHUNKS): 서브메시마다 CSCullLodChunks → CSLodChunkArgs 가
 //                 컬링 버퍼의 작업 영역 (인스턴스 목록 뒤) 에 (인스턴스 슬롯, 청크) 목록과 인자를 쓰고 그 인자로 ExecuteIndirect.
+//      모아서 준비 (2026-12-25, kEventPrepare): 위의 컬링을 드로우마다 하지 않고, 같은 단계의 렌더러들 것을 첫 드로우 앞에서 한꺼번에 한다 (PrepareDraws).
 //      GPU 가 쓰는 버퍼(컬링/args)는 플러그인 소유 (Unity 버퍼에 쓰기 + 상태 요청을 섞으면 크래시했던 2026-11-25 교훈).
 //  - 동적 인스턴스 버퍼 (2026-11-26 7번, kEventInstances): 인스턴스 버퍼도 플러그인 소유 (drawFlags kDrawFlagInstanceHandle → instances = 핸들).
 //      메인 스레드 미러 (Auto: 사용자 인덱스 → 행렬식 부호 정렬 슬롯 + 이전 변환 자동 / Explicit: 배칭 그룹) → HMS_FlushInstances 가
@@ -53,6 +54,7 @@
 //  kEventMeshlet : Unity Mesh → meshlet 렌더링 + 디버그 뷰 + 머티리얼 + 인스턴싱 (MeshletDrawParams)
 //  kEventInstances : 동적 인스턴스 버퍼 업로드 / 해제 (InstanceEventParams)
 //  kEventHiZ     : 카메라 깊이 → HiZ (HiZEventParams)
+//  kEventPrepare : 한 단계의 Indirect 드로우를 한꺼번에 컬링 (MeshletDrawParams 사본의 연결 리스트)
 
 #ifndef NOMINMAX
 #define NOMINMAX // windows.h 의 min/max 매크로가 std::min/std::max 를 가리지 않게
@@ -73,6 +75,7 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <tuple>
@@ -98,6 +101,7 @@ constexpr int kEventCubes = 0x48530001;   // 'HS' + 1
 constexpr int kEventMeshlet = 0x48530002; // 'HS' + 2
 constexpr int kEventInstances = 0x48530003; // 'HS' + 3: 동적 인스턴스 버퍼 업로드 / 해제 (InstanceEventParams, 2026-11-26 7번)
 constexpr int kEventHiZ = 0x48530004;       // 'HS' + 4: 카메라 깊이 → HiZ (HiZEventParams, 2026-11-27)
+constexpr int kEventPrepare = 0x48530005;   // 'HS' + 5: 한 패스의 Indirect 드로우를 모아서 컬링 (이어진 MeshletDrawParams 사본들, 2026-12-25)
 
 constexpr UINT kCubeConstantCount = 28;
 constexpr UINT kMeshletConstantCount = 40;   // MeshletRender.hlsl Constants (b0)
@@ -163,6 +167,8 @@ constexpr UINT kDrawDataMaterialFlagsOffset = 92;
 constexpr uint32_t kMatAlphaToCoverage = 0x1000000u; // MeshletRender.hlsl MAT_ALPHA_TO_COVERAGE
 constexpr UINT kDrawDataHiZViewProjOffset = 240;
 constexpr UINT kDrawDataHiZInfoOffset = 504;
+constexpr UINT kDrawDataCullListBaseOffset = 700;   // 컬링 버퍼 안 이 배치의 보이는 목록 시작 (2026-12-25)
+static_assert(kDrawDataCullListBaseOffset + 4 == kDrawDataSize, "cullListBase is the last DrawData field");
 constexpr uint32_t kHiZTest = 1;   // MeshletRender.hlsl HIZ_TEST
 constexpr uint32_t kHiZDefer = 2;  // HIZ_DEFER
 constexpr uint32_t kHiZPost = 4;   // HIZ_POST
@@ -232,7 +238,15 @@ constexpr uint32_t kDbgDummyCompute = 2;     // Indirect 가 아닌 드로우에
 constexpr uint32_t kDbgGlobalBarrier = 4;    // 이벤트 앞뒤에 전역 UAV + aliasing 배리어
 constexpr uint32_t kDbgDrawBarriers = 16;    // 통계 버퍼 (통계를 안 모아도) 와 인스턴스 버퍼를 드로우마다 전환 (2026-12-24 전의 방식, 비교용 — 인스턴스 업로드가 없는 프레임에서만)
 constexpr uint32_t kDbgCullEveryDraw = 8;    // Indirect 의 모든 서브메시 드로우에서 컬링 CS 실행 (결과 재사용 없음)
+constexpr uint32_t kDbgAny = kDbgIndirectAsDirect | kDbgDummyCompute | kDbgGlobalBarrier | kDbgDrawBarriers | kDbgCullEveryDraw; // 하나라도 켜면 모아서 준비하지 않는다
 constexpr uint32_t kCullFlagRunCull = 1;     // 이 이벤트에서 배치의 인스턴스 컬링 CS 를 먼저 실행 (배치의 첫 서브메시)
+constexpr uint32_t kCullFlagIdShift = 8;     // cullFlags bit8-31 = 모아서 준비한 드로우의 번호 (C# MeshletPrepare, 0 = 드로우가 스스로 컬링)
+// 모아서 준비 (kEventPrepare): 패스마다 버퍼 1개를 그 패스의 드로우들이 나눠 쓴다
+constexpr UINT64 kPrepareWorkBudget = 1u << 22;     // 패스마다 LOD 청크 작업 항목 수 합 (32 MB). 넘으면 드로우마다 비율대로 줄이고, 그래도 넘친 드로우는 평평한 LOD 판정으로
+constexpr UINT64 kPrepareMaxSize = 1ull << 28;      // 패스마다 uint 개수 (1 GB) — 넘으면 준비하지 않고 드로우마다 컬링한다
+constexpr UINT64 kPrepareArenaAlign = 16384;        // uint 개수 (64 KB = 커밋 리소스 단위)
+constexpr UINT64 kPrepareArenaIdleFrames = 120;     // 이만큼 쓰지 않은 버퍼는 해제
+constexpr UINT kPrepareEntryUints = 4;              // MeshletRender.hlsl CSPrepareClear / CSPrepareArgs 의 표 항목
 // 색 패스 처리량 진단 (HMS_SetPerfDiag, 2026-12-02, Shaders/MeshletPerfDiag.hlsl — Tests/msBottleneckDiag.cs). 색 종류 PSO 의 셰이더만 바꾼다
 constexpr int kPerfDiagNone = 0;
 constexpr int kPerfDiagCheapPs = 1;          // MS 그대로, PS 는 입력을 전부 읽고 거의 상수 색
@@ -316,6 +330,17 @@ constexpr UINT kRootCullOut = 4;   // u1 root UAV (2 DWORD)
 constexpr UINT kRootShadowReceiver = 5; // b2 root CBV (2 DWORD) 그림자 받기 상수 (2026-11-26 M3-2)
 constexpr UINT kRootParamCount = 6; // 공통 파라미터 수. 루트 SRV 는 그 뒤에 레지스터 순서로 붙는다
 constexpr UINT kNoRootParam = ~0u;
+
+// 모아서 준비하는 컴퓨트 루트 시그니처 (53 DWORD)
+constexpr UINT kPrepareRootConstants = 0; // b0 (40)
+constexpr UINT kPrepareRootDrawData = 1;  // b1
+constexpr UINT kPrepareRootInstances = 2; // t10
+constexpr UINT kPrepareRootInput = 3;     // t11: 표 (CSPrepare*) 또는 1차의 보류 목록 (2차 컬링)
+constexpr UINT kPrepareRootLods = 4;      // t16
+constexpr UINT kPrepareRootStats = 5;     // u0
+constexpr UINT kPrepareRootOut = 6;       // u1
+constexpr UINT kPrepareRootHiZ = 7;       // t17 테이블
+constexpr UINT kPrepareRootCount = 8;
 
 // 바인딩 레이아웃: bit i = t(i) 를 루트 SRV 로 바인딩 (나머지는 SRV 테이블의 같은 오프셋 칸). 테이블 내용은 레이아웃과 무관하게
 // 항상 t0..t12 전부 기록한다. 텍스처 t5..t9, t12 는 루트 SRV 가 될 수 없다. 진단용 HMS_SetBindingLayout 으로 실행 중 전환해
@@ -408,7 +433,7 @@ struct MeshletDrawParams
     uint32_t instancingMode;   // kInstancingOff / Direct / Indirect
     uint32_t instanceCount;    // 배치의 인스턴스 수 (Direct: DispatchMesh Y, Indirect: 컬링 CS 스레드 수)
     uint32_t cullHandle;       // Indirect: HMS_CreateCullBuffer 핸들
-    uint32_t cullFlags;        // kCullFlagRunCull
+    uint32_t cullFlags;        // kCullFlagRunCull | 모아서 준비한 드로우의 번호 << kCullFlagIdShift
     uint32_t passKind;         // kPassColor / kPassMotion / kPassShadow / kPassDepthNormals / kPassGBuffer
     uint32_t drawFlags;        // kDrawFlagReceiveShadows (예전 paramsPad)
     uint32_t constants[kMeshletConstantCount]; // MeshletRender.hlsl Constants (b0)
@@ -525,6 +550,7 @@ static_assert(sizeof(InstanceBufferInfo) == 48, "InstanceBufferInfo layout must 
 constexpr UINT kConstInstanceOffset = 32;
 constexpr UINT kConstInstanceCount = 33;
 constexpr UINT kConstCullBatch = 34;
+constexpr UINT kConstMeshletOffset = 29;    // Constants.meshletOffset
 constexpr UINT kConstFlags = 30;            // Constants.flags
 constexpr uint32_t kShaderFlagIndirect = 0x40; // MeshletRender.hlsl FLAG_INDIRECT
 
@@ -593,6 +619,41 @@ D3D12_BLEND_OP ToD3D12BlendOp(uint32_t unityOp)
     }
 }
 
+// 보류 meshlet 목록 버퍼 안 드로우 하나의 영역
+struct HiZListRegion { UINT base = 0, capacity = 0; };
+
+// 드로우가 HiZ 를 쓰는 방법 (ResolveHiZ)
+struct HiZUse
+{
+    uint32_t flags = 0;            // kHiZ* (셰이더 플래그)
+    uint32_t info[2] = {0, 0};     // DrawData.hizInfo
+    float    viewProj[16] = {};    // texture 를 만든 깊이의 viewProj
+    ComPtr<ID3D12Resource> texture; // kHiZTest 일 때만
+};
+
+// 모아서 준비 (2026-12-25, PrepareDraws). 패스마다 DEFAULT 버퍼 1개: 인스턴스 목록 / 개수 / 청크 작업 목록 / 인자, 또는 보류 meshlet 목록들.
+// 마지막으로 쓴 프레임이 지나고 (ExecuteCommandLists 가 끝나 COMMON 으로 decay) 아무도 들고 있지 않으면 다시 쓴다
+struct PrepareArena
+{
+    ComPtr<ID3D12Resource> resource;
+    UINT64 size = 0;               // uint 개수
+    UINT64 usedFence = 0;          // 마지막으로 쓴 프레임의 펜스 값
+};
+
+// PrepareDraws 가 드로우에 넘기는 것 (번호 = MeshletDrawParams.cullFlags >> kCullFlagIdShift)
+struct PreparedDraw
+{
+    std::shared_ptr<PrepareArena> arena;   // 컬링 결과 + 인자 (Indirect). null = 인스턴스 컬링이 없는 드로우
+    std::shared_ptr<PrepareArena> list;    // 보류 meshlet 목록 (1차: AS 가 쓴다, 2차: 인자 + 항목)
+    HiZListRegion region;                  // list 안의 영역
+    HiZUse   hiz;
+    uint32_t args = 0;                     // arena 안 [인자 3, 개수 1, 청크 작업 항목] 의 시작 (uint)
+    uint32_t listBase = 0;                 // arena 안 보이는 인스턴스 목록의 시작
+    uint32_t workCapacity = 0;             // 청크 작업 항목 수 (0 = 청크 모드 아님)
+    bool     statsBegun = false;           // 통계 슬롯을 이미 0 으로 지웠다
+    UINT64   fence = 0;                    // 준비한 프레임
+};
+
 struct State
 {
     IUnityInterfaces*      interfaces = nullptr;
@@ -656,12 +717,19 @@ struct State
     ComPtr<ID3D12CommandSignature>  dispatchMeshSig;  // {DISPATCH_MESH}
     ComPtr<ID3D12Resource>          argsBuffer;       // DEFAULT, kRingSlots × 16 B (드로우 슬롯과 같은 인덱스)
     // workCapacity (M8-4): 인스턴스 목록 뒤의 LOD 청크 작업 영역 [인자 3 + 개수 1 + 항목 2 × workCapacity] (0 = 없음)
+    // resource 는 드로우가 스스로 컬링할 때 (모아서 준비하지 않은 드로우) 처음 만든다
     struct CullBuffer { ComPtr<ID3D12Resource> resource; UINT capacity = 0; UINT workCapacity = 0; };
     std::mutex                      cullMutex;
     std::map<int, CullBuffer>       cullBuffers;      // 핸들 → 버퍼 ((kCullHeader + capacity + 4 + 2 × workCapacity) × 4 B, UAV)
     struct PendingRelease { ComPtr<ID3D12Resource> resource; UINT64 fence; };
     std::vector<PendingRelease>     cullReleases;     // 프레임 펜스가 지나면 해제
     int                             nextCullHandle = 1;
+
+    // 모아서 준비 (2026-12-25, kEventPrepare). 자체 컴퓨트 루트 시그니처 (kPrepareRoot*), PSO 는 없으면 드로우마다 컬링한다
+    ComPtr<ID3D12RootSignature>     prepareRootSignature;
+    ComPtr<ID3D12PipelineState>     prepareClearPso, prepareCullPso, prepareCullSourcePso, prepareChunkPso, prepareArgsPso;
+    std::vector<std::shared_ptr<PrepareArena>> prepareArenas; // cullMutex
+    std::map<uint32_t, PreparedDraw> preparedDraws;           // 번호 → 준비된 드로우 (cullMutex, 드로우가 꺼내 간다)
 
     // 동적 인스턴스 버퍼 (2026-11-26 7번). 메인 스레드 미러(설정·정렬·더티 추적) → Flush 가 바뀐 범위를 대기 업로드로 복사 →
     // 렌더 스레드 kEventInstances 가 업로드 링에 쓰고 CopyBufferRegion. GPU 버퍼는 플러그인 소유 (COMMON 에서 시작해 COMMON 으로 끝낸다).
@@ -728,13 +796,20 @@ struct State
         float    viewProj[16] = {};       // 마지막 빌드 깊이의 viewProj
         uint64_t builds = 0;
         // 보류 meshlet 목록 (렌더 스레드 드로우만). 이벤트마다 COMMON → ... → COMMON
-        struct ListRegion { UINT base = 0, capacity = 0; };
+        using ListRegion = HiZListRegion;
         ComPtr<ID3D12Resource> list;
         UINT64   listSize = 0;            // uint 개수
         UINT64   listUsed = 0;            // listSeq 에서 나눠 준 양
         UINT64   listWanted = 0;          // listSeq 에서 요청한 양 (다음 프레임의 크기)
         uint32_t listSeq = 0;             // 아래 영역들의 프레임 (MeshletDrawParams.hizSeq)
         std::map<uint32_t, ListRegion> listRegions; // 목록 번호 → 영역
+        // 모아서 준비한 1차 (2026-12-25): 2차가 찾아 쓴다
+        struct PreparedList { std::shared_ptr<PrepareArena> arena; ListRegion region; };
+        struct Deferral { std::shared_ptr<PrepareArena> arena; uint32_t counter = 0, listBase = 0; }; // 보류 인스턴스 수 / 목록의 위치
+        uint32_t preparedSeq = 0;         // 아래 둘의 프레임 (MeshletDrawParams.hizSeq)
+        UINT64   preparedFence = 0;
+        std::map<uint32_t, PreparedList> preparedLists;                       // 목록 번호 →
+        std::map<std::pair<uint32_t, uint32_t>, Deferral> preparedDeferrals;  // (cullHandle, cullBatch) →
     };
     std::mutex                      hizMutex;
     std::map<int, HiZ>              hizs;
@@ -749,6 +824,7 @@ struct State
     std::atomic<bool>     ready{false};
     std::atomic<uint64_t> drawCount{0};
     std::atomic<uint64_t> meshletDrawCount{0};
+    std::atomic<uint64_t> preparedCount{0}, preparedConsumed{0}; // HMS_GetPrepareInfo
     std::atomic<uint64_t> failCount{0};
 
     // 스레드 진단 (HMS_GetThreadStats)
@@ -1461,6 +1537,7 @@ void InitializeDevice()
     g.d3d12->ConfigureEvent(kEventMeshlet, &config);
     g.d3d12->ConfigureEvent(kEventInstances, &config);
     g.d3d12->ConfigureEvent(kEventHiZ, &config);
+    g.d3d12->ConfigureEvent(kEventPrepare, &config);
 
     ID3D12Device* device = g.d3d12->GetDevice();
     if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&g.device))))
@@ -1747,6 +1824,45 @@ void InitializeDevice()
         }
     }
 
+    // 모아서 준비 (2026-12-25). 실패하면 드로우마다 컬링한다 (HMS_SupportsPrepare = 0)
+    if (g.dispatchMeshSig)
+    {
+        D3D12_DESCRIPTOR_RANGE hizRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, kTableHiZ, 0, 0};
+        D3D12_ROOT_PARAMETER pp[kPrepareRootCount]{};
+        pp[kPrepareRootConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        pp[kPrepareRootConstants].Constants = {0, 0, kMeshletConstantCount};
+        auto descriptor = [&](UINT i, D3D12_ROOT_PARAMETER_TYPE type, UINT reg) {
+            pp[i].ParameterType = type;
+            pp[i].Descriptor = {reg, 0};
+        };
+        descriptor(kPrepareRootDrawData, D3D12_ROOT_PARAMETER_TYPE_CBV, 1);
+        descriptor(kPrepareRootInstances, D3D12_ROOT_PARAMETER_TYPE_SRV, kTableInstances);
+        descriptor(kPrepareRootInput, D3D12_ROOT_PARAMETER_TYPE_SRV, kTableCullIn);
+        descriptor(kPrepareRootLods, D3D12_ROOT_PARAMETER_TYPE_SRV, kTableLod);
+        descriptor(kPrepareRootStats, D3D12_ROOT_PARAMETER_TYPE_UAV, 0);
+        descriptor(kPrepareRootOut, D3D12_ROOT_PARAMETER_TYPE_UAV, 1);
+        pp[kPrepareRootHiZ].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        pp[kPrepareRootHiZ].DescriptorTable = {1, &hizRange};
+        for (auto& prm : pp)
+            prm.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        bool ok = CreateRootSignature(pp, kPrepareRootCount, g.prepareRootSignature, "prepare");
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cs{};
+        cs.pRootSignature = g.prepareRootSignature.Get();
+        auto make = [&](const void* code, size_t size, ComPtr<ID3D12PipelineState>& out, const wchar_t* name) {
+            cs.CS = {code, size};
+            ok = ok && SUCCEEDED(g.device->CreateComputePipelineState(&cs, IID_PPV_ARGS(&out)));
+            if (ok)
+                out->SetName(name);
+        };
+        make(g_CSPrepareClear, sizeof(g_CSPrepareClear), g.prepareClearPso, L"UnityMeshShader Prepare Clear PSO");
+        make(g_CSCullInstances, sizeof(g_CSCullInstances), g.prepareCullPso, L"UnityMeshShader Prepare Cull PSO");
+        make(g_CSCullInstancesSource, sizeof(g_CSCullInstancesSource), g.prepareCullSourcePso, L"UnityMeshShader Prepare Cull Deferred PSO");
+        make(g_CSCullLodChunks, sizeof(g_CSCullLodChunks), g.prepareChunkPso, L"UnityMeshShader Prepare LodChunks PSO");
+        make(g_CSPrepareArgs, sizeof(g_CSPrepareArgs), g.prepareArgsPso, L"UnityMeshShader Prepare Args PSO"); // 마지막: 이것이 있으면 모두 있다
+        if (!ok)
+            g.prepareArgsPso.Reset();
+    }
+
     // HiZ 빌드 (2026-11-27): 자체 컴퓨트 루트 시그니처 [0] b0 상수 8 DW [1] 테이블 t0 (깊이) [2] 테이블 u0..u1 (이전 mip, 이번 mip).
     // 실패해도 나머지는 동작한다 (HMS_SupportsHiZ = 0 → C# 이 HiZ 를 쓰지 않음).
     {
@@ -1811,6 +1927,8 @@ void ShutdownDevice()
         std::lock_guard<std::mutex> lock(g.cullMutex);
         g.cullBuffers.clear();
         g.cullReleases.clear();
+        g.preparedDraws.clear();
+        g.prepareArenas.clear();
     }
     {
         // HiZ 는 핸들을 남긴다 (C# 이 들고 있음) — 텍스처만 버리고 다음 빌드에서 새로 만든다
@@ -1819,6 +1937,12 @@ void ShutdownDevice()
             kv.second = State::HiZ{};
         g.hizReleases.clear();
     }
+    g.prepareClearPso.Reset();
+    g.prepareCullPso.Reset();
+    g.prepareCullSourcePso.Reset();
+    g.prepareChunkPso.Reset();
+    g.prepareArgsPso.Reset();
+    g.prepareRootSignature.Reset();
     g.hizDepthPso.Reset();
     g.hizDepthMsPso.Reset();
     g.hizReducePso.Reset();
@@ -2323,7 +2447,32 @@ void WriteBufferSrv(ID3D12Resource* buffer, UINT stride, D3D12_CPU_DESCRIPTOR_HA
     g.device->CreateShaderResourceView(buffer, &desc, dst);
 }
 
+// 플러그인만 쓰는 DEFAULT UAV 버퍼 (uint size 개, COMMON). 실패하면 null
+ComPtr<ID3D12Resource> CreateUavBuffer(UINT64 size, const wchar_t* name)
+{
+    D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = size * 4;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc = {1, 0};
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ComPtr<ID3D12Resource> resource;
+    const HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+    if (FAILED(hr))
+    {
+        SetError("UAV buffer creation failed (%llu bytes) hr=0x%08X", (unsigned long long)(size * 4), unsigned(hr));
+        return nullptr;
+    }
+    resource->SetName(name);
+    return resource;
+}
+
 // 컬링 버퍼 조회. 이벤트 동안 ComPtr 로 참조를 유지한다 (C# 이 그 사이 해제해도 지연 해제 목록이 GPU 사용을 보호).
+// 버퍼는 여기서 처음 만든다 — 모아서 준비하는 드로우만 있는 렌더러는 쓰지 않는다 (2026-12-25).
 // released = 이미 해제된 핸들 (C# 이 해제하기 전에 기록된 이벤트가 늦게 실행된 경우 — 조용히 건너뛴다)
 ComPtr<ID3D12Resource> FindCullBuffer(uint32_t handle, UINT& capacity, UINT& workCapacity, bool& released)
 {
@@ -2336,6 +2485,9 @@ ComPtr<ID3D12Resource> FindCullBuffer(uint32_t handle, UINT& capacity, UINT& wor
     }
     capacity = it->second.capacity;
     workCapacity = it->second.workCapacity;
+    if (!it->second.resource)
+        it->second.resource = CreateUavBuffer(UINT64(kCullHeader) + 2ull * capacity + (workCapacity > 0 ? 4ull + 2ull * workCapacity : 0ull),
+                                              L"UnityMeshShader Instance Cull Buffer");
     return it->second.resource;
 }
 
@@ -2366,28 +2518,13 @@ bool AcquireHiZList(State::HiZ& h, uint32_t seq, uint32_t id, UINT64 items, ComP
         if (h.listWanted > h.listSize && h.listSize < kHiZListMaxSize)
         {
             const UINT64 size = std::min(h.listWanted + h.listWanted / 4, kHiZListMaxSize);
-            D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
-            D3D12_RESOURCE_DESC desc{};
-            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            desc.Width = size * 4;
-            desc.Height = 1;
-            desc.DepthOrArraySize = 1;
-            desc.MipLevels = 1;
-            desc.SampleDesc = {1, 0};
-            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            ComPtr<ID3D12Resource> created;
-            const HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&created));
-            if (SUCCEEDED(hr))
+            if (ComPtr<ID3D12Resource> created = CreateUavBuffer(size, L"UnityMeshShader HiZ Meshlet List"))
             {
-                created->SetName(L"UnityMeshShader HiZ Meshlet List");
                 if (h.list)
                     g.hizReleases.push_back({h.list, g.d3d12->GetNextFrameFenceValue() + 2});
                 h.list = created;
                 h.listSize = size;
             }
-            else
-                SetError("HiZ meshlet list creation failed (%llu bytes) hr=0x%08X", (unsigned long long)(size * 4), unsigned(hr));
         }
         h.listSeq = seq;
         h.listUsed = h.listWanted = 0;
@@ -2835,8 +2972,608 @@ State::InstanceMirror* FindMirror(int handle, int requiredMode = -1)
     return &it->second;
 }
 
+// ---------------------------------------------------------------------------
+// HiZ 사용 방법과 모아서 준비 (2026-12-25)
+// ---------------------------------------------------------------------------
+
+// 드로우의 HiZ 셰이더 플래그와 바인딩할 HiZ 를 정한다. 인스턴스 판정 / 보류 (Main 의 kHiZDefer, Post) 는 Indirect 만,
+// meshlet 판정 (보류 meshlet 목록, Test) 은 모든 드로우. 반환 false = 그릴 것이 없다. List 의 영역은 부르는 쪽이 찾는다
+bool ResolveHiZ(const MeshletDrawParams* p, uint32_t mode, bool indirect, bool lists, HiZUse& use)
+{
+    if (mode > kHiZModeList || (mode == kHiZModePost && !indirect))
+        return false; // 모르는 모드 / 인스턴스 보류 목록이 없는 2차: 1차가 이미 다 그렸다
+    if (mode == kHiZModeNone)
+        return true;
+    std::lock_guard<std::mutex> lock(g.hizMutex);
+    auto it = g.hizs.find(int(p->hizHandle));
+    const State::HiZ* h = it != g.hizs.end() && it->second.valid && it->second.texture ? &it->second : nullptr;
+    const bool current = h && h->seq == p->hizSeq; // 이번 프레임 빌드 (2차 / 판정만은 C.viewProj 로 읽는다)
+    if (mode == kHiZModeList)
+        use.flags = kHiZList | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
+    else if (mode == kHiZModeMain && h)
+        use.flags = kHiZTest | (indirect ? kHiZDefer : 0u) |
+                    ((p->hizMode >> kHiZListIdShift) != 0 && lists ? kHiZDeferMeshlet : 0u); // 목록 자리는 부르는 쪽이 (없으면 DropHiZList)
+    else if (mode == kHiZModePost)
+        use.flags = kHiZPost | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
+    else if (mode == kHiZModeTest && current)
+        use.flags = kHiZTest;
+    if (use.flags == kHiZTest && mode == kHiZModeMain)
+        use.flags = 0; // Direct / 끔의 1차는 보류 meshlet 목록이 있어야만 이전 HiZ 로 판정한다
+    if ((use.flags & kHiZTest) != 0)
+    {
+        use.texture = h->texture;
+        use.info[0] = h->width | (h->height << 16);
+        use.info[1] = h->mips;
+        std::memcpy(use.viewProj, h->viewProj, sizeof(use.viewProj));
+    }
+    return true;
+}
+
+// 보류 meshlet 목록의 자리를 못 얻었다: meshlet 판정 없이. Direct / 끔은 판정할 것이 남지 않는다
+void DropHiZList(HiZUse& use, bool indirect)
+{
+    use.flags = indirect ? use.flags & ~kHiZDeferMeshlet : 0u;
+}
+
+// DrawData 사본에 HiZ 값을 쓴다. hizInfo 는 항상 플러그인 값 (C# 은 0), 1차는 이전 프레임 HiZ 의 viewProj 를 nonJitteredViewProj 자리에 (색 패스는 그 필드를 안 쓴다)
+void WriteHiZDrawData(uint8_t* drawData, const HiZUse& use)
+{
+    const uint32_t info[2] = {use.info[0], use.info[1] | (use.flags << 8)};
+    std::memcpy(drawData + kDrawDataHiZInfoOffset, info, sizeof(info));
+    if ((use.flags & (kHiZDefer | kHiZDeferMeshlet)) != 0)
+        std::memcpy(drawData + kDrawDataHiZViewProjOffset, use.viewProj, sizeof(use.viewProj));
+}
+
+// 1차 드로우의 보류 meshlet 목록 용량: AS 그룹마다 항목 1개 (그룹 = 청크 또는 meshlet 32 개)
+UINT64 HiZListItems(const MeshletDrawParams* p, uint32_t chunkCount)
+{
+    const UINT64 groups = chunkCount > 0 ? chunkCount : p->dispatchGroups;
+    const UINT64 instances = p->instancingMode == kInstancingOff ? 1 : p->instanceCount;
+    return std::min<UINT64>(groups * instances, g.hizListLimit.load(std::memory_order_relaxed));
+}
+
+// LOD 청크 컬링을 쓰는 드로우의 청크 수 (0 = 평평한 LOD 판정 / LOD 없음)
+uint32_t LodChunkCount(const MeshletDrawParams* p)
+{
+    uint32_t flags, count;
+    std::memcpy(&flags, p->drawData + kDrawDataLodFlagsOffset, 4);
+    std::memcpy(&count, p->drawData + kDrawDataLodChunkCountOffset, 4);
+    return (flags & kLodFlagChunks) != 0 && p->lods ? count : 0;
+}
+
+// 드로우를 위해 준비된 것을 꺼낸다 (한 번만). 준비되지 않았으면 false
+bool TakePrepared(const MeshletDrawParams* p, PreparedDraw& out)
+{
+    const uint32_t id = p->cullFlags >> kCullFlagIdShift;
+    if (id == 0)
+        return false;
+    std::lock_guard<std::mutex> lock(g.cullMutex);
+    auto it = g.preparedDraws.find(id);
+    if (it == g.preparedDraws.end())
+        return false;
+    out = std::move(it->second);
+    g.preparedDraws.erase(it);
+    const UINT64 fence = g.d3d12->GetNextFrameFenceValue();
+    for (PrepareArena* arena : {out.arena.get(), out.list.get()})
+        if (arena)
+            arena->usedFence = fence;
+    g.preparedConsumed.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+// 오래된 준비 (드로우가 실행되지 않은 것) 와 오래 쓰지 않은 버퍼를 놓는다
+void PurgePrepared(UINT64 nextFence)
+{
+    {
+        std::lock_guard<std::mutex> lock(g.hizMutex);
+        for (auto& kv : g.hizs)
+        {
+            State::HiZ& h = kv.second;
+            if (h.preparedFence + 1 < nextFence)
+            {
+                h.preparedLists.clear();
+                h.preparedDeferrals.clear();
+            }
+        }
+    }
+    const UINT64 completed = CompletedFrameFence();
+    std::lock_guard<std::mutex> lock(g.cullMutex);
+    for (auto it = g.preparedDraws.begin(); it != g.preparedDraws.end();)
+        it = it->second.fence + 1 < nextFence ? g.preparedDraws.erase(it) : std::next(it);
+    auto& v = g.prepareArenas;
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const std::shared_ptr<PrepareArena>& a) {
+                return a.use_count() == 1 && a->usedFence <= completed && a->usedFence + kPrepareArenaIdleFrames < nextFence;
+            }), v.end());
+}
+
+// 이번 프레임에 아직 쓰지 않은 버퍼 (상태 = COMMON 이 확실하다) 중 가장 작은 것, 없으면 새로 만든다
+std::shared_ptr<PrepareArena> AcquireArena(UINT64 size, UINT64 nextFence, const wchar_t* name)
+{
+    std::lock_guard<std::mutex> lock(g.cullMutex);
+    std::shared_ptr<PrepareArena> best;
+    for (const auto& a : g.prepareArenas)
+        if (a.use_count() == 1 && a->usedFence < nextFence && a->size >= size && a->size / 4 <= size + kPrepareArenaAlign && (!best || a->size < best->size))
+            best = a;
+    if (!best)
+    {
+        best = std::make_shared<PrepareArena>();
+        best->size = (size + size / 4 + kPrepareArenaAlign - 1) / kPrepareArenaAlign * kPrepareArenaAlign;
+        best->resource = CreateUavBuffer(best->size, name);
+        if (!best->resource)
+            return nullptr;
+        g.prepareArenas.push_back(best);
+    }
+    best->usedFence = nextFence;
+    return best;
+}
+
+// 한 패스 (여러 렌더러) 의 Indirect 드로우를 그리기 전에 한꺼번에 컬링한다 (2026-12-25). 드로우마다 하면 컴퓨트 / 복사 / 상태 전환이 드로우 사이에 끼어
+// GPU 가 매번 앞 드로우가 끝나기를 기다린다 (렌더러 40 × 25 인스턴스에서 드로우 하나에 100 µs 넘게). 여기서는 단계마다 배리어 하나:
+//   0 으로 → 인스턴스 컬링 (배치마다) → LOD 청크 컬링 (드로우마다) → 인자 (한 번) → 버퍼를 읽기 상태로. 드로우는 ExecuteIndirect 만 한다.
+// 드로우 = MeshletDrawParams 사본의 연결 리스트 (사본의 colorBuffer = 다음 사본). 셰이더 결과는 드로우마다 컬링할 때와 같다.
+// 검사에 걸린 드로우는 빼고 (DrawMeshlets 가 같은 검사에서 알리고 건너뛴다), 버퍼를 못 만들면 전부 드로우마다 컬링한다.
+void PrepareDraws(const MeshletDrawParams* first)
+{
+    const UINT64 nextFence = g.d3d12->GetNextFrameFenceValue();
+    PurgePrepared(nextFence);
+    if (!g.prepareArgsPso || (g.debugFlags.load(std::memory_order_relaxed) & kDbgAny) != 0)
+        return;
+
+    struct Job // 배치 하나의 인스턴스 컬링 (배치의 서브메시 드로우들이 결과를 나눠 쓴다)
+    {
+        const MeshletDrawParams* p;
+        ComPtr<ID3D12Resource> instances;
+        HiZUse   hiz;
+        State::HiZ::Deferral source;   // 2차: 1차의 보류 목록
+        uint32_t counter = 0, listBase = 0;
+        D3D12_GPU_VIRTUAL_ADDRESS drawData = 0;
+    };
+    struct Item // 드로우 하나
+    {
+        const MeshletDrawParams* p;
+        HiZUse   hiz;
+        int      job = -1;             // 없으면 인스턴스 컬링이 없는 드로우 (보류 meshlet 목록만)
+        uint32_t chunkCount = 0, args = 0, workCapacity = 0;
+        std::shared_ptr<PrepareArena> list;
+        HiZListRegion region;
+        bool     listDraw = false;
+        D3D12_GPU_VIRTUAL_ADDRESS drawData = 0;
+    };
+    std::vector<Job> jobs;
+    std::vector<Item> items;
+    std::map<std::pair<uint32_t, uint32_t>, int> jobOf; // (cullHandle, cullBatch) → 마지막 작업
+    UINT64 work = 0, listUints = 0;
+    for (const MeshletDrawParams* p = first; p; p = static_cast<const MeshletDrawParams*>(p->colorBuffer))
+    {
+        const uint32_t mode = p->passKind == kPassShadow ? kHiZModeNone : p->hizMode & kHiZModeMask;
+        const uint32_t dispatchY = p->instancingMode == kInstancingOff ? 1u : p->instanceCount;
+        const std::pair<uint32_t, uint32_t> batch{p->cullHandle, p->constants[kConstCullBatch]};
+        if ((p->cullFlags & kCullFlagRunCull) != 0)
+            jobOf.erase(batch); // 새 컬링 (그림자의 다음 캐스케이드 등): 앞의 결과를 쓰지 않는다
+        if ((p->cullFlags >> kCullFlagIdShift) == 0 || p->dispatchGroups == 0 || dispatchY == 0 || p->dispatchGroups > kMaxDispatchDim ||
+            dispatchY > kMaxDispatchDim || UINT64(p->dispatchGroups) * dispatchY > kMaxDispatchGroups)
+            continue;
+        Item item{p};
+        item.listDraw = mode == kHiZModeList;
+        const bool indirect = p->instancingMode == kInstancingIndirect && !item.listDraw;
+        if (!ResolveHiZ(p, mode, indirect, true, item.hiz))
+            continue;
+        if (mode == kHiZModeMain)
+        {
+            // 지난 프레임의 1차가 넘긴 것을 놓는다 (그 버퍼를 아래에서 다시 쓸 수 있게)
+            std::lock_guard<std::mutex> lock(g.hizMutex);
+            auto it = g.hizs.find(int(p->hizHandle));
+            if (it != g.hizs.end() && it->second.preparedSeq != p->hizSeq)
+            {
+                it->second.preparedLists.clear();
+                it->second.preparedDeferrals.clear();
+            }
+        }
+        if (item.listDraw)
+        {
+            // 보류 meshlet 목록의 2차: 1차가 모아서 준비한 것만 (아니면 드로우가 스스로 찾는다)
+            std::lock_guard<std::mutex> lock(g.hizMutex);
+            auto it = g.hizs.find(int(p->hizHandle));
+            if (it == g.hizs.end() || it->second.preparedSeq != p->hizSeq)
+                continue;
+            auto list = it->second.preparedLists.find(p->hizMode >> kHiZListIdShift);
+            if (list == it->second.preparedLists.end())
+                continue;
+            item.list = list->second.arena;
+            item.region = list->second.region;
+        }
+        if (indirect)
+        {
+            auto found = jobOf.find(batch);
+            if (found == jobOf.end())
+            {
+                Job job{p};
+                job.hiz = item.hiz;
+                if ((p->drawFlags & kDrawFlagInstanceHandle) != 0)
+                {
+                    UINT capacity = 0;
+                    bool notUploaded = false;
+                    job.instances = FindInstanceBuffer(int(reinterpret_cast<intptr_t>(p->instances)), capacity, notUploaded);
+                    if (job.instances && UINT64(p->constants[kConstInstanceOffset]) + p->instanceCount > capacity)
+                        job.instances = nullptr;
+                }
+                else
+                    job.instances = static_cast<ID3D12Resource*>(p->instances);
+                if (!job.instances)
+                    continue;
+                if (mode == kHiZModePost)
+                {
+                    std::lock_guard<std::mutex> lock(g.hizMutex);
+                    auto it = g.hizs.find(int(p->hizHandle));
+                    if (it == g.hizs.end() || it->second.preparedSeq != p->hizSeq)
+                        continue;
+                    auto deferral = it->second.preparedDeferrals.find(batch);
+                    if (deferral == it->second.preparedDeferrals.end())
+                        continue;
+                    job.source = deferral->second;
+                }
+                found = jobOf.emplace(batch, int(jobs.size())).first;
+                jobs.push_back(std::move(job));
+            }
+            item.job = found->second;
+            item.chunkCount = LodChunkCount(p);
+            work += UINT64(p->instanceCount) * item.chunkCount;
+        }
+        if ((item.hiz.flags & kHiZDeferMeshlet) != 0)
+        {
+            const UINT64 count = HiZListItems(p, item.chunkCount), need = kHiZListHeader + kHiZListItem * count;
+            if (count > 0 && listUints + need <= kHiZListMaxSize)
+            {
+                item.region = {UINT(listUints), UINT(count)};
+                listUints += need;
+            }
+            else
+                DropHiZList(item.hiz, indirect);
+        }
+        if (indirect || item.listDraw || (item.hiz.flags & kHiZDeferMeshlet) != 0)
+            items.push_back(std::move(item));
+    }
+    if (items.empty())
+        return;
+
+    // 배치: [카운터 (kCullHeader 칸씩: 보이는 수 256 + 보류 수 256)] [드로우마다 인자 3 + 개수 1 + 작업 2 × 용량] [작업마다 보이는 목록 + 보류 목록]
+    const UINT counters = UINT((jobs.size() + kCullBatches - 1) / kCullBatches) * kCullHeader;
+    UINT64 size = counters;
+    UINT indirectCount = 0, listCount = 0, listArgsCount = 0;
+    for (Item& item : items)
+    {
+        listArgsCount += item.listDraw ? 1 : 0;
+        listCount += (item.hiz.flags & kHiZDeferMeshlet) != 0 ? 1 : 0;
+        if (item.job < 0)
+            continue;
+        ++indirectCount;
+        const UINT64 want = UINT64(item.p->instanceCount) * item.chunkCount;
+        item.workCapacity = uint32_t(work <= kPrepareWorkBudget || want == 0 ? want : std::max<UINT64>(1, want * kPrepareWorkBudget / work));
+        item.args = uint32_t(size);
+        size += 4 + 2ull * item.workCapacity;
+        if (size > kPrepareMaxSize)
+            return;
+    }
+    for (size_t j = 0; j < jobs.size(); ++j)
+    {
+        Job& job = jobs[j];
+        job.counter = uint32_t(j / kCullBatches * kCullHeader + j % kCullBatches);
+        job.listBase = uint32_t(size);
+        size += UINT64(job.p->instanceCount) * ((job.hiz.flags & kHiZDefer) != 0 ? 2 : 1);
+        if (size > kPrepareMaxSize)
+            return;
+    }
+
+    ComPtr<ID3D12GraphicsCommandList6> holder;
+    ID3D12GraphicsCommandList6* cl = AcquireCommandList(holder);
+    if (!cl)
+        return;
+    std::shared_ptr<PrepareArena> arena, lists;
+    if (indirectCount > 0 && !(arena = AcquireArena(size, nextFence, L"UnityMeshShader Prepared Culling")))
+        return;
+    if (listCount > 0 && !(lists = AcquireArena(listUints, nextFence, L"UnityMeshShader Prepared HiZ Lists")))
+        return;
+    // 표: [Indirect 드로우의 인자] [1차 목록 (0 으로)] [2차 목록 (인자)], 그 뒤 256 정렬 DrawData (작업의 첫 드로우와 청크 드로우)
+    constexpr UINT64 kConstantsStride = (kDrawDataSize + 255) & ~255u;
+    const UINT64 tableBytes = UINT64(indirectCount + listCount + listArgsCount) * kPrepareEntryUints * 4;
+    UINT64 drawDataCount = jobs.size();
+    for (const Item& item : items)
+        drawDataCount += item.job >= 0 && item.workCapacity > 0 && jobs[item.job].p != item.p ? 1 : 0;
+    ID3D12Resource* upload = nullptr;
+    UINT64 uploadOffset = 0;
+    uint8_t* mapped = nullptr;
+    UINT slot = 0;
+    if (!AllocateUpload(tableBytes + 256 + drawDataCount * kConstantsStride, upload, uploadOffset, mapped) || !AllocateSlot(slot))
+        return;
+    const D3D12_GPU_VIRTUAL_ADDRESS tableVA = upload->GetGPUVirtualAddress() + uploadOffset;
+    UINT64 drawDataOffset = ((uploadOffset + tableBytes + 255) & ~UINT64(255)) - uploadOffset;
+    auto writeDrawData = [&](const Item& item) {
+        const Job& job = jobs[item.job];
+        uint8_t* dst = mapped + drawDataOffset;
+        std::memcpy(dst, item.p->drawData, kDrawDataSize);
+        WriteHiZDrawData(dst, item.hiz);
+        std::memcpy(dst + kDrawDataLodWorkBaseOffset, &item.args, 4);
+        std::memcpy(dst + kDrawDataLodWorkCapacityOffset, &item.workCapacity, 4);
+        std::memcpy(dst + kDrawDataCullListBaseOffset, &job.listBase, 4);
+        const D3D12_GPU_VIRTUAL_ADDRESS va = upload->GetGPUVirtualAddress() + uploadOffset + drawDataOffset;
+        drawDataOffset += kConstantsStride;
+        return va;
+    };
+    {
+        uint32_t* argsEntry = reinterpret_cast<uint32_t*>(mapped);
+        uint32_t* clearEntry = argsEntry + size_t(indirectCount) * kPrepareEntryUints;
+        uint32_t* listEntry = clearEntry + size_t(listCount) * kPrepareEntryUints;
+        auto entry = [](uint32_t*& at, uint32_t args, uint32_t counter, uint32_t groups, uint32_t capacity) {
+            const uint32_t values[kPrepareEntryUints] = {args, counter, groups, capacity};
+            std::memcpy(at, values, sizeof(values));
+            at += kPrepareEntryUints;
+        };
+        for (Item& item : items)
+        {
+            if (item.job >= 0)
+            {
+                Job& job = jobs[item.job];
+                entry(argsEntry, item.args, job.counter, item.p->dispatchGroups, item.workCapacity);
+                if (job.p == item.p || item.workCapacity > 0)
+                    item.drawData = writeDrawData(item);
+                if (job.p == item.p)
+                    job.drawData = item.drawData;
+            }
+            if ((item.hiz.flags & kHiZDeferMeshlet) != 0)
+            {
+                entry(clearEntry, item.region.base, 0, 0, item.region.capacity);
+                item.list = lists;
+            }
+            else if (item.listDraw)
+                entry(listEntry, item.region.base, 0, 0, item.region.capacity);
+        }
+    }
+
+    // Unity 가 추적하는 리소스의 상태 요청은 우리 명령보다 먼저
+    std::vector<ID3D12Resource*> requested;
+    auto request = [&](ID3D12Resource* r) {
+        if (r && std::find(requested.begin(), requested.end(), r) == requested.end())
+        {
+            requested.push_back(r);
+            g.d3d12->RequestResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+        }
+    };
+    for (const Job& job : jobs)
+        if ((job.p->drawFlags & kDrawFlagInstanceHandle) == 0)
+            request(job.instances.Get());
+    bool anyChunks = false, statsJobs = false, statsBegin = false;
+    for (const Item& item : items)
+    {
+        if (item.job < 0)
+            continue;
+        if (item.workCapacity > 0)
+        {
+            anyChunks = true;
+            request(static_cast<ID3D12Resource*>(item.p->lods));
+        }
+        const bool stats = item.p->statsSlot != 0 && item.p->statsSlot < kStatsSlots;
+        statsJobs |= stats;
+        statsBegin |= stats && (item.p->statsFlags & kStatsBegin) != 0;
+    }
+
+    std::vector<D3D12_RESOURCE_BARRIER> pending;
+    auto transition = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = {res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+        pending.push_back(b);
+    };
+    auto uavBarrier = [&]() {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; // 모든 UAV
+        pending.push_back(b);
+    };
+    auto flush = [&]() {
+        if (!pending.empty())
+            cl->ResourceBarrier(UINT(pending.size()), pending.data());
+        pending.clear();
+    };
+    constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    if (arena)
+        transition(arena->resource.Get(), D3D12_RESOURCE_STATE_COMMON, kUav);
+    if (lists)
+        transition(lists->resource.Get(), D3D12_RESOURCE_STATE_COMMON, kUav);
+    if (listArgsCount > 0)
+        uavBarrier(); // 1차의 AS 가 쓴 목록
+    if (statsBegin)
+    {
+        transition(g.statsBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        flush();
+        for (const Item& item : items)
+            if (item.job >= 0 && item.p->statsSlot != 0 && item.p->statsSlot < kStatsSlots && (item.p->statsFlags & kStatsBegin) != 0)
+                cl->CopyBufferRegion(g.statsBuffer.Get(), UINT64(item.p->statsSlot) * kStatsSlotBytes, g.statsZero.Get(), 0, kStatsSlotBytes);
+        transition(g.statsBuffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kUav);
+    }
+    else if (statsJobs)
+        transition(g.statsBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, kUav);
+    flush();
+
+    {
+        HeapHookScope hookScope(cl);
+        ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
+        cl->SetDescriptorHeaps(1, heaps);
+        cl->SetComputeRootSignature(g.prepareRootSignature.Get());
+        const D3D12_GPU_VIRTUAL_ADDRESS dummyVA = g.statsDummy->GetGPUVirtualAddress(); // 셰이더가 쓰지 않는 칸
+        // HiZ 는 카메라마다 하나 = 패스마다 하나다 (없으면 null SRV)
+        ID3D12Resource* hizTexture = nullptr;
+        for (const Job& job : jobs)
+            if (job.hiz.texture)
+                hizTexture = job.hiz.texture.Get();
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu = g.srvHeap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu = g.srvHeap->GetGPUDescriptorHandleForHeapStart();
+        cpu.ptr += SIZE_T(slot) * kSlotDescriptors * g.srvIncrement;
+        gpu.ptr += UINT64(slot) * kSlotDescriptors * g.srvIncrement;
+        WriteHiZSrv(hizTexture, cpu);
+        cl->SetComputeRootDescriptorTable(kPrepareRootHiZ, gpu);
+        cl->SetComputeRootConstantBufferView(kPrepareRootDrawData, tableVA & ~D3D12_GPU_VIRTUAL_ADDRESS(255)); // CSPrepare* 는 읽지 않는다
+        cl->SetComputeRootShaderResourceView(kPrepareRootInstances, tableVA);
+        cl->SetComputeRootShaderResourceView(kPrepareRootLods, tableVA);
+        cl->SetComputeRootUnorderedAccessView(kPrepareRootStats, dummyVA);
+
+        // 표를 읽는 CS (CSPrepareClear / CSPrepareArgs)
+        auto tablePass = [&](ID3D12PipelineState* pso, ID3D12Resource* target, UINT firstEntry, UINT entries, UINT clearCounters) {
+            uint32_t consts[kMeshletConstantCount]{};
+            consts[kConstInstanceOffset] = firstEntry * kPrepareEntryUints;
+            consts[kConstInstanceCount] = entries;
+            consts[kConstCullBatch] = clearCounters;
+            cl->SetPipelineState(pso);
+            cl->SetComputeRoot32BitConstants(kPrepareRootConstants, kMeshletConstantCount, consts, 0);
+            cl->SetComputeRootShaderResourceView(kPrepareRootInput, tableVA);
+            cl->SetComputeRootUnorderedAccessView(kPrepareRootOut, target->GetGPUVirtualAddress());
+            cl->Dispatch((std::max(entries, clearCounters) + kCullGroupSize - 1) / kCullGroupSize, 1, 1);
+        };
+        if (arena)
+            tablePass(g.prepareClearPso.Get(), arena->resource.Get(), 0, indirectCount, counters);
+        if (lists)
+            tablePass(g.prepareClearPso.Get(), lists->resource.Get(), indirectCount, listCount, 0);
+        if (arena)
+        {
+            uavBarrier();
+            flush();
+            // 인스턴스 컬링: 배치마다. 서로 다른 영역에만 쓰므로 사이에 배리어가 없다 (통계는 원자 덧셈)
+            cl->SetComputeRootUnorderedAccessView(kPrepareRootOut, arena->resource->GetGPUVirtualAddress());
+            auto bindDraw = [&](const MeshletDrawParams* p, const Job& job, D3D12_GPU_VIRTUAL_ADDRESS drawData, uint32_t* consts) {
+                std::memcpy(consts, p->constants, sizeof(uint32_t) * kMeshletConstantCount);
+                consts[kConstCullBatch] = job.counter;
+                cl->SetComputeRootConstantBufferView(kPrepareRootDrawData, drawData);
+                cl->SetComputeRootShaderResourceView(kPrepareRootInstances, job.instances->GetGPUVirtualAddress());
+            };
+            uint32_t consts[kMeshletConstantCount];
+            for (const Job& job : jobs)
+            {
+                bindDraw(job.p, job, job.drawData, consts);
+                const bool deferred = job.source.arena != nullptr;
+                if (deferred)
+                {
+                    consts[kConstSelectedMeshlet] = job.source.counter; // MeshletRender.hlsl DeferredCount / DeferredInstance
+                    consts[kConstMeshletOffset] = job.source.listBase;
+                    cl->SetComputeRootShaderResourceView(kPrepareRootInput, job.source.arena->resource->GetGPUVirtualAddress());
+                }
+                const UINT statsSlot = job.p->statsSlot < kStatsSlots ? job.p->statsSlot : 0;
+                cl->SetComputeRootUnorderedAccessView(kPrepareRootStats,
+                    statsSlot != 0 ? g.statsBuffer->GetGPUVirtualAddress() + UINT64(statsSlot) * kStatsSlotBytes : dummyVA);
+                cl->SetPipelineState(deferred ? g.prepareCullSourcePso.Get() : g.prepareCullPso.Get());
+                cl->SetComputeRoot32BitConstants(kPrepareRootConstants, kMeshletConstantCount, consts, 0);
+                cl->Dispatch((job.p->instanceCount + kCullGroupSize - 1) / kCullGroupSize, 1, 1);
+            }
+            uavBarrier();
+            flush();
+            if (anyChunks)
+            {
+                // LOD 청크 컬링 (M8-4): 그룹 1개 = 인스턴스 슬롯 1개. instanceCount <= kMaxDispatchDim (위에서 검사)
+                cl->SetPipelineState(g.prepareChunkPso.Get());
+                for (const Item& item : items)
+                {
+                    if (item.job < 0 || item.workCapacity == 0)
+                        continue;
+                    bindDraw(item.p, jobs[item.job], item.drawData, consts);
+                    cl->SetComputeRootShaderResourceView(kPrepareRootLods, static_cast<ID3D12Resource*>(item.p->lods)->GetGPUVirtualAddress());
+                    cl->SetComputeRoot32BitConstants(kPrepareRootConstants, kMeshletConstantCount, consts, 0);
+                    cl->Dispatch(item.p->instanceCount, 1, 1);
+                }
+                uavBarrier();
+                flush();
+            }
+            tablePass(g.prepareArgsPso.Get(), arena->resource.Get(), 0, indirectCount, 0);
+            transition(arena->resource.Get(), kUav, kRead);
+        }
+        else if (lists)
+            uavBarrier();
+        if (listArgsCount > 0)
+        {
+            // 2차 목록: 한 카메라의 1차가 모두 같은 버퍼에 썼다. 여기서 UAV 로 쓰므로 (커맨드 리스트가 나뉘어 COMMON 이 됐어도) 상태는 UAV 다
+            std::vector<ID3D12Resource*> targets;
+            UINT entry = indirectCount + listCount, run = 0; // 같은 버퍼가 이어지는 만큼 한 번에
+            auto dispatchRun = [&]() {
+                if (run > 0)
+                    tablePass(g.prepareArgsPso.Get(), targets.back(), entry, run, 0);
+                entry += run;
+                run = 0;
+            };
+            for (const Item& item : items)
+            {
+                if (!item.listDraw)
+                    continue;
+                ID3D12Resource* target = item.list->resource.Get();
+                if (targets.empty() || targets.back() != target)
+                {
+                    dispatchRun();
+                    targets.push_back(target);
+                }
+                ++run;
+            }
+            dispatchRun();
+            std::sort(targets.begin(), targets.end());
+            targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+            for (ID3D12Resource* target : targets)
+                transition(target, kUav, kRead);
+        }
+    }
+    if (statsJobs)
+        transition(g.statsBuffer.Get(), kUav, D3D12_RESOURCE_STATE_COMMON);
+    flush();
+    for (ID3D12Resource* r : requested)
+        g.d3d12->NotifyResourceState(r, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, false);
+
+    // 1차가 넘기는 것: 보류 meshlet 목록의 자리, 보류 인스턴스 목록
+    {
+        std::lock_guard<std::mutex> lock(g.hizMutex);
+        auto state = [&](const MeshletDrawParams* p) -> State::HiZ* {
+            auto it = g.hizs.find(int(p->hizHandle));
+            if (it == g.hizs.end())
+                return nullptr;
+            State::HiZ& h = it->second;
+            h.preparedSeq = p->hizSeq; // 다른 프레임의 것은 위에서 지웠다
+            h.preparedFence = nextFence;
+            return &h;
+        };
+        for (const Item& item : items)
+        {
+            if (item.p->passKind == kPassShadow || (item.p->hizMode & kHiZModeMask) != kHiZModeMain)
+                continue;
+            State::HiZ* h = state(item.p);
+            if (h && (item.hiz.flags & kHiZDeferMeshlet) != 0)
+                h->preparedLists[item.p->hizMode >> kHiZListIdShift] = {item.list, item.region};
+            if (h && item.job >= 0)
+            {
+                const Job& job = jobs[item.job];
+                h->preparedDeferrals[{item.p->cullHandle, item.p->constants[kConstCullBatch]}] =
+                    {arena, job.counter + kCullBatches, job.listBase + job.p->instanceCount};
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(g.cullMutex);
+    for (Item& item : items)
+    {
+        PreparedDraw& d = g.preparedDraws[item.p->cullFlags >> kCullFlagIdShift];
+        d = PreparedDraw{};
+        if (item.job >= 0)
+        {
+            d.arena = arena;
+            d.args = item.args;
+            d.listBase = jobs[item.job].listBase;
+            d.workCapacity = item.workCapacity;
+            d.statsBegun = (item.p->statsFlags & kStatsBegin) != 0;
+        }
+        d.list = item.list;
+        d.region = item.region;
+        d.hiz = item.hiz;
+        d.fence = nextFence;
+    }
+    g.preparedCount.fetch_add(items.size(), std::memory_order_relaxed);
+}
+
 void DrawMeshlets(const MeshletDrawParams* p)
 {
+    // 모아서 준비한 드로우 (2026-12-25): 컬링 / 인자 / 보류 목록이 이미 있고, 그 버퍼들은 드로우 사이에서 상태가 바뀌지 않는다
+    PreparedDraw prep;
+    const bool prepared = TakePrepared(p, prep);
     const bool shadowPass = p->passKind == kPassShadow;
     // SSAO 프리패스: 깊이는 필수, 노멀 (색) 타깃은 선택 (SSAO 소스 = 깊이면 없음)
     const bool depthNormalsPass = p->passKind == kPassDepthNormals;
@@ -2923,7 +3660,14 @@ void DrawMeshlets(const MeshletDrawParams* p)
     const State::BindingLayout& L = g.layouts[layout];
     ComPtr<ID3D12Resource> cullHolder;
     UINT cullCapacity = 0, workCapacity = 0;
-    if (indirect)
+    if (indirect && prepared)
+    {
+        if (!prep.arena)
+            return;
+        cullHolder = prep.arena->resource;
+        workCapacity = prep.workCapacity;
+    }
+    else if (indirect)
     {
         if (!g.dispatchMeshSig || !L.cullPso || !g.argsBuffer)
         {
@@ -2947,50 +3691,59 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
     ID3D12Resource* cull = cullHolder.Get();
 
-    // ---- HiZ 오클루전 (2026-11-27): 색 / G 버퍼 / 모션 벡터 패스. 셰이더 플래그와 바인딩할 HiZ 를 정한다 ----
-    // 인스턴스 판정 / 보류 (Main 의 kHiZDefer, Post) 는 Indirect 만, meshlet 판정 (보류 meshlet 목록, Test) 은 모든 드로우
-    if (hizRequest > kHiZModeList || (hizRequest == kHiZModePost && !indirect))
-        return; // 모르는 모드 / 인스턴스 보류 목록이 없는 2차: 1차가 이미 다 그렸다
-    const uint32_t hizMode = hizRequest;
-    uint32_t hizFlags = 0;
-    uint32_t hizInfo[2] = {0, 0};
-    uint32_t hizMips = 0;
-    float hizViewProj[16];
-    ComPtr<ID3D12Resource> hizTexture;
+    // ---- HiZ 오클루전 (2026-11-27): 색 / G 버퍼 / 모션 벡터 패스 ----
+    HiZUse hiz;
     ComPtr<ID3D12Resource> hizList;    // 보류 meshlet 목록 버퍼 (1차: UAV, 2차: 인자 + SRV)
-    State::HiZ::ListRegion hizRegion;
-    if (hizMode != kHiZModeNone)
+    HiZListRegion hizRegion;
+    bool hizListShared = false;        // 모아서 준비한 1차의 목록 (상태가 드로우마다 COMMON 으로 돌아오지 않는다)
+    if (prepared)
     {
-        std::lock_guard<std::mutex> lock(g.hizMutex);
-        auto it = g.hizs.find(int(p->hizHandle));
-        const State::HiZ* h = it != g.hizs.end() && it->second.valid && it->second.texture ? &it->second : nullptr;
-        const bool current = h && h->seq == p->hizSeq; // 이번 프레임 빌드 (2차 / 판정만은 C.viewProj 로 읽는다)
-        if (listDraw)
+        hiz = prep.hiz;
+        hizRegion = prep.region;
+        if (prep.list)
+            hizList = prep.list->resource;
+        if (listDraw && !hizList)
+            return;
+    }
+    else
+    {
+        const bool lists = L.hizListArgsPso && g.dispatchMeshSig;
+        if (!ResolveHiZ(p, hizRequest, indirect, lists, hiz))
+            return;
+        if (listDraw || hizRequest == kHiZModePost)
         {
-            if (it == g.hizs.end() || it->second.listSeq != p->hizSeq || !L.hizListArgsPso || !g.dispatchMeshSig)
-                return;
-            auto region = it->second.listRegions.find(hizListId);
-            if (region == it->second.listRegions.end())
-                return; // 1차가 보류 없이 그렸다
-            hizList = it->second.list;
-            hizRegion = region->second;
-            hizFlags = kHiZList | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
-        }
-        else if (hizMode == kHiZModeMain && h)
-            hizFlags = kHiZTest | (indirect ? kHiZDefer : 0u) |
-                       (hizListId != 0 && L.hizListArgsPso && g.dispatchMeshSig ? kHiZDeferMeshlet : 0u); // 목록 자리는 아래에서 (없으면 지운다)
-        else if (hizMode == kHiZModePost)
-            hizFlags = kHiZPost | (current ? kHiZTest : 0u); // HiZ 가 무효면 보류 전부를 그린다
-        else if (hizMode == kHiZModeTest && current)
-            hizFlags = kHiZTest;
-        if (hizFlags == kHiZTest && hizMode == kHiZModeMain)
-            hizFlags = 0; // Direct / 끔의 1차는 보류 meshlet 목록이 있어야만 이전 HiZ 로 판정한다
-        if ((hizFlags & kHiZTest) != 0)
-        {
-            hizTexture = h->texture;
-            hizInfo[0] = h->width | (h->height << 16);
-            hizMips = h->mips;
-            std::memcpy(hizViewProj, h->viewProj, sizeof(hizViewProj));
+            std::lock_guard<std::mutex> lock(g.hizMutex);
+            auto it = g.hizs.find(int(p->hizHandle));
+            const bool sharedMain = it != g.hizs.end() && it->second.preparedSeq == p->hizSeq; // 1차를 모아서 준비했다
+            if (!listDraw)
+            {
+                if (sharedMain)
+                {
+                    SetError("Deferred instances were prepared but the second pass was not - skipping draw");
+                    return;
+                }
+            }
+            else
+            {
+                if (it == g.hizs.end() || !lists)
+                    return;
+                State::HiZ& h = it->second;
+                auto shared = h.preparedLists.find(hizListId);
+                auto own = h.listRegions.find(hizListId);
+                if (sharedMain && shared != h.preparedLists.end())
+                {
+                    hizList = shared->second.arena->resource;
+                    hizRegion = shared->second.region;
+                    hizListShared = true;
+                }
+                else if (h.listSeq == p->hizSeq && own != h.listRegions.end())
+                {
+                    hizList = h.list;
+                    hizRegion = own->second;
+                }
+                else
+                    return; // 1차가 보류 없이 그렸다
+            }
         }
     }
 
@@ -3090,46 +3843,35 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
     // M8-4 LOD 청크 컬링: C# 이 요청 (LOD_FLAG_CHUNKS + 서브메시 청크 범위) → Indirect + 작업 영역이 충분하면 켜고 작업 영역 위치를 채운다.
     // 아니면 플래그를 지워 평평한 LOD 판정으로 (같은 결과, 느릴 뿐).
-    bool chunkMode = false;
+    const uint32_t chunkCount = indirect ? LodChunkCount(p) : 0;
+    const bool chunkMode = prepared ? indirect && workCapacity > 0
+                                    : chunkCount > 0 && L.chunkPso && L.chunkArgsPso && workCapacity > 0 && UINT64(p->instanceCount) * chunkCount <= workCapacity;
+    const uint32_t workBase = prepared ? prep.args : kCullHeader + 2 * cullCapacity;
+    const uint32_t cullListBase = prepared ? prep.listBase : kCullHeader + 2 * instanceOffset;
+    std::memcpy(slotData + kDrawDataCullListBaseOffset, &cullListBase, 4);
+    if (chunkMode)
     {
-        uint32_t lodFlags, chunkCount;
+        std::memcpy(slotData + kDrawDataLodWorkBaseOffset, &workBase, 4);
+        std::memcpy(slotData + kDrawDataLodWorkCapacityOffset, &workCapacity, 4);
+    }
+    else
+    {
+        uint32_t lodFlags;
         std::memcpy(&lodFlags, slotData + kDrawDataLodFlagsOffset, 4);
-        std::memcpy(&chunkCount, slotData + kDrawDataLodChunkCountOffset, 4);
-        if ((lodFlags & kLodFlagChunks) != 0)
-        {
-            chunkMode = indirect && lods && L.chunkPso && L.chunkArgsPso && chunkCount > 0 && workCapacity > 0 &&
-                        UINT64(p->instanceCount) * chunkCount <= workCapacity;
-            if (!chunkMode)
-            {
-                lodFlags &= ~kLodFlagChunks;
-                std::memcpy(slotData + kDrawDataLodFlagsOffset, &lodFlags, 4);
-            }
-            else
-            {
-                const uint32_t workBase = kCullHeader + 2 * cullCapacity;
-                std::memcpy(slotData + kDrawDataLodWorkBaseOffset, &workBase, 4);
-                std::memcpy(slotData + kDrawDataLodWorkCapacityOffset, &workCapacity, 4);
-            }
-        }
+        lodFlags &= ~kLodFlagChunks;
+        std::memcpy(slotData + kDrawDataLodFlagsOffset, &lodFlags, 4);
     }
     // 보류 meshlet 목록 자리 (1차): AS 그룹마다 항목 1개까지. 슬롯까지 받은 뒤 (여기부터는 반드시 그린다) 등록해야 2차가 채워지지 않은 영역을 읽지 않는다
-    if ((hizFlags & kHiZDeferMeshlet) != 0)
+    if (!prepared && (hiz.flags & kHiZDeferMeshlet) != 0)
     {
-        uint32_t perInstance = p->dispatchGroups;
-        if (chunkMode)
-            std::memcpy(&perInstance, slotData + kDrawDataLodChunkCountOffset, 4);
-        const UINT64 items = std::min<UINT64>(UINT64(perInstance) * dispatchY, g.hizListLimit.load(std::memory_order_relaxed));
         std::lock_guard<std::mutex> lock(g.hizMutex);
         auto it = g.hizs.find(int(p->hizHandle));
-        if (it == g.hizs.end() || !AcquireHiZList(it->second, p->hizSeq, hizListId, items, hizList, hizRegion))
-            hizFlags &= indirect ? ~kHiZDeferMeshlet : 0u; // Direct / 끔은 판정할 것이 남지 않는다
+        if (it == g.hizs.end() || !AcquireHiZList(it->second, p->hizSeq, hizListId, HiZListItems(p, chunkMode ? chunkCount : 0), hizList, hizRegion))
+            DropHiZList(hiz, indirect);
     }
-    // HiZ: hizInfo 는 항상 플러그인 값 (C# 은 0), 1차는 이전 프레임 HiZ 의 viewProj 를 nonJitteredViewProj 자리에 (색 패스는 그 필드를 안 쓴다)
-    hizInfo[1] = hizMips | (hizFlags << 8);
-    std::memcpy(slotData + kDrawDataHiZInfoOffset, hizInfo, sizeof(hizInfo));
-    if ((hizFlags & (kHiZDefer | kHiZDeferMeshlet)) != 0)
-        std::memcpy(slotData + kDrawDataHiZViewProjOffset, hizViewProj, sizeof(hizViewProj));
-    if (indirect && !chunkMode)
+    WriteHiZDrawData(slotData, hiz);
+    const uint32_t hizFlags = hiz.flags;
+    if (indirect && !prepared && !chunkMode)
     {
         const D3D12_DISPATCH_MESH_ARGUMENTS init{p->dispatchGroups, 0, 1}; // Y 는 GPU 카운터로 덮어쓴다
         std::memcpy(slotData + kArgsInitOffset, &init, sizeof(init));
@@ -3155,7 +3897,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
     ID3D12Resource* cullIn = listDraw ? hizList.Get() : cull;
     WriteBufferSrv(cullIn, kCullStride, tableEntry(kTableCullIn));
     WriteBufferSrv(lods, kLodStride, tableEntry(kTableLod)); // LOD 가 꺼져 있으면 null SRV (AS 는 lodScale == 0 이면 읽지 않음, LodLevel 뷰는 0)
-    WriteHiZSrv(hizTexture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 kHiZRestState
+    WriteHiZSrv(hiz.texture.Get(), tableEntry(kTableHiZ));    // HiZ 판정이 없으면 null SRV (셰이더가 읽지 않음). 텍스처는 늘 kHiZRestState
     WriteBufferSrv(vertexColors, kVertexColorStride, tableEntry(kTableVertexColors));
     // t12 섀도맵 + b2 상수. 받지 않으면 null SRV + cascadeCount 0 (셰이더가 첫 uint 만 읽고 1 을 돌려준다)
     if (shadowMap && !WriteShadowMapSrv(shadowMap, tableEntry(kTableShadowMap)))
@@ -3261,7 +4003,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         cl->ResourceBarrier(1, &b);
     };
     auto transition = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) { barrier(statsRes, before, after); };
-    if (statsBegin)
+    if (statsBegin && !prep.statsBegun)
     {
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->CopyBufferRegion(statsRes, UINT64(statsSlot) * kStatsSlotBytes, g.statsZero.Get(), 0, kStatsSlotBytes);
@@ -3343,8 +4085,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         if (L.cullPso)
             cl->SetPipelineState(L.cullPso.Get());
     }
-    const UINT workBase = kCullHeader + 2 * cullCapacity;
-    if (indirect)
+    if (indirect && !prepared)
     {
         // (1) 배치의 첫 서브메시: 인스턴스 컬링 CS → 컬링 버퍼에 보이는 인스턴스 목록 + 카운터
         // (청크 모드면 같은 복사 단계에서 청크 작업 개수도 0 으로, HiZ 1차면 보류 카운터도 0 으로 — HiZ 가 무효라도 2차가 빈 목록을 읽게)
@@ -3353,7 +4094,7 @@ void DrawMeshlets(const MeshletDrawParams* p)
         {
             barrier(cull, cullState, D3D12_RESOURCE_STATE_COPY_DEST);
             cl->CopyBufferRegion(cull, UINT64(cullBatch) * 4, g.statsZero.Get(), 0, 4); // 카운터 = 0
-            if (hizMode == kHiZModeMain)
+            if (hizRequest == kHiZModeMain)
                 cl->CopyBufferRegion(cull, UINT64(kCullBatches + cullBatch) * 4, g.statsZero.Get(), 0, 4);
             if (chunkMode)
                 cl->CopyBufferRegion(cull, UINT64(workBase + 3) * 4, g.statsZero.Get(), 0, 4);
@@ -3374,8 +4115,6 @@ void DrawMeshlets(const MeshletDrawParams* p)
         if (chunkMode)
         {
             // (2c) M8-4: (보이는 인스턴스 × 서브메시 청크) 를 LOD 로 걸러 작업 목록에 압축 → 인자 CS → 작업마다 AS 그룹 1개
-            uint32_t chunkCount;
-            std::memcpy(&chunkCount, slotData + kDrawDataLodChunkCountOffset, 4);
             bindCompute();
             if (cullState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && (cullFlags & kCullFlagRunCull) != 0)
             {
@@ -3414,7 +4153,11 @@ void DrawMeshlets(const MeshletDrawParams* p)
     }
 
     constexpr D3D12_RESOURCE_STATES kListReadState = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    if ((hizFlags & kHiZDeferMeshlet) != 0)
+    if (prepared)
+    {
+        // 목록도 이미 0 으로 지웠거나 (1차) 인자까지 만들었다 (2차)
+    }
+    else if ((hizFlags & kHiZDeferMeshlet) != 0)
     {
         // 1차: 보류 meshlet 개수 = 0 → AS 가 채운다
         barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -3424,7 +4167,15 @@ void DrawMeshlets(const MeshletDrawParams* p)
     else if (listDraw)
     {
         // 2차: 보류 meshlet 개수 → 인자
-        barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (hizListShared)
+        {
+            D3D12_RESOURCE_BARRIER uav{}; // 모아서 준비한 1차의 목록은 UAV 상태로 남아 있다
+            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uav.UAV.pResource = hizList.Get();
+            cl->ResourceBarrier(1, &uav);
+        }
+        else
+            barrier(hizList.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         bindCompute();
         cl->SetPipelineState(L.hizListArgsPso.Get());
         cl->Dispatch(1, 1, 1);
@@ -3445,22 +4196,25 @@ void DrawMeshlets(const MeshletDrawParams* p)
     cl->SetGraphicsRootUnorderedAccessView(kRootCullOut, (hizFlags & kHiZDeferMeshlet) != 0 ? hizList->GetGPUVirtualAddress() : statsVA);
     if (listDraw)
         cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, hizList.Get(), hizListOffset, nullptr, 0);
-    else if (chunkMode)
-        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, cull, UINT64(workBase) * 4, nullptr, 0); // 인자 = 청크 인자 CS 결과
+    else if (chunkMode || (indirect && prepared))
+        cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, cull, UINT64(workBase) * 4, nullptr, 0); // 인자 = 청크 인자 CS / CSPrepareArgs 결과
     else if (indirect)
         cl->ExecuteIndirect(g.dispatchMeshSig.Get(), 1, args, UINT64(slot) * kArgsSlotSize, nullptr, 0);
     else
         cl->DispatchMesh(p->dispatchGroups, dispatchY, 1);
-    if (listDraw)
-        barrier(hizList.Get(), kListReadState, D3D12_RESOURCE_STATE_COMMON);
-    else if ((hizFlags & kHiZDeferMeshlet) != 0)
-        barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if (chunkMode)
-        barrier(cull, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-    else if (indirect)
+    if (!prepared)
     {
-        barrier(args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
-        barrier(cull, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        if (listDraw)
+            barrier(hizList.Get(), kListReadState, hizListShared ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COMMON);
+        else if ((hizFlags & kHiZDeferMeshlet) != 0)
+            barrier(hizList.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        if (chunkMode)
+            barrier(cull, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        else if (indirect)
+        {
+            barrier(args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
+            barrier(cull, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        }
     }
     if (instanceBarriers)
         barrier(instances, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
@@ -3745,6 +4499,8 @@ void UNITY_INTERFACE_API OnRenderEventAndData(int eventId, void* data)
             InstanceEvent(static_cast<const InstanceEventParams*>(data));
         else if (eventId == kEventHiZ)
             BuildHiZ(static_cast<const HiZEventParams*>(data));
+        else if (eventId == kEventPrepare)
+            PrepareDraws(static_cast<const MeshletDrawParams*>(data));
     }
 
     {
@@ -3927,28 +4683,10 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_CreateCullBuffer2(unsigned in
 {
     if (!g.ready || !g.device || capacity == 0 || capacity > (1u << 28) || workCapacity > (1u << 22))
         return 0;
-    D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
-    D3D12_RESOURCE_DESC desc{};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    desc.Width = (UINT64(kCullHeader) + 2ull * capacity + (workCapacity > 0 ? 4ull + 2ull * workCapacity : 0ull)) * 4;
-    desc.Height = 1;
-    desc.DepthOrArraySize = 1;
-    desc.MipLevels = 1;
-    desc.SampleDesc = {1, 0};
-    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    ComPtr<ID3D12Resource> resource;
-    HRESULT hr = g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
-    if (FAILED(hr))
-    {
-        SetError("Cull buffer creation failed (capacity %u) hr=0x%08X", capacity, unsigned(hr));
-        return 0;
-    }
-    resource->SetName(L"UnityMeshShader Instance Cull Buffer");
     std::lock_guard<std::mutex> lock(g.cullMutex);
     PurgeCullReleases();
     const int handle = g.nextCullHandle++;
-    g.cullBuffers[handle] = {resource, capacity, workCapacity};
+    g.cullBuffers[handle] = {nullptr, capacity, workCapacity}; // 버퍼는 FindCullBuffer 가 처음 쓸 때 만든다
     return handle;
 }
 
@@ -3966,10 +4704,42 @@ UNITY_INTERFACE_EXPORT void UNITY_INTERFACE_API HMS_ReleaseCullBuffer(int handle
     if (it != g.cullBuffers.end())
     {
         const UINT64 fence = g.d3d12 ? g.d3d12->GetNextFrameFenceValue() + 2 : 0;
-        g.cullReleases.push_back({it->second.resource, fence});
+        if (it->second.resource)
+            g.cullReleases.push_back({it->second.resource, fence});
         g.cullBuffers.erase(it);
+        if (g.cullBuffers.empty())
+        {
+            // Indirect 렌더러가 하나도 없다 → 모아서 준비하는 버퍼도 (남은 드로우가 들고 있는 것은 그 드로우가 끝난 뒤) 놓는다
+            for (const auto& arena : g.prepareArenas)
+                g.cullReleases.push_back({arena->resource, fence});
+            g.prepareArenas.clear();
+        }
     }
     PurgeCullReleases();
+}
+
+// ---- 모아서 준비 (2026-12-25, C# MeshletPrepare). 예전 DLL 에는 이 export 가 없다 → 드로우마다 컬링한다 ----
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetPrepareEventId() { return kEventPrepare; }
+UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SupportsPrepare()
+{
+    return g.ready && g.prepareArgsPso && HMS_SupportsIndirect() ? 1 : 0;
+}
+
+// 진단: 준비한 드로우 수 / 그것을 꺼내 그린 드로우 수 (누적), 지금 잡아 둔 버퍼 수 / 바이트
+UNITY_INTERFACE_EXPORT void UNITY_INTERFACE_API HMS_GetPrepareInfo(unsigned long long* prepared, unsigned long long* consumed, unsigned int* buffers, unsigned long long* bytes)
+{
+    std::lock_guard<std::mutex> lock(g.cullMutex);
+    UINT64 total = 0;
+    for (const auto& arena : g.prepareArenas)
+        total += arena->size * 4;
+    if (prepared)
+        *prepared = g.preparedCount.load();
+    if (consumed)
+        *consumed = g.preparedConsumed.load();
+    if (buffers)
+        *buffers = unsigned(g.prepareArenas.size());
+    if (bytes)
+        *bytes = total;
 }
 
 // ---- HiZ 오클루전 컬링 (2026-11-27). 핸들 = 카메라마다 1개 (메인 스레드), 텍스처는 렌더 스레드 빌드 이벤트가 만든다 ----

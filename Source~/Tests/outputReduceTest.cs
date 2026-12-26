@@ -3,7 +3,7 @@
 //   0  지금 기본값 (크로스페이드가 꺼진 알파 클립 = 페이드 출력 없음, 노멀맵 / 디테일 / 패럴랙스 없는 머티리얼 = 탄젠트 출력 없음)
 //   15 페이드 출력만 뺌        14 둘 다 예전 그대로        (HMS_SetPerfDiag, kPerfDiagKeepTangent / kPerfDiagKeepOutputs)
 // 비교하는 것: 최종 화면 (그림자를 받는 바닥 포함), 노멀 텍스처 (SSAO 프리패스), 모션 벡터 (물체가 움직이는 중), G 버퍼 타깃.
-// 경우: Forward+ / Deferred+ × 머티리얼 13 가지 × 크로스페이드 끔 / 켬 × 정점 압축 켬 / 끔, 렌더링 레이어, 원본 머티리얼 (커스텀 셰이더 — 있을 때만).
+// 경우: Forward+ / Deferred+ × 머티리얼 13 가지 × 크로스페이드 끔 / 켬 × 정점 압축 켬 / 끔, 커스텀 셰이더 (VegetationSSS), 렌더링 레이어, 원본 머티리얼 (있을 때만).
 // 새 PSO 가 실제로 만들어졌는지는 플러그인 로그 ("pipeline created") 로 확인한다. PSO 는 에디터를 켜고 한 번만 만들므로 새로 켠 에디터에서 실행해야 한다.
 // 본문은 에디터 프레임을 기다린다 (HmsEditorFrame.Next: 물체의 이전 위치는 프레임마다 바뀐다) → async 메서드로 실행한다.
 // 결과: 반환값 + %TEMP%/hms-output/report.txt, 다른 경우의 그림.
@@ -313,6 +313,21 @@ try
         ("clip parallax", Mat(lit, true, "parallax")), ("clip specular", Mat(lit, true, "specular")), ("unlit", Mat(unlit, false)), ("clip unlit", Mat(unlit, true)),
     };
     if (complex != null) materials.Add(("clear coat", Mat(complex, false, "coat")));
+
+    // 커스텀 셰이더: 레지스트리는 셰이더 이름으로 찾으므로, 원본 Shader Graph 가 없는 프로젝트에서도 같은 이름과 프로퍼티의 셰이더면 네이티브 경로가 그대로 돈다
+    Shader vegetationShader = Temp(ShaderUtil.CreateShaderAsset(
+        "Shader \"Shader Graphs/VegetationSSS_Graph\" { Properties {\n" +
+        "_BaseMap(\"Base\", 2D) = \"white\" {}\n[Normal] _NormalMap(\"Normal\", 2D) = \"bump\" {}\n_MaskMap(\"Mask\", 2D) = \"white\" {}\n_ScatteringColor(\"Scattering\", 2D) = \"white\" {}\n" +
+        "_Smoothness(\"Smoothness\", Float) = 1\n_NormalStrength(\"Normal Strength\", Float) = 1\n_Vertex_Color_AO(\"Vertex Color AO\", Float) = 0\n" +
+        "_ScatteringIntensity(\"Scattering Intensity\", Float) = 1\n_FresnelDamping(\"Fresnel Damping\", Float) = 0 }\n" +
+        "SubShader { Pass {\nHLSLPROGRAM\n#pragma vertex vert\n#pragma fragment frag\n#pragma shader_feature_local _ENABLE_SSS\n" +
+        "float4 vert(float4 p : POSITION) : SV_Position { return p; }\nfloat4 frag() : SV_Target { return 1; }\nENDHLSL } } }", true));
+    var vegetation = Temp(new Material(vegetationShader));
+    vegetation.SetTexture("_BaseMap", albedo); vegetation.SetTexture("_NormalMap", normal); vegetation.SetTexture("_MaskMap", specular); vegetation.SetTexture("_ScatteringColor", albedo);
+    vegetation.SetFloat("_Smoothness", 0.6f); vegetation.SetFloat("_NormalStrength", 0.8f); vegetation.SetFloat("_Vertex_Color_AO", 0.5f); vegetation.EnableKeyword("_ENABLE_SSS");
+    bool registered = MeshletShaderRegistry.Find(vegetationShader) != null;
+    Check(registered, "custom shader VegetationSSS is registered");
+    if (registered) materials.Add(("clip vegetation", vegetation));
 
     MeshletRenderer Object3D(string name, MeshletAsset a, float radius)
     {

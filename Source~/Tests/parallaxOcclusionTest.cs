@@ -2,11 +2,16 @@
 // Shader HuskyWork/Meshlet Lit with _PARALLAX_OCCLUSION, synthetic brick textures, a ground patch and a torus in one mesh.
 //   V1 the same material on a MeshRenderer and on a MeshletRenderer, final image: Forward+, Deferred+, SSAO before opaque (DepthNormals prepass), orthographic camera
 //      cases: opaque, detail + metallic + occlusion maps, alpha test, tiled with 64 steps
+//      alpha test: compressed vertices move the UV a little, so single pixels at the edge of a hole switch between hole and surface (about 54 dB).
+//      It has its own limit, and the same case must reach the normal limit with vertex compression off.
+//      orthographic: cone culling is off for the meshlets. It uses the perspective view direction (older than this test) and drops meshlets at the silhouette
 //   V2 against real geometry: the ground patch displaced by the height map (1024 x 1024 vertices, same normals and normal map), drawn without parallax.
-//      Flat, one step (URP Lit) and occlusion mapping with 8 / 16 / 32 / 64 steps are compared with it
+//      Flat, one step (URP Lit) and occlusion mapping with 8 / 16 / 32 / 64 steps are compared with it.
+//      "motion": the camera moves about a pixel per frame, mean change between frames. Much more than the real surface = the pattern swims or flickers
 //   V3 materials without occlusion mapping: SHA256 of the images. Run this script with the package before and after a shader change: the "hash" lines must be equal
 //   V4 time per frame of a screen filled with one material, 3840x2160 and 7680x4320, no lights with shadows. Wall time of many renders, valid only where the
-//      GPU is the slower side (the 8K time is about 4x the 4K time). Run it with both packages too: "none" and "one step" must not get slower
+//      GPU is the slower side (the 8K time grows with the pixel count). Run it with both packages too: "none" and "one step" must not get slower
+// The body awaits editor frames (HmsEditorFrame.Next): D3D12 frees the memory of the renders only when an editor frame ends, so run it as an async method.
 // V1, V2 and V4's occlusion rows are skipped when the shader has no _ParallaxOcclusion property (package before 1.2.0).
 // Output: report (returned + %TEMP%/hms-parallaxocclusion/report.txt), images alongside. Environment variable HMS_POM_PERF=0 skips V4.
 using UnityEngine;
@@ -22,10 +27,29 @@ using System.Reflection;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using Object = UnityEngine.Object;
+
+static class HmsEditorFrame
+{
+    public static Task Next()
+    {
+        var done = new TaskCompletionSource<bool>();
+        int left = 2;
+        void Tick()
+        {
+            if (--left > 0) return;
+            EditorApplication.update -= Tick;
+            done.SetResult(true);
+        }
+        EditorApplication.update += Tick;
+        return done.Task;
+    }
+}
 
 const int W = 960, H = 540;
 const double MinPsnr = 55.0;          // dB, MeshRenderer against meshlets (compressed vertices move the UV a little, occlusion edges amplify it)
+const double MinClipPsnr = 52.0;      // dB, alpha test with compressed vertices (see V1)
 const float Depth = 0.05f;            // _Parallax: share of one texture tile
 
 if (!MeshShaderNative.TryInitialize(out string reason))
@@ -34,7 +58,7 @@ var urpAsset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipeline
 if (urpAsset == null)
     return "FAIL the active render pipeline is not URP";
 UniversalRendererData sourceRenderer = null;
-foreach (ScriptableRendererData r in urpAsset.rendererDataList)
+foreach (ScriptableRendererData r in urpAsset.rendererDataList.ToArray()) // an async method can't loop over a span
     if (sourceRenderer == null && r is UniversalRendererData u) sourceRenderer = u;
 Shader meshletLit = Shader.Find("HuskyWork/Meshlet Lit");
 if (sourceRenderer == null || meshletLit == null)
@@ -56,7 +80,7 @@ Type ssaoVolumeType = urpAssembly.GetType("UnityEngine.Rendering.Universal.Scree
 var temps = new List<Object>();
 T Temp<T>(T o) where T : Object { o.hideFlags = HideFlags.DontSave; temps.Add(o); return o; }
 RenderPipelineAsset pipelineWas = QualitySettings.renderPipeline;
-bool asyncWas = ShaderUtil.allowAsyncCompilation, urpWas = MeshletUrpLighting.enabled;
+bool asyncWas = ShaderUtil.allowAsyncCompilation, urpWas = MeshletUrpLighting.enabled, packingWas = MeshletVertexPacking.enabled;
 Volume ssaoVolume = null;
 
 object Field(object target, string name) => target.GetType().GetField(name, Any)?.GetValue(target);
@@ -353,6 +377,7 @@ try
         {
             UsePipeline(mode, ssao);
             cam.orthographic = ortho;
+            sceneMeshlet.coneCulling = !ortho;
             camGo.transform.position = new Vector3(0.9f, 1.7f, -2.6f);
             camGo.transform.LookAt(new Vector3(0f, 0.35f, 0.3f));
             Color32[] onestep = null;
@@ -363,7 +388,15 @@ try
                 if (name == "one step") onestep = b;
                 if (pom)
                 {
-                    Check(psnr >= MinPsnr, $"{label}, {name}: MeshRenderer against meshlets {psnr:0.0} dB (max {max}/255)");
+                    bool clip = name.EndsWith("alpha test");
+                    Check(psnr >= (clip ? MinClipPsnr : MinPsnr), $"{label}, {name}: MeshRenderer against meshlets {psnr:0.0} dB (max {max}/255)");
+                    if (clip)
+                    {
+                        MeshletVertexPacking.enabled = false;
+                        psnr = Psnr(a, SceneShot(m, true), out max);
+                        MeshletVertexPacking.enabled = packingWas;
+                        Check(psnr >= MinPsnr, $"{label}, {name}, vertex compression off: MeshRenderer against meshlets {psnr:0.0} dB (max {max}/255)");
+                    }
                     if (name == "occlusion") Check(Psnr(onestep, b, out _) < 40.0, $"{label}, {name}: differs from one step ({Psnr(onestep, b, out _):0.0} dB)");
                 }
                 else
@@ -371,10 +404,12 @@ try
                     string Hash(Color32[] px) => BitConverter.ToString(sha.ComputeHash(MemoryMarshal.AsBytes(px.AsSpan()).ToArray())).Replace("-", "").Substring(0, 16);
                     log.AppendLine($"hash {label}, {name}: MeshRenderer {Hash(a)} meshlets {Hash(b)}   ({psnr:0.0} dB)");
                 }
-                if (!ortho && (name.EndsWith("occlusion") || name == "one step" || name.EndsWith("alpha test") && pom)) { Save($"{label} {name} A MeshRenderer", a); Save($"{label} {name} B meshlet", b); }
+                if ((name.EndsWith("occlusion") || name == "one step" || name.EndsWith("alpha test") && pom)) { Save($"{label} {name} A MeshRenderer", a); Save($"{label} {name} B meshlet", b); }
             }
+            await HmsEditorFrame.Next();
         }
     cam.orthographic = false;
+    sceneMeshlet.coneCulling = true;
 
     // ---- V2: 실제로 파인 지오메트리와 비교. 두 타일 (2 m) 안쪽만 보이는 시점이라 조각의 가장자리는 화면에 없다 ----
     var gv = new List<Vector3>(); var gn = new List<Vector3>(); var gt = new List<Vector4>(); var guv = new List<Vector2>(); var gtri = new List<int>();
@@ -412,6 +447,36 @@ try
             flatMeshlet.gameObject.SetActive(false);
             log.AppendLine($"geometry, {view}: " + string.Join(", ", psnr.Select(p => $"{p.Key} {p.Value:0.0} dB")));
             Check(psnr["occlusion 32"] > Math.Max(psnr["flat"], psnr["one step"]) + 5.0, $"geometry, {view}: occlusion mapping is closer to the real surface than flat and one step by more than 5 dB");
+
+            double Motion()
+            {
+                Color32[] before = null;
+                double sum = 0;
+                const int Frames = 12;
+                for (int f = 0; f <= Frames; f++)
+                {
+                    camGo.transform.position = pos + new Vector3(0.0011f, 0f, 0.0017f) * f;
+                    Color32[] px = Shot();
+                    if (before != null)
+                        for (int i = 0; i < px.Length; i++) sum += Math.Abs(px[i].r - before[i].r) + Math.Abs(px[i].g - before[i].g) + Math.Abs(px[i].b - before[i].b);
+                    before = px;
+                }
+                camGo.transform.position = pos;
+                return sum / (3.0 * W * H * Frames);
+            }
+            real.gameObject.SetActive(true);
+            string motion = $"real surface {Motion():0.000}";
+            real.gameObject.SetActive(false);
+            await HmsEditorFrame.Next();
+            flatMeshlet.gameObject.SetActive(true);
+            foreach ((string name, Material m) in new[] { ("flat", cases[0].m), ("one step", cases[1].m), ("occlusion 32", cases[4].m), ("occlusion 64", Lit("pom motion 64", true, 64)) })
+            {
+                flatMeshlet.materials = new List<Material> { m };
+                motion += $", {name} {Motion():0.000}";
+                await HmsEditorFrame.Next();
+            }
+            flatMeshlet.gameObject.SetActive(false);
+            log.AppendLine($"motion, {view}: mean change per frame (of 255): {motion}");
         }
         sun.shadows = LightShadows.Soft;
     }
@@ -452,6 +517,7 @@ try
                             for (int k = 0; k < renders; k++) cam.Render();
                             Wait();
                             if (rep > 0) times[name].Add(watch.Elapsed.TotalMilliseconds / renders);
+                            await HmsEditorFrame.Next();
                         }
                     flatMeshlet.gameObject.SetActive(false);
                     cam.targetTexture = rt;
@@ -470,6 +536,7 @@ finally
 {
     QualitySettings.renderPipeline = pipelineWas;
     MeshletUrpLighting.enabled = urpWas;
+    MeshletVertexPacking.enabled = packingWas;
     ShaderUtil.allowAsyncCompilation = asyncWas;
     for (int i = temps.Count - 1; i >= 0; i--)
         if (temps[i] != null) Object.DestroyImmediate(temps[i]);

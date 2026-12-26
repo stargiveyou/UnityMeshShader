@@ -11,6 +11,7 @@
 // 내용은 URP 17.6 Lit 의 LitInput.hlsl InitializeStandardLitSurfaceData + LitForwardPass.hlsl InitializeInputData / LitPassFragment 에서
 // meshlet 이 지원하는 부분만 (라이트맵 / 섀도마스크 / LOD 크로스페이드 / 투명 / 디버그 뷰 없음, SH 는 픽셀마다).
 // 패럴랙스 (_PARALLAXMAP, 2026-12-02): MeshletLitParallaxUV — 탄젠트 공간 뷰 방향은 호출하는 쪽이 준다 (아래 함수 설명).
+//   Parallax Occlusion Mapping (_PARALLAX_OCCLUSION, 2026-12-26) 은 MeshletLitParallax.hlsl — 호출하는 쪽이 MeshletLitSurface 전에 이 함수 대신 부른다.
 // DBuffer 데칼 (_DBUFFER_MRT1/2/3, 2026-12-02): MeshletLitApplyDecals — MeshletLitLighting 이 bakedGI 앞에서 부른다.
 // 머티리얼 옵션 (2026-12-02): 스페큘러 하이라이트 / 환경 반사 끄기, 클리어코트 (Complex Lit), 투명 (알파 출력, Preserve Specular, Multiply) —
 //   조명은 UniversalFragmentPBR 를 옮긴 MeshletLitFragmentPBR 이 키워드 대신 머티리얼 플래그 (MAT_*) 로 분기한다 (네이티브 PS 변형을 늘리지 않으려고).

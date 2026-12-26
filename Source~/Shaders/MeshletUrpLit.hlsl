@@ -278,6 +278,13 @@ bool MeshletIsMatchingLightLayer(Light light, uint renderingLayers) { return Mes
 // 머티리얼 텍스처 (Wrap / Clamp 정적 샘플러, URP SAMPLE_TEXTURE2D = 전역 밉 바이어스 포함)
 half4 MeshletSampleTex(Texture2D tex, uint index, float2 uv)
 {
+    if (s_MeshletUvGradient)   // Parallax Occlusion Mapping (2026-12-26): 옮기기 전 UV 의 그래디언트 (매크로가 전역 밉 바이어스를 곱한다)
+    {
+        float2 scale = MeshletUvGradientScale(index);
+        if ((D.textureClampMask & (1u << index)) != 0)
+            return half4(SAMPLE_TEXTURE2D_GRAD(tex, SamplerClamp, uv, s_MeshletUvDdx * scale, s_MeshletUvDdy * scale));
+        return half4(SAMPLE_TEXTURE2D_GRAD(tex, SamplerWrap, uv, s_MeshletUvDdx * scale, s_MeshletUvDdy * scale));
+    }
     if ((D.textureClampMask & (1u << index)) != 0)
         return half4(SAMPLE_TEXTURE2D(tex, SamplerClamp, uv));
     return half4(SAMPLE_TEXTURE2D(tex, SamplerWrap, uv));
@@ -328,6 +335,7 @@ MeshletLitMaterial MeshletLitMaterialFromDrawData()
     m.detailAlbedoMapScale = half(D.detailAlbedoMapScale);
     m.detailNormalMapScale = half(D.detailNormalMapScale);
     m.parallax = half(D.parallax);
+    m.parallaxSteps = half(MeshletParallaxSteps());
     // 클리어코트 (2026-12-02): 표준 Lit 은 커스텀 셰이더 파라미터를 쓰지 않으므로 마지막 칸 (C# MeshletMaterialInfo.ApplyTo)
     m.clearCoatMask = half(D.shaderParams[7].x);
     m.clearCoatSmoothness = half(D.shaderParams[7].y);
@@ -389,13 +397,27 @@ void MeshletUrpLitSurface(VertexOut v, PrimitiveOut prim, float3 bary, bool isFr
     uint shaderId = MeshletShaderId();
     if (shaderId == 0u)
     {
-        // 패럴랙스 (LitPassFragment 의 ApplyPerPixelDisplacement, 2026-12-02): 탄젠트 공간 뷰 방향을 픽셀에서 (URP Lit 은 정점에서 구해 보간)
-        if ((mat.flags & MAT_PARALLAX) != 0)
+        [branch]
+        if (mat.parallaxSteps > 0.0)
         {
-            half3 viewDirTS = GetViewDirectionTangentSpace(half4(v.tangent), half3(v.normal), GetWorldSpaceNormalizeViewDir(v.worldPos));
-            uv = MeshletLitParallaxUV(mat, viewDirTS, uv);
+            // Parallax Occlusion Mapping (2026-12-26). 표면 코드를 나눠 둔다 → 켜지 않은 드로우는 예전과 같은 명령만 실행한다
+            float2 uvDdx = ddx(uv), uvDdy = ddy(uv);
+            MeshletSetUvGradient(uvDdx, uvDdy);
+            float3 viewDirTS = MeshletParallaxViewDirTS(v.normal, v.tangent, GetWorldSpaceNormalizeViewDir(v.worldPos));
+            uv = MeshletParallaxOcclusionUV(uv, uvDdx, uvDdy, viewDirTS, mat.parallax, mat.parallaxSteps, _GlobalMipBias.x);
+            surfaceData = MeshletLitSurface(mat, uv, materialClip);
+            s_MeshletUvGradient = false;
         }
-        surfaceData = MeshletLitSurface(mat, uv, materialClip);
+        else
+        {
+            // 패럴랙스 (LitPassFragment 의 ApplyPerPixelDisplacement, 2026-12-02): 탄젠트 공간 뷰 방향을 픽셀에서 (URP Lit 은 정점에서 구해 보간)
+            if ((mat.flags & MAT_PARALLAX) != 0)
+            {
+                half3 viewDirTS = GetViewDirectionTangentSpace(half4(v.tangent), half3(v.normal), GetWorldSpaceNormalizeViewDir(v.worldPos));
+                uv = MeshletLitParallaxUV(mat, viewDirTS, uv);
+            }
+            surfaceData = MeshletLitSurface(mat, uv, materialClip);
+        }
     }
     else
     {

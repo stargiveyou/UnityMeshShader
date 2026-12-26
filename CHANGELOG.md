@@ -66,6 +66,13 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
 - `make_package.py`: 패키지 최소 버전을 6000.7 / URP 17.7.0 으로 올리고, 6000.6 용 DLL 이 없는 릴리스 빌드로도 패키지를 만든다.
 
 ### 추가
+- **Parallax Occlusion Mapping** (2026-12-26, `Shaders/MeshletLit/MeshletLitParallax.hlsl`): `HuskyWork/Meshlet Lit` 의 선택 옵션 (`Parallax Occlusion`, 기본 꺼짐). 지금까지의 패럴랙스는
+  URP Lit 처럼 높이를 한 번만 읽어 UV 를 옮겼다. 켜면 시선을 따라 높이 맵과 만나는 곳을 찾아, 튀어나온 곳이 뒤를 가리고 비스듬히 봐도 깊이가 유지된다.
+  - 색 (Forward / G 버퍼) 과 깊이-노멀 프리패스에 적용한다. 네이티브 PS 와 Unity 셰이더가 같은 파일을 쓴다.
+  - 높이 1 (흰색) = 폴리곤 면, 0 = 가장 깊은 곳. 깊이는 기존 `_Parallax` (텍스처 한 장의 폭에 대한 비율, 0.08 이면 1 m 타일에서 8 cm).
+  - `Max Steps` (`_ParallaxSteps`, 4 ~ 64, 기본 32) 는 상한이다. 실제로는 파인 깊이가 화면에서 차지하는 픽셀 수 (확대됐으면 텍셀 수) 만큼만 읽고, 1 픽셀이 안 되는 먼 곳에서는 읽지 않는다.
+  - 표면 텍스처는 옮기기 전 UV 의 그래디언트로 읽는다 → 가려진 경계에서 밉이 튀지 않는다.
+  - 키워드 `_PARALLAX_OCCLUSION`, 네이티브는 `shaderParams[6].x` (표준 Lit 이 쓰지 않던 칸) → `MeshletDrawData` 크기와 플러그인 C++ 은 그대로다. 셰이더가 바뀌었으므로 DLL 은 새로 빌드했다.
 - **URP Screen Space Reflection** (2026-12-25, `Runtime/MeshletUrpFeatures.cs`): 불투명 meshlet 이 SSR 에 비치고 스스로도 반사를 받는다. 깊이-노멀 프리패스가 노멀 텍스처의 알파에
   매끄러움을 쓰고 (URP `_WRITE_SMOOTHNESS`), 색 / G 버퍼 셰이더가 URP 와 같은 식으로 반사 프로브와 섞는다. 이전 프레임을 쓰는 설정이면 모션 벡터도 SSR 앞에 그린다.
   Before / After Opaque, Forward / Deferred 를 모두 지원한다. 머티리얼의 `_SCREENSPACEREFLECTIONS_OFF` 를 읽는다. 투명 meshlet 은 받지 않는다.
@@ -173,6 +180,8 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
   - 7000.0.0b2 Windows 플레이어 (D3D12, PlayerTest 씬): 48 초 동안 드로우 130 만 개, 실패 0, 로그 오류 0. 플레이어의 CPU 시간은 재지 않았다.
 
 ### 알려진 문제
+- Parallax Occlusion Mapping: 파인 곳에 그림자가 지지 않고 (self-shadow 없음), 깊이 버퍼와 물체 윤곽은 폴리곤 그대로다. 그림자 / 깊이 / 모션 벡터 패스의 알파 클립은 옮기지 않은 UV 를
+  쓴다 (URP Lit 의 패럴랙스와 같다). URP Lit 머티리얼은 예전처럼 한 번 옮기는 패럴랙스만 쓴다. 가로와 세로 타일링이 다르면 깊이가 방향마다 다르게 보인다.
 - LOD 데이터가 있는 장면을 위에서 내려다보면 HiZ 를 켠 쪽이 끈 쪽보다 0.06 ~ 0.30 ms 느리다 (가려지는 것이 적다). 지면 시점에서는 HiZ 가 같거나 빠르다.
 - 렌더러가 많으면 렌더 스레드가 메인 스레드보다 오래 걸린다 (Gate 200 렌더러 × 5: 4.4 ms). 패스와 이벤트가 아직 렌더러마다 하나이고, 모아서 준비하는 부분이 약 1.2 ms 다.
 - Deferred / Deferred+ 에서 Meshlet Lit 의 클리어코트를 MeshRenderer 로 그리면 코팅이 빠진다 (G 버퍼에 담을 자리가 없다). MeshletRenderer 는 Forward 로 그려 코팅이 나온다.

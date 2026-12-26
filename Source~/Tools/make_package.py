@@ -498,6 +498,7 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 - 프로퍼티 / 키워드는 MeshletRenderer 가 표준 Lit 으로 읽는 것만 있고 이름은 URP Lit 과 같다 → URP Lit 머티리얼에서 셰이더만 바꿔도 값이 유지된다.
   meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵, 라이트 쿠키 등) 은 이 셰이더에도 없어서, 머티리얼 에디터에서 보이는 것이
   곧 MeshletRenderer 가 그리는 것이다. 패럴랙스 (Height Map, 0.6.0), DBuffer 데칼 (0.7.0), 투명 / 클리어코트 / 하이라이트 · 반사 끄기 (1.0.1) 도 있다.
+  URP Lit 에 없는 옵션은 Parallax Occlusion Mapping (1.2.0, `Parallax Occlusion`) 하나이고 기본은 꺼져 있다.
 - 색 패스의 표면 / 조명 HLSL (`MeshletLitShared.hlsl`) 은 DLL 안의 네이티브 셰이더와 같은 파일에서 컴파일된다. 검증: MeshRenderer 에서
   URP Lit 과 픽셀 동일, MeshletRenderer 가 Meshlet Lit / URP Lit 머티리얼을 같은 값으로 읽음 (바이트 동일).
 - 머티리얼 에디터 `MeshletLitShaderGUI` 가 URP Lit 에디터와 같은 규칙으로 키워드를 정한다.

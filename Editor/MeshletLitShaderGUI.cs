@@ -4,6 +4,7 @@
 // 보여 주는 항목 = meshlet 이 지원하는 것만. 패럴랙스 (Height Map) 는 2026-12-02 추가.
 // 2026-12-02: Surface Type (투명) / Blend Mode / Preserve Specular (MeshletSurfaceGUI), 스페큘러 하이라이트 / 환경 반사 끄기,
 //             클리어코트 (URP Complex Lit 과 같은 프로퍼티 / 키워드).
+// 2026-12-26: Parallax Occlusion Mapping (_PARALLAX_OCCLUSION, _ParallaxSteps) — URP Lit 에는 없는 항목.
 
 using UnityEditor;
 using UnityEngine;
@@ -29,6 +30,11 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             public static readonly GUIContent smoothnessSource = new GUIContent("Source", "스무스니스를 읽을 채널");
             public static readonly GUIContent normalMap = new GUIContent("Normal Map");
             public static readonly GUIContent heightMap = new GUIContent("Height Map", "패럴랙스 높이 (G) — 표면이 들어가고 나온 것처럼 UV 를 옮긴다 (_PARALLAXMAP)");
+            public static readonly GUIContent parallaxOcclusion = new GUIContent("Parallax Occlusion",
+                "시선을 따라 높이 맵과 만나는 곳을 찾아 깊이와 가림을 표현한다 (_PARALLAX_OCCLUSION). 끄면 URP Lit 과 같은 1 스텝 패럴랙스. " +
+                "높이 1 (흰색) = 폴리곤 면, 0 = 가장 깊은 곳. 깊이는 Height Map 옆의 값 (텍스처 한 장의 폭에 대한 비율)");
+            public static readonly GUIContent parallaxSteps = new GUIContent("Max Steps",
+                "픽셀 하나가 높이 맵을 읽는 최대 횟수. 실제로는 파인 깊이가 화면에서 차지하는 픽셀 수만큼만 읽으므로 멀리 있는 면은 거의 읽지 않는다");
             public static readonly GUIContent occlusionMap = new GUIContent("Occlusion Map", "G 채널");
             public static readonly GUIContent emissionMap = new GUIContent("Emission Map");
             public static readonly GUIContent clearCoat = new GUIContent("Clear Coat", "투명 코팅 층 (URP Complex Lit 과 같음, _CLEARCOAT / _CLEARCOATMAP). " +
@@ -109,6 +115,15 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             MaterialProperty height = P("_ParallaxMap");   // URP LitGUI DoHeightmapArea
             if (height != null)
                 editor.TexturePropertySingleLine(Styles.heightMap, height, height.textureValue != null ? P("_Parallax") : null);
+            MaterialProperty parallaxOcclusion = P("_ParallaxOcclusion");
+            if (parallaxOcclusion != null && height != null && height.textureValue != null)
+            {
+                EditorGUI.indentLevel += 2;
+                editor.ShaderProperty(parallaxOcclusion, Styles.parallaxOcclusion);
+                if (parallaxOcclusion.floatValue > 0.5f)
+                    editor.ShaderProperty(P("_ParallaxSteps"), Styles.parallaxSteps);
+                EditorGUI.indentLevel -= 2;
+            }
             MaterialProperty occlusion = P("_OcclusionMap");
             editor.TexturePropertySingleLine(Styles.occlusionMap, occlusion, occlusion.textureValue != null ? P("_OcclusionStrength") : null);
             // 클리어코트 (URP ComplexLit LitGUI.DoClearCoat 와 같은 배치)
@@ -196,6 +211,8 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             SetKeyword(m, "_OCCLUSIONMAP", Has(m, "_OcclusionMap"));
             if (m.HasProperty("_ParallaxMap"))   // URP LitGUI: 높이 맵이 있으면 _PARALLAXMAP
                 SetKeyword(m, "_PARALLAXMAP", Has(m, "_ParallaxMap"));
+            if (m.HasProperty("_ParallaxOcclusion"))   // Parallax Occlusion Mapping (2026-12-26): 높이 맵이 있을 때만
+                SetKeyword(m, "_PARALLAX_OCCLUSION", Has(m, "_ParallaxMap") && m.GetFloat("_ParallaxOcclusion") > 0.5f);
 
             // 이미션: URP 와 같이 GI 플래그 (Emission 체크박스) 로 켜고 끈다
             MaterialEditor.FixupEmissiveFlag(m);

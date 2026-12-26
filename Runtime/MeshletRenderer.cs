@@ -1711,6 +1711,12 @@ namespace HuskyLibs.Rendering.MeshShader
                     (depthNormals || (shaded && debugMode == MeshletDebugMode.Lit &&
                                       (c.flags & (uint)MeshletDrawFlags.Highlight) == 0)))
                     p.drawFlags |= MeshletDrawParams.k_DrawFlagNoIds;
+                // 남는 출력 빼기 (2026-12-26): 크로스페이드가 꺼져 있으면 알파 클립 PS 가 삼각형 속성을 읽지 않고, 표준 셰이더는 노멀맵 / 디테일 / 패럴랙스가 있을 때만 탄젠트를 읽는다.
+                // 커스텀 셰이더는 탄젠트를 쓸 수 있으므로 (MeshletSurface) 뺄 수 없다. 어느 PSO 에 적용할지는 플러그인이 정한다
+                if (!lodFade)
+                    p.drawFlags |= MeshletDrawParams.k_DrawFlagNoLodFade;
+                if (!customShader && (d.materialFlags & (uint)MeshletMaterialFlags.NeedsTangent) == 0)
+                    p.drawFlags |= MeshletDrawParams.k_DrawFlagNoTangent;
                 // 하드웨어 뒷면 컬링: 색/모션 = Lit 모드의 단면 머티리얼 (디버그 뷰는 컬링 없음, CPU 디버그 메시 비교 유지).
                 // 그림자 = 단면 머티리얼이면 디버그 모드와 관계없이 (URP ShadowCaster Cull[_Cull]), TwoSided 면 없음.
                 bool cullBack = shadow ? !material.doubleSided && shadowCasting != ShadowCastingMode.TwoSided : lit && !material.doubleSided;

@@ -582,6 +582,7 @@ namespace HuskyLibs.Rendering.MeshShader
         AlphaPremultiply = 0x400000, // _ALPHAPREMULTIPLY_ON (Preserve Specular)
         AlphaModulate = 0x800000,    // _ALPHAMODULATE_ON (Multiply 블렌드)
         // 0x1000000 = 알파 투 커버리지 (플러그인이 채움)
+        NeedsTangent = NormalMap | Detail | Parallax, // 탄젠트 프레임을 쓰는 기능 (MeshletRender.hlsl MAT_NEEDS_TANGENT 와 같아야 한다, 2026-12-26)
         VertexColor = 0x2000000, // 정점 색 버퍼가 바인딩돼 있다 (렌더러가 채움 — 에셋에 정점 색 + 커스텀 셰이더가 사용, 2026-11-27)
         // bit 26..31 = 커스텀 셰이더 ID (MeshletShaderIds, MeshletMaterialInfo.ApplyTo 가 채움)
     }
@@ -828,6 +829,16 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 없으면 48 B 정점을 읽는 MS (HMS_FULL_VERTEX, 2026-12-23).
         /// </summary>
         public const uint k_DrawFlagPackedVertices = 256;
+        /// <summary>
+        /// drawFlags: LOD 크로스페이드가 꺼진 드로우 — 알파 클립 PS 가 삼각형 속성 (페이드 정보) 을 읽지 않으므로 플러그인이 그 출력을 뺀 PSO 를 고른다
+        /// (그림자 / 모션 벡터는 모든 셰이더, 색 / G 버퍼 / SSAO 프리패스는 k_DrawFlagNoIds 인 드로우, 2026-12-26).
+        /// </summary>
+        public const uint k_DrawFlagNoLodFade = 512;
+        /// <summary>
+        /// drawFlags: 머티리얼이 탄젠트를 쓰지 않는다 (표준 셰이더, <see cref="MeshletMaterialFlags.NeedsTangent"/> 없음) —
+        /// 플러그인이 k_DrawFlagNoIds 인 색 / G 버퍼 / SSAO 프리패스 드로우를 탄젠트 출력이 없는 PSO 로 그린다 (2026-12-26).
+        /// </summary>
+        public const uint k_DrawFlagNoTangent = 1024;
 
         /// <summary>blendState bit0: 블렌드 켬 (투명). 나머지 비트는 MeshletMaterialInfo.PackBlendState.</summary>
         public const uint k_BlendStateEnable = 1;

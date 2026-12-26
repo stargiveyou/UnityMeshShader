@@ -52,6 +52,12 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
   - 드로우 슬롯 4,096 개가 모두 GPU 에 있으면 드로우를 건너뛰지 않고 가장 오래된 프레임을 기다린다 (한 프레임이 4,096 개를 넘으면 예전처럼 건너뛴다).
   - `MeshletEvents.lists` (기본 켬): 끄면 드로우마다 이벤트를 하나씩 넣는다. 예전 DLL 도 그렇게 그린다.
   - `MeshletUrpLighting.FillPerDraw` / `WritePerDraw(byte[])` 를 없앴다. 런타임 어셈블리는 이제 unsafe 코드를 쓴다 (`allowUnsafeCode`, 프로젝트 설정은 필요 없다).
+- **읽지 않는 메시 셰이더 출력 더 빼기** (2026-12-26). 그림은 같다. 메시 셰이더의 출력 시간은 선언한 출력 성분 수를 따르므로 셰이더가 읽지 않는 출력을 뺀 변형을 더했다. 켜고 끄는 설정은 없다.
+  - LOD 크로스페이드가 꺼져 있으면 (기본값) 알파 클립 드로우도 페이드 정보 (삼각형 속성) 를 내보내지 않는다 (`HMS_NO_FADE`). 선언한 출력: 그림자 −25 %, 모션 벡터 −12 %, 색 / G 버퍼 / SSAO 프리패스 −11 %.
+    커스텀 셰이더는 그림자와 모션 벡터만 줄어든다 (색 패스는 삼각형 번호를 읽는다).
+  - 노멀맵, 디테일, 패럴랙스를 쓰지 않는 표준 머티리얼은 색 / G 버퍼 / SSAO 프리패스에서 탄젠트를 내보내지 않는다 (`HMS_NO_TANGENT`). 선언한 출력 −25 %.
+  - `MeshletDrawParams.k_DrawFlagNoLodFade` / `k_DrawFlagNoTangent` 로 C# 이 알리고 플러그인이 고른다. 예전 DLL 은 이 값을 무시하고 예전처럼 그린다. 셰이더 변형 32 개가 늘었다.
+  - 진단: `HMS_SetPerfDiag` 14 (둘 다 예전 그대로), 15 (탄젠트만 그대로). `Source~/Tests/outputReduceTest.cs` (화면, 노멀, 모션 벡터, G 버퍼가 바이트까지 같은가), `Source~/Tests/outputPerf.cs` (GPU 시간).
 - **`MeshletRenderer.collectStats` 기본값 끔**. 저장된 씬 / 프리팹에는 켜진 값이 남아 있으므로, 빌드한 플레이어에서는 `MeshletRenderer.collectStatsInPlayer = true` 를
   넣어야 통계를 모은다. 통계만 다른 렌더러들도 이제 한 그룹으로 묶고, 멤버 중 하나라도 켰으면 그룹 전체를 센다.
 - **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).

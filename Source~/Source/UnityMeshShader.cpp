@@ -97,7 +97,7 @@
                               // g_MSMeshletMotion/g_PSMeshletMotion/g_PSMeshletMotionAlphaTest,
                               // g_MSMeshletShadow/g_PSMeshletShadowAlphaTest, g_PSMeshletUrpLit(Spec)(AlphaTest) (signed DXIL)
 #include "ShadersFullVertexGenerated.h" // 위 MS 중 정점을 읽는 것의 48 B 정점 변형 g_...Full (HMS_FULL_VERTEX, 2026-12-23)
-#include "ShadersReducedOutputGenerated.h" // 출력 줄이기 3 단계 (2026-12-26): g_...NoFade, 알파 클립 g_...Lean, g_...NoTangent 와 그 MS 의 g_...Full
+#include "ShadersReducedOutputGenerated.h" // 남는 출력 더 빼기 (2026-12-26): g_...NoFade, 알파 클립 g_...Lean, g_...NoTangent 와 그 MS 의 g_...Full
 #include "UrpBindingsGenerated.h" // URP Lit PS 의 URP cbuffer / 텍스처 / 샘플러 레지스터 (Tools/urp_bindings.py, 2026-11-26)
 
 using Microsoft::WRL::ComPtr;
@@ -276,8 +276,8 @@ constexpr int kPerfDiagForceIds = 10;        // 평소 셰이더 그대로, kDra
 constexpr int kPerfDiagNoLean = 11;          // HMS_LEAN 끔 (모든 패스): 색 / 깊이-노멀 = 1 단계 그대로 (삼각형 속성 있음), 그림자 / 모션 = 전체 출력 (64 선언은 그대로)
 constexpr int kPerfDiagShadowMotion128 = 12; // 그림자 / 모션 MS 를 128 선언으로 (HMS_LEAN 은 그대로)
 constexpr int kPerfDiagShadowMotionOld = 13; // 그림자 / 모션 MS 를 1 단계 그대로 (128 선언 + 전체 출력). 색 / 깊이-노멀은 평소
-// 출력 줄이기 3 단계 비교 (2026-12-26) — 위 셋처럼 평소 셰이더, 그림 그대로, 모든 패스
-constexpr int kPerfDiagNoStep3 = 14;         // 2 단계 그대로: kDrawFlagNoLodFade / kDrawFlagNoTangent 무시
+// 남는 출력 더 빼기 비교 (2026-12-26) — 위 셋처럼 평소 셰이더, 그림 그대로, 모든 패스
+constexpr int kPerfDiagKeepOutputs = 14;     // 2 단계 그대로: kDrawFlagNoLodFade / kDrawFlagNoTangent 무시
 constexpr int kPerfDiagKeepTangent = 15;     // 크로스페이드 출력만 빼고 탄젠트는 그대로 (kDrawFlagNoTangent 무시)
 constexpr int kPerfDiagCount = 16;
 constexpr UINT kConstSelectedMeshlet = 31;   // Constants.selectedMeshlet — kPerfDiagTriStats 는 뷰포트 크기 / 래스터 컬 모드를 여기에
@@ -4486,10 +4486,10 @@ bool ResolveDraw(DrawEvent& e, MeshletDraw& d)
     const bool smallMeshlets = (p->drawFlags & kDrawFlagSmallMeshlets) != 0 &&
                                !(shadowOrMotion && (diag == kPerfDiagShadowMotion128 || diag == kPerfDiagShadowMotionOld));
     const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
-    // 3 단계 (2026-12-26): 크로스페이드가 꺼진 알파 테스트 PSO, 탄젠트 없는 색 / G 버퍼 / 깊이-노멀. 깊이 전용 (PS 없음) 은 머티리얼과 관계없이 탄젠트가 필요 없다
-    const bool noFade = p->alphaTest && (p->drawFlags & kDrawFlagNoLodFade) != 0 && diag != kPerfDiagNoStep3;
+    // 남는 출력 더 빼기 (2026-12-26): 크로스페이드가 꺼진 알파 테스트 PSO, 탄젠트 없는 색 / G 버퍼 / 깊이-노멀. 깊이 전용 (PS 없음) 은 머티리얼과 관계없이 탄젠트가 필요 없다
+    const bool noFade = p->alphaTest && (p->drawFlags & kDrawFlagNoLodFade) != 0 && diag != kPerfDiagKeepOutputs;
     const bool depthOnly = kind == PipelineKind::MeshletDepthNormals && t.rtvFormat == DXGI_FORMAT_UNKNOWN;
-    const bool noTangent = (depthOnly || (p->drawFlags & kDrawFlagNoTangent) != 0) && diag != kPerfDiagNoStep3 && diag != kPerfDiagKeepTangent;
+    const bool noTangent = (depthOnly || (p->drawFlags & kDrawFlagNoTangent) != 0) && diag != kPerfDiagKeepOutputs && diag != kPerfDiagKeepTangent;
     timer.Next(kCpuDrawPipeline);
     {
         // 레이아웃 / 진단 변형은 이벤트 안에서 같다
@@ -5434,7 +5434,7 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetBindingLayout(int layout)
 // 0 이 아니면 그림이 달라진다 (6 은 그림 그대로 + Stats[12..15]). 같은 세션에서 번갈아 잰다 (Tests/msBottleneckDiag.cs)
 // 7..10 = 정점 출력 줄이기 비교 (2026-12-03: 예전 출력 / 지금 출력 128 선언 / 번호 없음 / 번호 강제 — 10 은 그림 그대로)
 // 11..13 = 2 단계 비교 (그림 그대로, 모든 패스): HMS_LEAN 끔 / 그림자 · 모션 128 선언 / 그림자 · 모션 1 단계 그대로
-// 14..15 = 3 단계 비교 (2026-12-26, 그림 그대로, 모든 패스): 2 단계 그대로 / 크로스페이드 출력만 빼고 탄젠트는 그대로 (Tests/outputPerf.cs)
+// 14..15 = 남는 출력 더 빼기 비교 (2026-12-26, 그림 그대로, 모든 패스): 2 단계 그대로 / 크로스페이드 출력만 빼고 탄젠트는 그대로 (Tests/outputPerf.cs)
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetPerfDiag(int variant)
 {
     if (variant < 0 || variant >= kPerfDiagCount)

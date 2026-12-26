@@ -5,7 +5,7 @@ rem           location: module = parent folder, Unity project = first folder abo
 rem   1) DXC (Windows SDK, signed via dxil.dll): cube PoC + meshlet AS/MS/PS (+alpha test PS) + instance cull CS + motion vector MS/PS + shadow caster MS/PS -> SM 6.5 DXIL
 rem      (color MS x4: 128 / 64 declared output vertices x with / without meshlet+instance ids; URP Lit / DepthNormals PS also without ids, 2026-12-03;
 rem       step 2: lean opaque variants without the primitive attribute (HMS_LEAN) for color / motion / shadow, motion / shadow MS also 64 declared;
-rem       step 3 (2026-12-26): alpha clip without LOD cross-fade drops it too (HMS_NO_FADE / HMS_LEAN PS), materials without normal / detail /
+rem       2026-12-26: alpha clip without LOD cross-fade drops it too (HMS_NO_FADE / HMS_LEAN PS), materials without normal / detail /
 rem       parallax map drop the tangent (HMS_NO_TANGENT))
 rem      + URP Lit PS (Shaders\MeshletUrpLit.hlsl compiles the URP ShaderLibrary of the project: -HV 2018, URP resources auto-bound to space1,
 rem        include paths via directory junctions Build\inc\Packages\... made by Tools\urp_includes.py)
@@ -115,7 +115,7 @@ rem   + rendering layers (2026-12-02, decal layers): second target = URP renderi
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayersAlphaTest -D HMS_NO_IDS=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_alphatest_noids.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormals -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_lean.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletDepthNormalsLayers -D HMS_LEAN=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_depthnormals_layers_lean.cso" "%MESHLET%" || goto :fail
-rem step 3 (2026-12-26, embedded by the third header below): alpha-clipped shadow / motion without LOD cross-fade keep uv but drop the primitive attribute
+rem more unread outputs (2026-12-26, embedded by the third header below): alpha-clipped shadow / motion without LOD cross-fade keep uv but drop the primitive attribute
 %DXC% -nologo -T ms_6_5 -E MSMeshletMotion -D HMS_NO_FADE=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion_nofade.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ms_6_5 -E MSMeshletMotion -D MAX_VERTS=64 -D HMS_NO_FADE=1 -O3 -Qstrip_debug -Fo "%BUILD%\ms_meshlet_motion64_nofade.cso" "%MESHLET%" || goto :fail
 %DXC% -nologo -T ps_6_5 -E PSMeshletMotionAlphaTest -D HMS_NO_FADE=1 -O3 -Qstrip_debug -Fo "%BUILD%\ps_meshlet_motion_alphatest_nofade.cso" "%MESHLET%" || goto :fail
@@ -278,7 +278,7 @@ python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersFullVertexGenerated.h" 
   g_MSMeshletShadowLeanFull="ms_meshlet_shadow_lean_full.cso" g_MSMeshletShadow64LeanFull="ms_meshlet_shadow64_lean_full.cso" g_MSDiagPosFullFull="ms_diag_posfull_full.cso" ^
   g_MSDiagPosMinFull="ms_diag_posmin_full.cso" g_MSDiagTriStatsFull="ms_diag_tristats_full.cso" g_MSDiagLegacyFull="ms_diag_legacy_full.cso" ^
   g_CSCullInstancesSource="cs_cull_instances_source.cso" g_CSPrepareClear="cs_prepare_clear.cso" g_CSPrepareArgs="cs_prepare_args.cso" || goto :fail
-rem third header (2026-12-26): output reduction step 3 (HMS_NO_FADE / HMS_LEAN alpha clip / HMS_NO_TANGENT)
+rem third header (2026-12-26): more unread outputs (HMS_NO_FADE / HMS_LEAN alpha clip / HMS_NO_TANGENT)
 python -I "%ROOT%Tools\embed_shaders.py" "%BUILD%\ShadersReducedOutputGenerated.h" ^
   g_MSMeshletNoTangent="ms_meshlet_notangent.cso" g_MSMeshlet64NoTangent="ms_meshlet64_notangent.cso" ^
   g_MSMeshletNoTangentFull="ms_meshlet_notangent_full.cso" g_MSMeshlet64NoTangentFull="ms_meshlet64_notangent_full.cso" ^

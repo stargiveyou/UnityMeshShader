@@ -314,7 +314,7 @@ half4 MeshletLitSample(uint slot, float2 uv)
 MeshletLitMaterial MeshletLitMaterialFromDrawData()
 {
     MeshletLitMaterial m;
-    m.flags = D.materialFlags;
+    m.flags = MESHLET_SURFACE_FLAGS;
     m.baseColor = half4(D.baseColor);
     m.baseMapST = D.baseMapST;
     m.alphaCutoff = half(D.alphaCutoff);
@@ -458,15 +458,17 @@ float4 MeshletUrpLitShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFr
     return float4(c, MeshletLitOutputAlpha(mf, litColor.a, materialClip));
 }
 
-// 불투명: HMS_LEAN 변형 (2026-12-03) 은 삼각형 속성 입력 없음 (MESHLET_PRIM_INPUT — 커스텀 셰이더 / 정점 색 / 하이라이트 없는 드로우만)
+// HMS_LEAN 변형 (불투명 2026-12-03, 크로스페이드가 꺼진 알파 클립 2026-12-26) 은 삼각형 속성 입력 없음 (MESHLET_PRIM_INPUT — 커스텀 셰이더 / 정점 색 /
+// 하이라이트 없는 드로우만). HMS_NO_TANGENT 변형 (2026-12-26) 은 탄젠트 입력도 없다 (노멀맵 / 디테일 / 패럴랙스 없는 머티리얼만)
 float4 PSMeshletUrpLit(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
 {
     MESHLET_PRIM_DEFAULT
     return MeshletUrpLitShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, false);
 }
 
-float4 PSMeshletUrpLitAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
+float4 PSMeshletUrpLitAlphaTest(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
 {
+    MESHLET_PRIM_DEFAULT
     return MeshletUrpLitShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, true);
 }
 
@@ -519,7 +521,8 @@ MeshletGBufferOut PSMeshletUrpGBuffer(MeshletVaryings a, MESHLET_PRIM_INPUT floa
     return MeshletUrpGBufferShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, false);
 }
 
-MeshletGBufferOut PSMeshletUrpGBufferAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace)
+MeshletGBufferOut PSMeshletUrpGBufferAlphaTest(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace)
 {
+    MESHLET_PRIM_DEFAULT
     return MeshletUrpGBufferShade(UnpackVaryings(a, prim), prim, bary, isFrontFace, true);
 }

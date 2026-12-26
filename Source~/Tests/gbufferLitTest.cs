@@ -2,7 +2,7 @@
 // Same torus, same material, same place, in a Deferred+ camera: MeshRenderer (URP LitGBufferPass) against MeshletRenderer.shadingPath = GBuffer.
 //   V1 every G-buffer target (albedo + flags, specular + occlusion, normal + smoothness, lighting, depth, rendering layers) per pixel
 //   V2 final image after URP's deferred lighting (also proves the stencil value: URP lights only pixels marked as Lit)
-//   V3 the shader variants of one material (default, with ids, without lean) write identical bytes
+//   V3 the shader variants of one material (default, with ids, without lean, with all outputs of 2026-12-03) write identical bytes
 //   V4 the same materials in a Forward+ camera: MeshRenderer against meshlets drawn forward (Rendering Layers off except in the last case)
 //   V5 a Forward+ camera has no G-buffer: shadingPath = GBuffer draws the same image as Forward, the plugin reports no failure
 //   V6 the same material with only its shader changed to HuskyWork/Meshlet Lit (2026-12-24): MeshRenderer against MeshRenderer with URP Lit in both cameras
@@ -84,7 +84,7 @@ static class HmsGBufferDiag
 }
 
 const int W = 640, H = 360;
-const int ForceIds = 10, NoLean = 11;       // kPerfDiag* (UnityMeshShader.cpp)
+const int ForceIds = 10, NoLean = 11, KeepOutputs = 14; // kPerfDiag* (UnityMeshShader.cpp)
 const double MaxBadPixels = 1.0;            // % — 실루엣 / 텍스처 경계에서 래스터가 한 픽셀 어긋나는 몫
 const double MinFinalPsnr = 60.0;           // dB, 물체 픽셀 (Forward 경로의 MeshRenderer 비교가 약 65)
 const double MinParallaxPsnr = 55.0;        // dB, 패럴랙스: meshlet 은 뷰 방향을 픽셀에서, URP Lit 은 정점에서 구해 보간한다 (0.6.0 의 parallaxTest 도 52 ~ 59 dB)
@@ -428,7 +428,7 @@ try
     }
 
     var forwardCases = new List<(string label, Material material, List<int> pixels)>();
-    void Case(string label, Material material, bool clip, int expectedTargets)
+    void Case(string label, Material material, int expectedTargets)
     {
         mrA.sharedMaterial = material;
         mrB.materials = new List<Material> { material };
@@ -458,12 +458,12 @@ try
         double final = FinalPsnr(a.final, b.final, pixels, out int max);
         Check(final >= (label.StartsWith("parallax") ? MinParallaxPsnr : MinFinalPsnr), $"{label}: final image PSNR {final:0.0} dB (max {max}/255)");
         forwardCases.Add((label, material, pixels));
-        foreach (int diag in clip ? new[] { ForceIds } : new[] { ForceIds, NoLean })
+        foreach (int diag in new[] { ForceIds, NoLean, KeepOutputs })
         {
             var v = Shot(false, true, true, diag);
             bool same = v.targets.Length == b.targets.Length;
             for (int i = 0; same && i < v.targets.Length; i++) same = v.targets[i].AsSpan().SequenceEqual(b.targets[i]);
-            Check(same, $"{label}: shader variant {(diag == ForceIds ? "with ids" : "without lean")} writes the same bytes");
+            Check(same, $"{label}: shader variant {(diag == ForceIds ? "with ids" : diag == NoLean ? "without lean" : "with the unread outputs")} writes the same bytes");
         }
         Material own = ToMeshletLit(material);
         mrA.sharedMaterial = own;
@@ -494,24 +494,24 @@ try
 
     log.AppendLine($"Unity {Application.unityVersion}, {MeshShaderNative.dllName}, {SystemInfo.graphicsDeviceName}, {asset.meshletCount} meshlets");
     UsePipeline(RenderingMode.DeferredPlus, false, false);
-    Case("metallic", Lit("metallic", false, false), false, 5);
-    Case("specular setup", Lit("specular", true, false), false, 5);
-    Case("alpha test", Lit("clip", false, true), true, 5);
-    Case("specular setup alpha test", Lit("specular clip", true, true), true, 5);
-    Case("highlights and reflections off", Lit("off", false, false, "_SPECULARHIGHLIGHTS_OFF", "_ENVIRONMENTREFLECTIONS_OFF"), false, 5);
+    Case("metallic", Lit("metallic", false, false), 5);
+    Case("specular setup", Lit("specular", true, false), 5);
+    Case("alpha test", Lit("clip", false, true), 5);
+    Case("specular setup alpha test", Lit("specular clip", true, true), 5);
+    Case("highlights and reflections off", Lit("off", false, false, "_SPECULARHIGHLIGHTS_OFF", "_ENVIRONMENTREFLECTIONS_OFF"), 5);
     Material noShadows = Lit("no shadows", true, false, "_RECEIVE_SHADOWS_OFF", "_SPECULARHIGHLIGHTS_OFF");
     noShadows.SetFloat("_ReceiveShadows", 0f);
     noShadows.SetFloat("_SpecularHighlights", 0f);
-    Case("receive shadows off", noShadows, false, 5);
+    Case("receive shadows off", noShadows, 5);
     Material layered = Lit("parallax detail", false, false, "_PARALLAXMAP", "_DETAIL_SCALED");
     layered.SetTexture("_ParallaxMap", occlusion); layered.SetFloat("_Parallax", 0.03f);
     layered.SetTexture("_DetailAlbedoMap", specularGloss); layered.SetFloat("_DetailAlbedoMapScale", 0.7f);
     layered.SetTexture("_DetailNormalMap", normal); layered.SetTextureScale("_DetailAlbedoMap", new Vector2(3f, 3f));
-    Case("parallax and detail", layered, false, 5);
+    Case("parallax and detail", layered, 5);
     UsePipeline(RenderingMode.DeferredPlus, true, false);
-    Case("accurate normals", Lit("oct", false, false), false, 5);
+    Case("accurate normals", Lit("oct", false, false), 5);
     UsePipeline(RenderingMode.DeferredPlus, false, true);
-    Case("rendering layers", Lit("layers", false, false), false, 6);
+    Case("rendering layers", Lit("layers", false, false), 6);
 
     // 같은 meshlet 을 Forward 로: MeshRenderer 도 Forward+ 로 그려 비교한다. Deferred+ 의 MeshRenderer 와는 비교하지 않는다 —
     // URP 의 두 경로가 MeshRenderer 끼리도 다르다 (_SPECULARHIGHLIGHTS_OFF 재질에서 14 ~ 22 dB, 나머지 약 38 ~ 54 dB)

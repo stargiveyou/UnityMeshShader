@@ -97,6 +97,7 @@
                               // g_MSMeshletMotion/g_PSMeshletMotion/g_PSMeshletMotionAlphaTest,
                               // g_MSMeshletShadow/g_PSMeshletShadowAlphaTest, g_PSMeshletUrpLit(Spec)(AlphaTest) (signed DXIL)
 #include "ShadersFullVertexGenerated.h" // 위 MS 중 정점을 읽는 것의 48 B 정점 변형 g_...Full (HMS_FULL_VERTEX, 2026-12-23)
+#include "ShadersReducedOutputGenerated.h" // 남는 출력 더 빼기 (2026-12-26): g_...NoFade, 알파 클립 g_...Lean, g_...NoTangent 와 그 MS 의 g_...Full
 #include "UrpBindingsGenerated.h" // URP Lit PS 의 URP cbuffer / 텍스처 / 샘플러 레지스터 (Tools/urp_bindings.py, 2026-11-26)
 
 using Microsoft::WRL::ComPtr;
@@ -224,6 +225,9 @@ constexpr uint32_t kDrawFlagSmallMeshlets = 64; // 드로우가 디스패치하�
 constexpr uint32_t kDrawFlagNoIds = 128;        // PS 가 meshlet / 인스턴스 번호를 쓰지 않는다 (C# 판단: 표준 셰이더, 정점 색 / 하이라이트 없음) → URP Lit / 깊이-노멀 PSO 를
                                                 // 번호 없는 MS 출력 (HMS_NO_IDS) 으로. 플러그인이 더 따진다: 인스턴스 틴트를 쓴 적 없는 버퍼만 (2026-12-03)
 constexpr uint32_t kDrawFlagPackedVertices = 256; // vertices = 압축 정점 20 B. 없으면 48 B 정점 → MS 를 HMS_FULL_VERTEX 변형 (g_...Full) 으로 (2026-12-23)
+constexpr uint32_t kDrawFlagNoLodFade = 512;    // LOD 크로스페이드가 꺼진 드로우 (2026-12-26) → 알파 클립 PSO 도 삼각형 속성 없는 변형으로 (HMS_NO_FADE / HMS_LEAN)
+constexpr uint32_t kDrawFlagNoTangent = 1024;   // 머티리얼이 탄젠트를 쓰지 않는다 (C# 판단: 표준 셰이더, 노멀맵 / 디테일 / 패럴랙스 없음) → 번호 없는 색 / G 버퍼 / 깊이-노멀 PSO 를
+                                                // 탄젠트 없는 변형 (HMS_NO_TANGENT) 으로 (2026-12-26)
 
 // 동적 인스턴스 버퍼 (2026-11-26 7번). Instance.flags 비트 (MeshletRender.hlsl INST_*)
 constexpr uint32_t kInstanceHidden = 1;      // AS / 컬링 CS 가 건너뛴다 (화면·통계·모션 벡터·그림자 모두에서 빠짐)
@@ -272,7 +276,10 @@ constexpr int kPerfDiagForceIds = 10;        // 평소 셰이더 그대로, kDra
 constexpr int kPerfDiagNoLean = 11;          // HMS_LEAN 끔 (모든 패스): 색 / 깊이-노멀 = 1 단계 그대로 (삼각형 속성 있음), 그림자 / 모션 = 전체 출력 (64 선언은 그대로)
 constexpr int kPerfDiagShadowMotion128 = 12; // 그림자 / 모션 MS 를 128 선언으로 (HMS_LEAN 은 그대로)
 constexpr int kPerfDiagShadowMotionOld = 13; // 그림자 / 모션 MS 를 1 단계 그대로 (128 선언 + 전체 출력). 색 / 깊이-노멀은 평소
-constexpr int kPerfDiagCount = 14;
+// 남는 출력 더 빼기 비교 (2026-12-26) — 위 셋처럼 평소 셰이더, 그림 그대로, 모든 패스
+constexpr int kPerfDiagKeepOutputs = 14;     // 2 단계 그대로: kDrawFlagNoLodFade / kDrawFlagNoTangent 무시
+constexpr int kPerfDiagKeepTangent = 15;     // 크로스페이드 출력만 빼고 탄젠트는 그대로 (kDrawFlagNoTangent 무시)
+constexpr int kPerfDiagCount = 16;
 constexpr UINT kConstSelectedMeshlet = 31;   // Constants.selectedMeshlet — kPerfDiagTriStats 는 뷰포트 크기 / 래스터 컬 모드를 여기에
 // MeshletDrawParams.passKind
 constexpr uint32_t kPassColor = 0;           // 색 + 깊이 (AS → MSMeshlet → PSMeshlet)
@@ -607,6 +614,12 @@ bool IsUrpGBufferKind(PipelineKind k)
            k == PipelineKind::MeshletUrpGBufferSpecAlphaTest;
 }
 bool IsGBufferKind(PipelineKind k) { return k == PipelineKind::MeshletGBufferTest || IsUrpGBufferKind(k); }
+bool IsAlphaTestKind(PipelineKind k)
+{
+    return k == PipelineKind::MeshletAlphaTest || k == PipelineKind::MeshletMotionAlphaTest || k == PipelineKind::MeshletShadowAlphaTest ||
+           k == PipelineKind::MeshletUrpLitAlphaTest || k == PipelineKind::MeshletUrpLitSpecAlphaTest || k == PipelineKind::MeshletDepthNormalsAlphaTest ||
+           k == PipelineKind::MeshletUrpGBufferAlphaTest || k == PipelineKind::MeshletUrpGBufferSpecAlphaTest;
+}
 bool IsColorKind(PipelineKind k) { return k == PipelineKind::Meshlet || k == PipelineKind::MeshletAlphaTest || IsUrpLitKind(k); }
 
 // MeshletDrawParams.blendState (2026-12-02 투명): bit0 블렌드 켬, bit1 깊이 쓰기 끔, 4..7 SrcBlend, 8..11 DstBlend, 12..15 SrcBlendAlpha,
@@ -1039,14 +1052,18 @@ static_assert(kGBufferTargetCount == 7, "GBufferState::Key packs 7 formats and t
 // perfDiag = kPerfDiag* (처리량 진단, 색 종류에서만 — 나머지는 무시)
 // smallMeshlets = kDrawFlagSmallMeshlets (MS 를 출력 정점 64 선언으로 — 색 / 깊이-노멀 2026-12-03, 모션 벡터 / 그림자 같은 날 2 단계)
 // noIds = meshlet / 인스턴스 번호 없는 MS 출력 + PS (HMS_NO_IDS, 2026-12-03). URP Lit / URP G 버퍼 / 깊이-노멀 종류만, 진단 변형 (perfDiag) 과는 함께 쓰지 않는다
-// lean = 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (HMS_LEAN, 2026-12-03 2 단계): 불투명 URP Lit / URP G 버퍼 / 깊이-노멀 + noIds = 삼각형 속성 없음,
+// lean = PS 가 읽지 않는 MS 출력을 뺀 변형 (HMS_LEAN, 2026-12-03 2 단계): URP Lit / URP G 버퍼 / 깊이-노멀 + noIds = 삼각형 속성 없음,
 //        불투명 그림자 (PS 없음) = 위치만, 불투명 모션 벡터 = uv / 삼각형 속성 없음. 나머지 종류는 무시
+//        알파 테스트 종류는 noFade 일 때만 (2026-12-26): 색 / 깊이-노멀 = 불투명과 같은 MS, 그림자 / 모션 벡터 = uv 는 남긴다 (HMS_NO_FADE)
+// noFade = 크로스페이드가 꺼진 드로우 (kDrawFlagNoLodFade). 알파 테스트 PS 가 삼각형 속성을 읽는 것은 크로스페이드뿐이다
+// noTangent = 탄젠트를 쓰지 않는 머티리얼 (kDrawFlagNoTangent, HMS_NO_TANGENT, 2026-12-26). lean 인 색 / G 버퍼 / 깊이-노멀만, 나머지는 무시
 // fullVertex = 정점 버퍼가 압축되지 않은 48 B 배치 (kDrawFlagPackedVertices 없음, 2026-12-23): 정점을 읽는 MS 를 HMS_FULL_VERTEX 변형으로
 // shadowSlope = 그림자 종류의 경사 바이어스 (kShadowSlopeUnit 배 정수, 0 = 기본 2.5). Unity 7 URP 는 라이트마다 다르다 (2026-12-23)
 // gbuffer = G 버퍼 종류의 타깃 포맷 / 스텐실 (2026-12-23). G 버퍼 종류에서는 반드시 있어야 하고 (rtv 는 쓰지 않음), 나머지 종류는 무시
 ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT dsv, UINT samples, UINT reversedZ, UINT rasterCull = 0, int layout = 0,
     bool alphaToCoverage = false, DXGI_FORMAT rtv1 = DXGI_FORMAT_UNKNOWN, uint32_t blendState = 0, int perfDiag = kPerfDiagNone, bool smallMeshlets = false,
-    bool noIds = false, bool lean = false, bool fullVertex = false, uint32_t shadowSlope = 0, const GBufferState* gbuffer = nullptr)
+    bool noIds = false, bool lean = false, bool fullVertex = false, uint32_t shadowSlope = 0, const GBufferState* gbuffer = nullptr,
+    bool noFade = false, bool noTangent = false)
 {
     if (rasterCull > 2)
         rasterCull = 0;
@@ -1072,11 +1089,11 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         smallMeshlets = fullVertex = false;
     if (perfDiag != kPerfDiagNone || !(IsDepthNormalsKind(kind) || IsUrpLitKind(kind) || IsUrpGBufferKind(kind)))
         noIds = false;
-    // HMS_LEAN: 불투명 종류만 (알파 테스트 PS 는 크로스페이드 = 삼각형 속성, 알파 클립 = uv 를 읽는다). 색 / 깊이-노멀은 번호 없는 PSO 일 때만
-    if (!(kind == PipelineKind::MeshletShadow || kind == PipelineKind::MeshletMotion ||
-          (noIds && (kind == PipelineKind::MeshletUrpLit || kind == PipelineKind::MeshletUrpLitSpec || kind == PipelineKind::MeshletUrpGBuffer ||
-                     kind == PipelineKind::MeshletUrpGBufferSpec || kind == PipelineKind::MeshletDepthNormals))))
+    // HMS_LEAN: 그림자 / 모션 벡터와 번호 없는 색 / G 버퍼 / 깊이-노멀. 알파 테스트 종류는 크로스페이드가 꺼져 있을 때만 (켜져 있으면 PS 가 삼각형 속성을 읽는다)
+    if (!(shadow || IsMotionKind(kind) || noIds) || (IsAlphaTestKind(kind) && !noFade))
         lean = false;
+    if (!lean || !noIds)
+        noTangent = false;
     std::lock_guard<std::mutex> lock(g.psoMutex); // 생성은 포맷 조합마다 한 번뿐이라 잠금 안에서 해도 된다
     // 그림자 PSO 는 깊이 바이어스 세대도 키에 (HMS_SetShadowDepthBias 로 바꾸면 새 PSO). 알파 투 커버리지는 rasterCull 칸의 bit 8
     const int generation = shadow ? (g.shadowBiasGeneration & 0x7FFF) : 0;
@@ -1086,7 +1103,7 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
     shadowSlope = std::min(shadowSlope, 0xFFFFFFu);
     auto key = std::make_tuple(int(kind) | (layout << 8) | (generation << 16), rtv, dsv, samples, reversedZ,
                                rasterCull | (alphaToCoverage ? 0x100u : 0u) | (smallMeshlets ? 0x200u : 0u) | (noIds ? 0x400u : 0u) | (lean ? 0x800u : 0u) |
-                                   (fullVertex ? 0x1000u : 0u), rtv1,
+                                   (fullVertex ? 0x1000u : 0u) | (noTangent ? 0x2000u : 0u), rtv1,
                                UINT(shadow ? shadowSlope : blendState) | (UINT(perfDiag) << 24), // blendState / shadowSlope 는 bit 0..23
                                gbuffer ? gbuffer->Key() : UINT64(0));
     auto it = g.psoCache.find(key);
@@ -1212,13 +1229,14 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         else
             noIds = false; // 번호 없는 PS 가 없는 조합 — 번호 있는 PSO 그대로 (로그에도)
     }
-    // 불투명 PSO 의 남는 출력 빼기 (HMS_LEAN, 2026-12-03 2 단계): 출력 시간은 선언한 출력 성분 수를 따른다 (삼각형 속성 = MAX_PRIMS 128 칸)
+    // PS 가 읽지 않는 출력 빼기 (HMS_LEAN, 2026-12-03 2 단계): 출력 시간은 선언한 출력 성분 수를 따른다 (삼각형 속성 = MAX_PRIMS 128 칸)
+    // 여기 온 알파 테스트 종류는 모두 크로스페이드가 꺼져 있다 (2026-12-26)
     if (lean)
     {
         lean = false;
         if (s.ms.value.pShaderBytecode == g_MSMeshletNoIds)
         {
-            // 불투명 URP Lit / URP G 버퍼 / 깊이-노멀: 삼각형 속성 없음 (깊이 전용 깊이-노멀 = PS 없음 → MS 만)
+            // URP Lit / URP G 버퍼 / 깊이-노멀: 삼각형 속성 없음 (깊이 전용 깊이-노멀 = PS 없음 → MS 만)
             struct PsPair { const void* noIds; D3D12_SHADER_BYTECODE lean; };
             const PsPair pairs[] = {
                 {g_PSMeshletUrpLitNoIds, {g_PSMeshletUrpLitLean, sizeof(g_PSMeshletUrpLitLean)}},
@@ -1227,6 +1245,12 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
                 {g_PSMeshletUrpGBufferSpecNoIds, {g_PSMeshletUrpGBufferSpecLean, sizeof(g_PSMeshletUrpGBufferSpecLean)}},
                 {g_PSMeshletDepthNormalsNoIds, {g_PSMeshletDepthNormalsLean, sizeof(g_PSMeshletDepthNormalsLean)}},
                 {g_PSMeshletDepthNormalsLayersNoIds, {g_PSMeshletDepthNormalsLayersLean, sizeof(g_PSMeshletDepthNormalsLayersLean)}},
+                {g_PSMeshletUrpLitAlphaTestNoIds, {g_PSMeshletUrpLitAlphaTestLean, sizeof(g_PSMeshletUrpLitAlphaTestLean)}},
+                {g_PSMeshletUrpLitSpecAlphaTestNoIds, {g_PSMeshletUrpLitSpecAlphaTestLean, sizeof(g_PSMeshletUrpLitSpecAlphaTestLean)}},
+                {g_PSMeshletUrpGBufferAlphaTestNoIds, {g_PSMeshletUrpGBufferAlphaTestLean, sizeof(g_PSMeshletUrpGBufferAlphaTestLean)}},
+                {g_PSMeshletUrpGBufferSpecAlphaTestNoIds, {g_PSMeshletUrpGBufferSpecAlphaTestLean, sizeof(g_PSMeshletUrpGBufferSpecAlphaTestLean)}},
+                {g_PSMeshletDepthNormalsAlphaTestNoIds, {g_PSMeshletDepthNormalsAlphaTestLean, sizeof(g_PSMeshletDepthNormalsAlphaTestLean)}},
+                {g_PSMeshletDepthNormalsLayersAlphaTestNoIds, {g_PSMeshletDepthNormalsLayersAlphaTestLean, sizeof(g_PSMeshletDepthNormalsLayersAlphaTestLean)}},
             };
             lean = s.ps.value.pShaderBytecode == nullptr;
             for (const PsPair& pair : pairs)
@@ -1250,6 +1274,51 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             s.ps.value = {g_PSMeshletMotionLean, sizeof(g_PSMeshletMotionLean)};
             lean = true;
         }
+        else if (kind == PipelineKind::MeshletShadowAlphaTest)
+        {
+            s.ms.value = {g_MSMeshletShadowNoFade, sizeof(g_MSMeshletShadowNoFade)}; // 위치 + uv
+            s.ps.value = {g_PSMeshletShadowAlphaTestNoFade, sizeof(g_PSMeshletShadowAlphaTestNoFade)};
+            lean = true;
+        }
+        else if (kind == PipelineKind::MeshletMotionAlphaTest)
+        {
+            s.ms.value = {g_MSMeshletMotionNoFade, sizeof(g_MSMeshletMotionNoFade)}; // 삼각형 속성 없음 (uv 는 남긴다)
+            s.ps.value = {g_PSMeshletMotionAlphaTestNoFade, sizeof(g_PSMeshletMotionAlphaTestNoFade)};
+            lean = true;
+        }
+    }
+    // 탄젠트 빼기 (HMS_NO_TANGENT, 2026-12-26): 정점마다 4 성분. 위에서 lean 으로 바꾼 색 / G 버퍼 / 깊이-노멀만
+    if (noTangent)
+    {
+        struct PsPair { const void* lean; D3D12_SHADER_BYTECODE noTangent; };
+        const PsPair pairs[] = {
+            {g_PSMeshletUrpLitLean, {g_PSMeshletUrpLitNoTangent, sizeof(g_PSMeshletUrpLitNoTangent)}},
+            {g_PSMeshletUrpLitAlphaTestLean, {g_PSMeshletUrpLitAlphaTestNoTangent, sizeof(g_PSMeshletUrpLitAlphaTestNoTangent)}},
+            {g_PSMeshletUrpLitSpecLean, {g_PSMeshletUrpLitSpecNoTangent, sizeof(g_PSMeshletUrpLitSpecNoTangent)}},
+            {g_PSMeshletUrpLitSpecAlphaTestLean, {g_PSMeshletUrpLitSpecAlphaTestNoTangent, sizeof(g_PSMeshletUrpLitSpecAlphaTestNoTangent)}},
+            {g_PSMeshletUrpGBufferLean, {g_PSMeshletUrpGBufferNoTangent, sizeof(g_PSMeshletUrpGBufferNoTangent)}},
+            {g_PSMeshletUrpGBufferAlphaTestLean, {g_PSMeshletUrpGBufferAlphaTestNoTangent, sizeof(g_PSMeshletUrpGBufferAlphaTestNoTangent)}},
+            {g_PSMeshletUrpGBufferSpecLean, {g_PSMeshletUrpGBufferSpecNoTangent, sizeof(g_PSMeshletUrpGBufferSpecNoTangent)}},
+            {g_PSMeshletUrpGBufferSpecAlphaTestLean, {g_PSMeshletUrpGBufferSpecAlphaTestNoTangent, sizeof(g_PSMeshletUrpGBufferSpecAlphaTestNoTangent)}},
+            {g_PSMeshletDepthNormalsLean, {g_PSMeshletDepthNormalsNoTangent, sizeof(g_PSMeshletDepthNormalsNoTangent)}},
+            {g_PSMeshletDepthNormalsAlphaTestLean, {g_PSMeshletDepthNormalsAlphaTestNoTangent, sizeof(g_PSMeshletDepthNormalsAlphaTestNoTangent)}},
+            {g_PSMeshletDepthNormalsLayersLean, {g_PSMeshletDepthNormalsLayersNoTangent, sizeof(g_PSMeshletDepthNormalsLayersNoTangent)}},
+            {g_PSMeshletDepthNormalsLayersAlphaTestLean, {g_PSMeshletDepthNormalsLayersAlphaTestNoTangent, sizeof(g_PSMeshletDepthNormalsLayersAlphaTestNoTangent)}},
+        };
+        noTangent = false;
+        if (s.ms.value.pShaderBytecode == g_MSMeshletLean)
+        {
+            noTangent = s.ps.value.pShaderBytecode == nullptr;
+            for (const PsPair& pair : pairs)
+                if (s.ps.value.pShaderBytecode == pair.lean)
+                {
+                    s.ps.value = pair.noTangent;
+                    noTangent = true;
+                    break;
+                }
+            if (noTangent)
+                s.ms.value = {g_MSMeshletNoTangent, sizeof(g_MSMeshletNoTangent)};
+        }
     }
     // 출력 정점 64 선언 (2026-12-03): 출력 메모리가 절반이라 MS 그룹이 더 많이 뜬다. 색 / 깊이-노멀, 2 단계에서 모션 벡터 / 그림자도
     if (smallMeshlets)
@@ -1263,6 +1332,9 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             {g_MSMeshletMotionLean, {g_MSMeshletMotion64Lean, sizeof(g_MSMeshletMotion64Lean)}},
             {g_MSMeshletShadow, {g_MSMeshletShadow64, sizeof(g_MSMeshletShadow64)}},
             {g_MSMeshletShadowLean, {g_MSMeshletShadow64Lean, sizeof(g_MSMeshletShadow64Lean)}},
+            {g_MSMeshletNoTangent, {g_MSMeshlet64NoTangent, sizeof(g_MSMeshlet64NoTangent)}},
+            {g_MSMeshletMotionNoFade, {g_MSMeshletMotion64NoFade, sizeof(g_MSMeshletMotion64NoFade)}},
+            {g_MSMeshletShadowNoFade, {g_MSMeshletShadow64NoFade, sizeof(g_MSMeshletShadow64NoFade)}},
         };
         smallMeshlets = false;
         for (const MsPair& pair : pairs)
@@ -1331,6 +1403,12 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             {g_MSMeshletShadow64, {g_MSMeshletShadow64Full, sizeof(g_MSMeshletShadow64Full)}},
             {g_MSMeshletShadowLean, {g_MSMeshletShadowLeanFull, sizeof(g_MSMeshletShadowLeanFull)}},
             {g_MSMeshletShadow64Lean, {g_MSMeshletShadow64LeanFull, sizeof(g_MSMeshletShadow64LeanFull)}},
+            {g_MSMeshletNoTangent, {g_MSMeshletNoTangentFull, sizeof(g_MSMeshletNoTangentFull)}},
+            {g_MSMeshlet64NoTangent, {g_MSMeshlet64NoTangentFull, sizeof(g_MSMeshlet64NoTangentFull)}},
+            {g_MSMeshletMotionNoFade, {g_MSMeshletMotionNoFadeFull, sizeof(g_MSMeshletMotionNoFadeFull)}},
+            {g_MSMeshletMotion64NoFade, {g_MSMeshletMotion64NoFadeFull, sizeof(g_MSMeshletMotion64NoFadeFull)}},
+            {g_MSMeshletShadowNoFade, {g_MSMeshletShadowNoFadeFull, sizeof(g_MSMeshletShadowNoFadeFull)}},
+            {g_MSMeshletShadow64NoFade, {g_MSMeshletShadow64NoFadeFull, sizeof(g_MSMeshletShadow64NoFadeFull)}},
             {g_MSDiagPosFull, {g_MSDiagPosFullFull, sizeof(g_MSDiagPosFullFull)}},
             {g_MSDiagPosMin, {g_MSDiagPosMinFull, sizeof(g_MSDiagPosMinFull)}},
             {g_MSDiagTriStats, {g_MSDiagTriStatsFull, sizeof(g_MSDiagTriStatsFull)}},
@@ -1449,10 +1527,11 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
             kNames[int(kind)], int(dsv), reversedZ, rasterCull, layout, r.DepthBias, r.SlopeScaledDepthBias,
             smallMeshlets ? ", 64 output vertices" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
     else if (gbuffer)
-        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmts %d %d %d %d %d %d %d, DSV fmt %d, stencil write 0x%02X, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s).",
+        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmts %d %d %d %d %d %d %d, DSV fmt %d, stencil write 0x%02X, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s%s).",
             kNames[int(kind)], int(gbuffer->formats[0]), int(gbuffer->formats[1]), int(gbuffer->formats[2]), int(gbuffer->formats[3]), int(gbuffer->formats[4]),
             int(gbuffer->formats[5]), int(gbuffer->formats[6]), int(dsv), unsigned(gbuffer->stencilWriteMask), samples, reversedZ, rasterCull, layout,
-            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
+            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "", noTangent ? ", no tangent" : "",
+            fullVertex ? ", full vertices" : "");
     else
     {
         char layersText[32] = "";
@@ -1464,9 +1543,10 @@ ID3D12PipelineState* GetPipeline(PipelineKind kind, DXGI_FORMAT rtv, DXGI_FORMAT
         char diagText[24] = "";
         if (perfDiag != kPerfDiagNone)
             std::snprintf(diagText, sizeof(diagText), ", perf diag %d", perfDiag);
-        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmt %d%s, DSV fmt %d, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s%s%s).",
+        Log(kUnityLogTypeLog, "[UnityMeshShader] %s pipeline created (RTV fmt %d%s, DSV fmt %d, %u samples, reversedZ %u, cull %u, layout %d%s%s%s%s%s%s%s).",
             kNames[int(kind)], int(rtv), layersText, int(dsv), samples, reversedZ, rasterCull, layout, blendText, diagText,
-            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "", fullVertex ? ", full vertices" : "");
+            smallMeshlets ? ", 64 output vertices" : "", noIds ? ", no ids" : "", lean ? ", lean" : "", noTangent ? ", no tangent" : "",
+            fullVertex ? ", full vertices" : "");
     }
     g.psoCache.emplace(key, pso);
     return pso.Get();
@@ -4396,28 +4476,33 @@ bool ResolveDraw(DrawEvent& e, MeshletDraw& d)
     // 알파 투 커버리지 (URP Lit 색 패스의 AlphaToMask): 알파 클립 + 머티리얼이 켬 + MSAA 타깃일 때만. 셰이더에는 materialFlags 로 알린다
     const bool alphaToCoverage = colorPass && urpLit && p->alphaTest && (p->drawFlags & kDrawFlagAlphaToCoverage) != 0 && t.samples > 1;
     const int diag = e.perfDiag;
-    // 출력 구성 비교 (11..13) 는 셰이더를 바꾸지 않고 아래 noIds / lean / 64 선언만 바꾼다 (모든 패스)
+    // 출력 구성 비교 (11..15) 는 셰이더를 바꾸지 않고 아래 noIds / lean / 64 선언 / noFade / noTangent 만 바꾼다 (모든 패스)
     const int perfDiag = colorPass && diag < kPerfDiagNoLean ? diag : kPerfDiagNone;
     // 번호 없는 PSO (2026-12-03): C# 이 PS 가 번호를 안 쓴다고 했고, 인스턴스 틴트가 없다 (인스턴싱 끔 또는 틴트를 쓴 적 없는 플러그인 버퍼)
     const bool noIds = (p->drawFlags & kDrawFlagNoIds) != 0 && (mode == kInstancingOff || !instancesEverTinted) && diag != kPerfDiagForceIds;
-    // 불투명 PSO 의 남는 출력 빼기 (HMS_LEAN, 2 단계) — 해당 종류는 GetPipeline 이 가린다. 그림자 / 모션 64 선언도 2 단계
+    // PS 가 읽지 않는 출력 빼기 (HMS_LEAN, 2 단계) — 해당 종류는 GetPipeline 이 가린다. 그림자 / 모션 64 선언도 2 단계
     const bool shadowOrMotion = shadowPass || motionPass;
     const bool lean = diag != kPerfDiagNoLean && !(shadowOrMotion && diag == kPerfDiagShadowMotionOld);
     const bool smallMeshlets = (p->drawFlags & kDrawFlagSmallMeshlets) != 0 &&
                                !(shadowOrMotion && (diag == kPerfDiagShadowMotion128 || diag == kPerfDiagShadowMotionOld));
     const bool fullVertex = (p->drawFlags & kDrawFlagPackedVertices) == 0;
+    // 남는 출력 더 빼기 (2026-12-26): 크로스페이드가 꺼진 알파 테스트 PSO, 탄젠트 없는 색 / G 버퍼 / 깊이-노멀. 깊이 전용 (PS 없음) 은 머티리얼과 관계없이 탄젠트가 필요 없다
+    const bool noFade = p->alphaTest && (p->drawFlags & kDrawFlagNoLodFade) != 0 && diag != kPerfDiagKeepOutputs;
+    const bool depthOnly = kind == PipelineKind::MeshletDepthNormals && t.rtvFormat == DXGI_FORMAT_UNKNOWN;
+    const bool noTangent = (depthOnly || (p->drawFlags & kDrawFlagNoTangent) != 0) && diag != kPerfDiagKeepOutputs && diag != kPerfDiagKeepTangent;
     timer.Next(kCpuDrawPipeline);
     {
         // 레이아웃 / 진단 변형은 이벤트 안에서 같다
         const PipelineKey key{uint32_t(kind), d.targets, p->reversedZ, p->rasterCull, colorPass || shadowPass ? p->blendState : 0u,
-                              (alphaToCoverage ? 1u : 0u) | (smallMeshlets ? 2u : 0u) | (noIds ? 4u : 0u) | (lean ? 8u : 0u) | (fullVertex ? 16u : 0u)};
+                              (alphaToCoverage ? 1u : 0u) | (smallMeshlets ? 2u : 0u) | (noIds ? 4u : 0u) | (lean ? 8u : 0u) | (fullVertex ? 16u : 0u) |
+                                  (noFade ? 32u : 0u) | (noTangent ? 64u : 0u)};
         auto& known = scratch.pipelines;
         auto it = std::find_if(known.begin(), known.end(), [&](const auto& entry) { return entry.first == key; });
         if (it == known.end())
         {
             ID3D12PipelineState* pso = GetPipeline(kind, t.rtvFormat, t.dsvFormat, t.samples, p->reversedZ, p->rasterCull, e.layout, alphaToCoverage, t.rtv1Format,
                                                    colorPass ? p->blendState : 0u, perfDiag, smallMeshlets, noIds, lean, fullVertex,
-                                                   shadowPass ? p->blendState : 0u, gbufferPass ? &t.gbufferState : nullptr);
+                                                   shadowPass ? p->blendState : 0u, gbufferPass ? &t.gbufferState : nullptr, noFade, noTangent);
             it = known.insert(known.end(), {key, pso});
         }
         d.pso = it->second;
@@ -5349,6 +5434,7 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetBindingLayout(int layout)
 // 0 이 아니면 그림이 달라진다 (6 은 그림 그대로 + Stats[12..15]). 같은 세션에서 번갈아 잰다 (Tests/msBottleneckDiag.cs)
 // 7..10 = 정점 출력 줄이기 비교 (2026-12-03: 예전 출력 / 지금 출력 128 선언 / 번호 없음 / 번호 강제 — 10 은 그림 그대로)
 // 11..13 = 2 단계 비교 (그림 그대로, 모든 패스): HMS_LEAN 끔 / 그림자 · 모션 128 선언 / 그림자 · 모션 1 단계 그대로
+// 14..15 = 남는 출력 더 빼기 비교 (2026-12-26, 그림 그대로, 모든 패스): 2 단계 그대로 / 크로스페이드 출력만 빼고 탄젠트는 그대로 (Tests/outputPerf.cs)
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_SetPerfDiag(int variant)
 {
     if (variant < 0 || variant >= kPerfDiagCount)

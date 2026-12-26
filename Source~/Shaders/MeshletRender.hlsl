@@ -58,7 +58,16 @@
 #endif
 // HMS_LEAN (2026-12-03 2 단계): 불투명 PSO 의 PS 가 읽지 않는 MS 출력을 뺀 변형 (MS / PS 를 함께 이 정의로 컴파일).
 //   색 / 깊이-노멀 = 삼각형 속성 없음 (번호도 없음 → HMS_NO_IDS 포함), 그림자 = 위치만, 모션 벡터 = uv · 삼각형 속성 없음.
-//   알파 테스트 PSO 는 크로스페이드 (삼각형 속성) 와 uv 를 읽으므로 해당 없음.
+//   알파 테스트 PSO 는 uv 를 읽고, 크로스페이드가 켜진 드로우는 삼각형 속성도 읽는다 → 아래 두 정의.
+// HMS_NO_FADE (2026-12-26): 크로스페이드가 꺼진 알파 클립 그림자 / 모션 벡터 — uv 는 남기고 삼각형 속성만 뺀 변형.
+//   알파 클립 색 / 깊이-노멀은 uv 가 정점 속성에 있으므로 불투명과 같은 HMS_LEAN MS 를 쓴다 (PS 만 HMS_LEAN 으로 따로 컴파일).
+// HMS_NO_TANGENT (2026-12-26, HMS_LEAN 포함): 색 / 깊이-노멀의 탄젠트도 뺀 변형. 노멀맵 / 디테일 / 패럴랙스가 없는 표준 머티리얼만 (C# k_DrawFlagNoTangent).
+#if defined(HMS_NO_TANGENT) && !defined(HMS_LEAN)
+#define HMS_LEAN 1
+#endif
+#if defined(HMS_LEAN) && !defined(HMS_NO_FADE)
+#define HMS_NO_FADE 1
+#endif
 #if defined(HMS_LEAN) && !defined(HMS_NO_IDS)
 #define HMS_NO_IDS 1
 #endif
@@ -1082,7 +1091,9 @@ struct MeshletVaryings
 {
     float4 pos       : SV_Position;
     float4 normalU   : NORMAL;      // xyz 월드 노멀, w = uv.x
+#if !defined(HMS_NO_TANGENT)
     float4 tangent   : TANGENT;     // xyz 월드, w 부호 (unity_WorldTransformParams.w 반영)
+#endif
     float4 worldPosV : WORLDPOS;    // xyz 월드 위치, w = uv.y
 };
 
@@ -1112,7 +1123,11 @@ VertexOut UnpackVaryings(MeshletVaryings a, PrimitiveOut prim)
     VertexOut v;
     v.pos = a.pos;
     v.normal = a.normalU.xyz;
+#if defined(HMS_NO_TANGENT)
+    v.tangent = float4(0.0, 0.0, 0.0, 1.0); // 이 PSO 의 머티리얼은 탄젠트를 쓰지 않는다 (MESHLET_SURFACE_FLAGS)
+#else
     v.tangent = a.tangent;
+#endif
     v.worldPos = a.worldPosV.xyz;
     v.uv = float2(a.normalU.w, a.worldPosV.w);
 #if defined(HMS_NO_IDS)
@@ -1128,8 +1143,8 @@ VertexOut UnpackVaryings(MeshletVaryings a, PrimitiveOut prim)
 uint PrimTriangle(PrimitiveOut prim) { return prim.triIndex & 0xFFu; }
 uint PrimLodFade(PrimitiveOut prim)  { return prim.triIndex >> 8; }
 
-// 불투명 PS 진입점의 삼각형 속성 입력: HMS_LEAN 이면 입력이 없고 (MS 도 내보내지 않는다) prim = 0 — 불투명 PS 는 읽지 않는다
-// (크로스페이드는 알파 테스트 PSO, 삼각형 번호는 커스텀 셰이더 / 정점 색 / 디버그 뷰만 — 그런 드로우는 HMS_LEAN PSO 를 쓰지 않는다)
+// PS 진입점의 삼각형 속성 입력: HMS_LEAN 이면 입력이 없고 (MS 도 내보내지 않는다) prim = 0 → LodFadeClip 은 아무것도 버리지 않는다
+// (크로스페이드가 켜진 드로우와, 삼각형 번호를 읽는 커스텀 셰이더 / 정점 색 / 디버그 뷰는 HMS_LEAN PSO 를 쓰지 않는다)
 #if defined(HMS_LEAN)
 #define MESHLET_PRIM_INPUT
 #define MESHLET_PRIM_DEFAULT PrimitiveOut prim = (PrimitiveOut)0;
@@ -1143,22 +1158,36 @@ struct LodFadePrimitive
 {
     uint lodFade : LOD_FADE;
 };
+// 그 PS 들의 입력 / 판정. HMS_NO_FADE 면 삼각형 속성이 없다 (크로스페이드가 꺼진 드로우의 페이드 정보는 늘 0 = 모두 보임)
+#if defined(HMS_NO_FADE)
+#define MESHLET_FADE_INPUT
+#define MESHLET_FADE_CLIP(pixel)
+#else
+#define MESHLET_FADE_INPUT , LodFadePrimitive prim
+#define MESHLET_FADE_CLIP(pixel) LodFadeClip(prim.lodFade, pixel);
+#endif
 
 // 정점 하나의 MS 출력 (MSMeshlet 과 진단 MS 공통)
 MeshletVaryings MeshletVertexVaryings(Xform x, Vertex v)
 {
     float3 n = ToWorldNormal(x, v.normal);
     float len = length(n);
+#if !defined(HMS_NO_TANGENT)
     float3 t = ToWorldDir(x, v.tangent.xyz);
     float tlen = length(t);
+#endif
     float3 wp = ToWorld(x, v.position);
+#if !defined(HMS_NO_TANGENT)
     // 음수 스케일이면 바이탄젠트 방향이 뒤집힌다 (URP GetOddNegativeScale)
     float oddNegative = Determinant(x) < 0.0 ? -1.0 : 1.0;
+#endif
 
     MeshletVaryings o;
     o.pos = RasterPosition(x, v.position);
     o.normalU = float4(len > 1e-8 ? n / len : float3(0, 1, 0), v.uv.x);
+#if !defined(HMS_NO_TANGENT)
     o.tangent = float4(tlen > 1e-8 ? t / tlen : float3(0, 0, 0), (v.tangent.w < 0.0 ? -1.0 : 1.0) * oddNegative);
+#endif
     o.worldPosV = float4(wp, v.uv.y);
     return o;
 }
@@ -1517,6 +1546,15 @@ MeshletPixel MakeMeshletPixel(VertexOut v, PrimitiveOut prim, float3 bary, bool 
 
 uint MeshletShaderId() { return D.materialFlags >> MAT_SHADER_ID_SHIFT; }
 
+// 표면 계산이 보는 머티리얼 플래그. 탄젠트가 없는 PSO (HMS_NO_TANGENT) 는 탄젠트 프레임을 쓰는 기능이 모두 꺼진 드로우만 그리므로 (C# MeshletMaterialFlags 의
+// NeedsTangent 와 같은 비트) 그 분기를 컴파일에서 뺀다. 탄젠트를 쓰는 기능을 더하면 두 곳에 비트를 더한다
+#define MAT_NEEDS_TANGENT (MAT_NORMAL_MAP | MAT_DETAIL | MAT_PARALLAX)
+#if defined(HMS_NO_TANGENT)
+#define MESHLET_SURFACE_FLAGS (D.materialFlags & ~uint(MAT_NEEDS_TANGENT))
+#else
+#define MESHLET_SURFACE_FLAGS D.materialFlags
+#endif
+
 // 이 카메라에 추가 라이트 (메인 라이트 외) 가 하나라도 있는가 (색 패스). 추가 라이트 루프를 직접 도는 커스텀 셰이더가
 // 라이트가 없을 때 루프 / 관련 샘플을 통째로 건너뛰는 데 쓴다 (결과는 같다).
 bool MeshletHasAdditionalLights() { return (D.urpFlags & 8u) != 0u; }
@@ -1752,7 +1790,7 @@ float3 BlendNormalRNMMeshlet(float3 n1, float3 n2) // SRP Core CommonMaterial.hl
 
 float3 MeshletSurfaceNormalWS(VertexOut v, PrimitiveOut prim, float3 bary, float2 uv, bool isFrontFace)
 {
-    uint mf = D.materialFlags;
+    uint mf = MESHLET_SURFACE_FLAGS;
     float3 n = v.normal;
     bool unityFront = (mf & MAT_FLIP_FACING) != 0 ? !isFrontFace : isFrontFace;
     uint sid = MeshletShaderId();
@@ -1788,7 +1826,7 @@ float3 MeshletSurfaceNormalWS(VertexOut v, PrimitiveOut prim, float3 bary, float
 // 뷰 방향 = 원근 카메라 식 (GetWorldSpaceNormalizeViewDir 의 원근 경로).
 float2 MeshletParallaxUV(VertexOut v, float2 uv)
 {
-    if (MeshletShaderId() != 0u || (D.materialFlags & MAT_PARALLAX) == 0)
+    if (MeshletShaderId() != 0u || (MESHLET_SURFACE_FLAGS & MAT_PARALLAX) == 0)
         return uv;
     float3 viewDirWS = normalize(D.cameraPos - v.worldPos);
     float renorm = 1.0 / length(v.normal);
@@ -1848,7 +1886,7 @@ float4 DepthNormalsShadeAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary, b
     if (MaterialAlphaClip())
     {
         // 패럴랙스면 옮긴 uv 의 알파 (URP DepthNormals / 색 패스와 같음). 아니면 모든 패스 공통 MeshletAlpha
-        bool parallax = MeshletShaderId() == 0u && (D.materialFlags & MAT_PARALLAX) != 0;
+        bool parallax = MeshletShaderId() == 0u && (MESHLET_SURFACE_FLAGS & MAT_PARALLAX) != 0;
         clip((parallax ? SampleBase(uv).alpha : MeshletAlpha(v.uv)) - D.alphaCutoff);
     }
     return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), MeshletPrepassSmoothness(uv));
@@ -1860,8 +1898,9 @@ float4 PSMeshletDepthNormals(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary :
     return DepthNormalsShade(UnpackVaryings(a, prim), prim, bary, isFrontFace);
 }
 
-float4 PSMeshletDepthNormalsAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
+float4 PSMeshletDepthNormalsAlphaTest(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace) : SV_Target
 {
+    MESHLET_PRIM_DEFAULT
     return DepthNormalsShadeAlphaTest(UnpackVaryings(a, prim), prim, bary, isFrontFace);
 }
 
@@ -1883,8 +1922,9 @@ DepthNormalsLayersOut PSMeshletDepthNormalsLayers(MeshletVaryings a, MESHLET_PRI
     return o;
 }
 
-DepthNormalsLayersOut PSMeshletDepthNormalsLayersAlphaTest(MeshletVaryings a, PrimitiveOut prim, float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace)
+DepthNormalsLayersOut PSMeshletDepthNormalsLayersAlphaTest(MeshletVaryings a, MESHLET_PRIM_INPUT float3 bary : SV_Barycentrics, bool isFrontFace : SV_IsFrontFace)
 {
+    MESHLET_PRIM_DEFAULT
     DepthNormalsLayersOut o;
     o.normal = DepthNormalsShadeAlphaTest(UnpackVaryings(a, prim), prim, bary, isFrontFace);
     o.layers = D.renderingLayers;
@@ -1941,7 +1981,7 @@ void MSMeshletMotion(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                      in payload Payload p,
                      out vertices MotionVertexOut verts[MAX_VERTS],
                      out indices uint3 tris[MAX_PRIMS]
-#if !defined(HMS_LEAN)
+#if !defined(HMS_NO_FADE)
                      , out primitives LodFadePrimitive prims[MAX_PRIMS]
 #endif
                      )
@@ -1968,7 +2008,7 @@ void MSMeshletMotion(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
     if (gtid < counts.y)
     {
         tris[gtid] = MeshletTriangle(ml, gtid);
-#if !defined(HMS_LEAN)
+#if !defined(HMS_NO_FADE)
         LodFadePrimitive fp;
         fp.lodFade = p.fade[gid];
         prims[gtid] = fp;
@@ -1986,19 +2026,15 @@ float2 MotionVectorNdc(float4 curCS, float4 prevCS)
 }
 
 // 입력 시그니처는 MS 출력과 같게. 불투명 PS 는 uv / 삼각형 속성을 읽지 않는다 → 플러그인은 HMS_LEAN 변형 (MS 도 내보내지 않음) 을 쓴다
-#if defined(HMS_LEAN)
-float4 PSMeshletMotion(MotionVertexOut v) : SV_Target
-#else
-float4 PSMeshletMotion(MotionVertexOut v, LodFadePrimitive prim) : SV_Target
-#endif
+float4 PSMeshletMotion(MotionVertexOut v MESHLET_FADE_INPUT) : SV_Target
 {
     return float4(MotionVectorNdc(v.curCS, v.prevCS), 0, 0);
 }
 
-#if !defined(HMS_LEAN) // 알파 테스트는 uv / 삼각형 속성이 있는 MS 와만
-float4 PSMeshletMotionAlphaTest(MotionVertexOut v, LodFadePrimitive prim) : SV_Target
+#if !defined(HMS_LEAN) // 알파 테스트는 uv 가 있는 MS 와만 (크로스페이드가 꺼져 있으면 HMS_NO_FADE)
+float4 PSMeshletMotionAlphaTest(MotionVertexOut v MESHLET_FADE_INPUT) : SV_Target
 {
-    LodFadeClip(prim.lodFade, v.pos.xy); // 색 패스와 같은 픽셀 디더 → 보이는 레벨의 모션 벡터만
+    MESHLET_FADE_CLIP(v.pos.xy) // 색 패스와 같은 픽셀 디더 → 보이는 레벨의 모션 벡터만
     if (MaterialAlphaClip())
         clip(MeshletAlpha(v.uv) - D.alphaCutoff);
     return float4(MotionVectorNdc(v.curCS, v.prevCS), 0, 0);
@@ -2027,7 +2063,7 @@ void MSMeshletShadow(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
                      in payload Payload p,
                      out vertices ShadowVertexOut verts[MAX_VERTS],
                      out indices uint3 tris[MAX_PRIMS]
-#if !defined(HMS_LEAN)
+#if !defined(HMS_NO_FADE)
                      , out primitives LodFadePrimitive prims[MAX_PRIMS]
 #endif
                      )
@@ -2074,7 +2110,7 @@ void MSMeshletShadow(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
     if (gtid < counts.y)
     {
         tris[gtid] = MeshletTriangle(ml, gtid);
-#if !defined(HMS_LEAN)
+#if !defined(HMS_NO_FADE)
         LodFadePrimitive fp;
         fp.lodFade = p.fade[gid];
         prims[gtid] = fp;
@@ -2085,9 +2121,9 @@ void MSMeshletShadow(uint gtid : SV_GroupThreadID, uint gid : SV_GroupID,
 // 불투명 캐스터는 PS 없이 깊이만 (PSO 에 PS 를 넣지 않는다). 알파 클립 캐스터만 이 PS (URP ShadowPassFragment 의 Alpha 클립).
 // LOD 크로스페이드 캐스터도 이 PS: 섀도맵 텍셀 좌표로 디더 (URP LOD_FADE_CROSSFADE 의 그림자 캐스터와 같은 방식 — 섀도 필터가 섞는다)
 #if !defined(HMS_LEAN) // 불투명 캐스터의 HMS_LEAN MS (위치만) 에는 PS 가 없다
-void PSMeshletShadowAlphaTest(ShadowVertexOut v, LodFadePrimitive prim)
+void PSMeshletShadowAlphaTest(ShadowVertexOut v MESHLET_FADE_INPUT)
 {
-    LodFadeClip(prim.lodFade, v.pos.xy);
+    MESHLET_FADE_CLIP(v.pos.xy)
     if (MaterialAlphaClip())
         clip(MeshletAlpha(v.uv) - D.alphaCutoff);
 }

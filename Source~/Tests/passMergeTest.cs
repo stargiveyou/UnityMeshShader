@@ -288,6 +288,7 @@ try
         point.enabled = spot.enabled = lights;
         MeshletHiZ.enabled = hiz;
         ulong fails = MeshShaderNative.failCount;
+        if (cases == 1) Run(false, taa, active); // 새 에디터의 첫 실행은 Deferred+ + 점 / 스폿 그림자 + TAA 에서 뒤의 실행과 다르다 (합치기와 관계없이) → 버린다
         var off = Run(false, taa, active);
         var on = Run(true, taa, active);
         var bad = new StringBuilder();
@@ -309,7 +310,8 @@ try
         }
         Check(badFrames == 0 && lit > 0, $"{label}: {(badFrames == 0 ? $"{Frames} frames identical" : $"{badFrames} of {Frames} frames differ:" + bad)}");
         Check(on.passes == passes && off.passes.IndexOf("Meshlet HMS_Passes_", StringComparison.Ordinal) == 0, $"{label}: passes off '{off.passes}', on '{on.passes}'{(on.passes != passes ? $", expected '{passes}'" : "")}");
-        Check(active.Length == 1 ? on.events == off.events : on.events < off.events && on.events > 0, $"{label}: plugin events off {off.events}, on {on.events}");
+        // 혼자인 렌더러와 드로우마다 이벤트를 넣을 때는 합칠 이벤트가 없다
+        Check((active.Length == 1 || !MeshletEvents.lists ? on.events == off.events : on.events < off.events) && on.events > 0, $"{label}: plugin events off {off.events}, on {on.events}");
         Check(off.stats == on.stats && on.stats.Length > 0, $"{label}: statistics {(off.stats == on.stats ? "identical" + on.stats : $"differ\n     off{off.stats}\n     on {on.stats}")}");
         Check(MeshShaderNative.failCount == fails, $"{label}: plugin failures {MeshShaderNative.failCount - fails}{(MeshShaderNative.failCount != fails ? " '" + MeshShaderNative.LastError + "'" : "")}");
     }

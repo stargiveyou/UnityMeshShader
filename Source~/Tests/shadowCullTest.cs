@@ -3,7 +3,7 @@
 // 카메라 자세는 무작위 (고정된 시드): 지면, 공중, 올려다보기, 좁은 화각, 직교, 렌즈 시프트. 태양도 자세마다 바꾼다 (고도 6 ~ 88 도, 카메라와 나란한 방향 포함).
 // 설정: 캐스케이드 1 ~ 4 개, 소프트 섀도 품질, 해상도, 거리, 분할, 큰 바이어스, 원점에서 먼 씬, Screen Space Shadows (Deferred+), Unity 7 의 캐스케이드 블렌딩 /
 // 커널 크기 / PCSS / 볼륨 안개 (이때는 컬링을 쓰지 않아야 한다). 없는 버전에서는 건너뛴다.
-// 섀도맵은 몇 자세에서 함께 비교한다: 켠 것은 텍셀이 비기만 해야 하고 (더 가까운 깊이가 생기면 안 된다), 설정마다 적어도 한 번은 비어야 한다 (컬링이 정말로 돌았다).
+// 섀도맵은 몇 자세에서 함께 비교한다: 켠 것은 타일 가장자리 말고는 텍셀이 비기만 해야 하고 (더 가까운 깊이가 생기면 안 된다), 설정마다 적어도 한 번은 비어야 한다 (컬링이 정말로 돌았다).
 // 메모리가 모자라면 새 에디터에서 나눠 돌린다: %TEMP%/hms-shadowcull/only.txt 의 글이 이름에 있는 경우만 한다 (예: "Deferred", "PCSS"). poses.txt = 자세 수 (기본 32)
 // 본문은 에디터 프레임을 기다린다 (Camera.Render 가 쓴 메모리는 에디터 프레임이 끝나야 풀린다) → async 메서드로 실행한다.
 // 결과: 반환값 + %TEMP%/hms-shadowcull/report.txt, 다른 자세의 그림.
@@ -379,19 +379,23 @@ try
                 if (a[i + k] != b[i + k]) { count++; break; }
         return count;
     }
-    // 켠 섀도맵에서 빈 텍셀과, 있어서는 안 되는 변화 (빛에 더 가까운 깊이). 반전 Z 면 빛에 가까울수록 크다
-    (long emptied, long wrong, long drawn) CompareAtlas(float[] off, float[] on)
+    // 켠 섀도맵에서 빈 텍셀과, 있어서는 안 되는 변화 (빛에 더 가까운 깊이). 반전 Z 면 빛에 가까울수록 크다.
+    // 타일 가장자리는 예외다: 타일의 측면 평면은 캐스터의 노멀 바이어스를 모르므로, 끈 쪽은 타일 밖에서 안으로 밀려 들어오는 meshlet 을 빼지만 켠 쪽은 그 평면을 쓰지 않을 수 있다
+    (long emptied, long wrong, long edge, long drawn) CompareAtlas(float[] off, float[] on, HmsShadowCullConfig c)
     {
-        long emptied = 0, wrong = 0, drawn = 0;
+        long emptied = 0, wrong = 0, edge = 0, drawn = 0;
         float far = SystemInfo.usesReversedZBuffer ? 0f : 1f, sign = SystemInfo.usesReversedZBuffer ? 1f : -1f;
+        int width = capture.target.width, tile = c.cascades > 1 ? c.resolution / 2 : c.resolution, reach = Mathf.CeilToInt(3.5f * c.normalBias) + 2;
         for (int i = 0; i < off.Length; i++)
         {
             if (off[i] != far) drawn++;
             if (off[i] == on[i]) continue;
-            if ((on[i] - off[i]) * sign > 0f) wrong++;
-            else emptied++;
+            if ((on[i] - off[i]) * sign <= 0f) { emptied++; continue; }
+            int x = i % width % tile, y = i / width % tile;
+            if (Mathf.Min(Mathf.Min(x, tile - 1 - x), Mathf.Min(y, tile - 1 - y)) < reach) edge++;
+            else wrong++;
         }
-        return (emptied, wrong, drawn);
+        return (emptied, wrong, edge, drawn);
     }
 
     var configs = new List<HmsShadowCullConfig>
@@ -428,8 +432,9 @@ try
         Pose(0, c.origin);
         for (int k = 0; k < 2; k++) { Shot(k == 1); await HmsShadowCullFrame.Next(); } // 새 파이프라인의 첫 프레임은 버린다
         int different = 0, withShadow = 0;
-        long emptied = 0, wrong = 0, drawn = 0;
+        long emptied = 0, wrong = 0, edge = 0, drawn = 0;
         string bad = "", once = "", skipped = null;
+        int skippedPoses = 0, skippedOther = 0;
         for (int i = 0; i < poses; i++)
         {
             string pose = Pose(i, c.origin);
@@ -437,11 +442,17 @@ try
             byte[] off = Shot(false);
             float[] atlasOff = captureAtlas && capture.target != null ? ToFloats(Read(capture.target)) : null;
             byte[] on = Shot(true);
-            skipped ??= MeshletShadows.receiverCullingSkipped;
+            string reason = MeshletShadows.receiverCullingSkipped;
+            if (reason != null)
+            {
+                skipped ??= reason;
+                skippedPoses++;
+                if (!pose.StartsWith("lens shift", StringComparison.Ordinal)) skippedOther++;
+            }
             if (atlasOff != null)
             {
-                var d = CompareAtlas(atlasOff, ToFloats(Read(capture.target)));
-                emptied += d.emptied; wrong += d.wrong; drawn += d.drawn;
+                var d = CompareAtlas(atlasOff, ToFloats(Read(capture.target)), c);
+                emptied += d.emptied; wrong += d.wrong; edge += d.edge; drawn += d.drawn;
             }
             captureAtlas = false;
             compared++;
@@ -467,10 +478,11 @@ try
         }
         foreach (MeshletRenderer r in meshlets) r.gameObject.SetActive(false);
         ulong newFails = MeshShaderNative.failCount - fails;
-        bool active = c.fog ? skipped != null && emptied == 0 : skipped == null && emptied > 0;
+        // 안개에서는 언제나, 그 밖에는 렌즈 시프트 (캐스케이드 구가 포개지지 않을 수 있다) 에서만 컬링을 쓰지 않는다
+        bool active = c.fog ? skippedPoses == poses && emptied == 0 : skippedOther == 0 && emptied > 0;
         Check(different == 0 && wrong == 0 && active && withShadow > 0 && newFails == 0,
-              $"{label}: {poses - different} of {poses} images same{bad}{(once != "" ? ", differed only once" + once : "")}, shadow map texels emptied {emptied} of {drawn}, nearer {wrong}, " +
-              $"poses with meshlet shadows {withShadow} of {AtlasPoses}{(skipped != null ? $", culling skipped: {skipped}" : "")}" +
+              $"{label}: {poses - different} of {poses} images same{bad}{(once != "" ? ", differed only once" + once : "")}, shadow map texels emptied {emptied} of {drawn}, nearer {wrong} (+ {edge} at tile edges), " +
+              $"poses with meshlet shadows {withShadow} of {AtlasPoses}{(skipped != null ? $", culling skipped in {skippedPoses} poses ({skippedOther} without lens shift): {skipped}" : "")}" +
               (newFails != 0 ? $", plugin failures {newFails} '{MeshShaderNative.LastError}'" : ""));
     }
     float[] ToFloats(byte[] bytes)

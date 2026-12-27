@@ -4,7 +4,7 @@
 // 맡고 있는 가까운 물체도 뒤 캐스케이드마다 다시 그렸다.
 //
 // 캐스케이드 c 의 섀도맵을 읽는 픽셀은 카메라 절두체 안, 선형 깊이 [begin, end] 의 조각에만 있다.
-//   begin : 앞 캐스케이드의 구가 절두체 단면을 통째로 덮는 깊이까지는 앞 캐스케이드를 읽는다 (URP 는 픽셀을 담은 첫 구를 고른다). 캐스케이드 블렌딩이 켜져
+//   begin : 앞 캐스케이드의 구가 절두체 단면을 통째로 덮는 깊이까지는 앞 캐스케이드를 읽는다 (URP 는 픽셀을 담은 첫 구를 고른다. 아닌 경우는 ReadsAnotherCascade). 캐스케이드 블렌딩이 켜져
 //           있으면 구의 가장자리에서 다음 캐스케이드도 읽으므로 URP 가 주는 배율 (shadowCascadeBlendCullingFactor) 만큼 줄인 구로 본다.
 //   end   : 그림자 거리와 이 캐스케이드 구의 가장 깊은 점 중 가까운 쪽 (그림자 거리 밖은 페이드로 그림자가 0 이다).
 // 이 조각을 빛 쪽으로 끝없이 민 부피의 밖에 있는 캐스터는 어느 픽셀에도 그림자를 드리울 수 없다. 필터가 옆 텍셀을 읽고 바이어스가 위치를 옮기므로
@@ -35,6 +35,7 @@ namespace HuskyLibs.Rendering.MeshShader
         // ---- 카메라. 위치는 모두 카메라 기준 (월드 축) 이다: 원점에서 먼 씬에서도 정밀도가 남는다 ----
         // 절두체 모서리 i 의 선형 깊이 d 인 점 = s_Base[i] + s_Dir[i] * d. 순서: 왼쪽 아래, 오른쪽 아래, 오른쪽 위, 왼쪽 위
         static readonly Vector3[] s_Base = new Vector3[4], s_Dir = new Vector3[4];
+        static readonly Vector2[] s_Power = new Vector2[8];
         static Vector3 s_Origin, s_Right, s_Up, s_Forward;
         static bool s_Orthographic;
         static float s_Near;
@@ -70,6 +71,8 @@ namespace HuskyLibs.Rendering.MeshShader
 
             Vector3 light = lightDirection.normalized;
             float distance = cameraData.maxShadowDistance * 1.001f;
+            if (count == 4 && ReadsAnotherCascade(cascades, distance))
+                return "캐스케이드 구가 차례로 포개지지 않아 다른 캐스케이드를 읽는 픽셀이 있음";
             for (int c = 0; c < count; c++)
             {
                 ref MeshletShadowCascade cascade = ref cascades[c];
@@ -160,6 +163,48 @@ namespace HuskyLibs.Rendering.MeshShader
                 end = Mathf.Min(end, Vector3.Dot((Vector3)own - s_Origin, s_Forward) + own.w * 1.001f);
             }
             return begin < end;
+        }
+
+        /// <summary>
+        /// URP 의 ComputeCascadeIndex 는 구가 차례로 포개질 때만 픽셀을 담은 첫 구를 고른다. 구 1 과 3 의 안이고 0 과 2 의 밖인 픽셀은 캐스케이드 0 의 섀도맵을 읽는다
+        /// (4 - 3 - 1 = 0). 렌즈 시프트처럼 절두체가 비대칭이면 화면에 그런 픽셀이 있을 수 있고, 어느 텍셀을 읽을지 여기서 정할 수 없으므로 컬링을 쓰지 않는다.
+        /// </summary>
+        /// <remarks>
+        /// 점과 구의 거듭제곱 (거리² - 반지름²) 이 구 3 과 1 모두 구 2 보다 작은 점이 절두체에 있는지 본다. 거듭제곱의 차이는 위치에 선형이라 절두체의 다섯 꼭짓점에서만
+        /// 계산한다: (차이 1, 차이 3) 평면에서 다섯 점의 볼록 껍질이 음의 사분면과 만나면 두 점을 잇는 어떤 선분도 만난다. 구 0 의 밖이라는 조건은 뺐으므로 넉넉한 쪽이다.
+        /// </remarks>
+        internal static bool ReadsAnotherCascade(MeshletShadowCascade[] cascades, float distance)
+        {
+            Vector4 sphere1 = cascades[1].slice.splitData.cullingSphere, sphere2 = cascades[2].slice.splitData.cullingSphere, sphere3 = cascades[3].slice.splitData.cullingSphere;
+            int corners = s_Orthographic ? 8 : 5; // 원근의 가까운 쪽은 카메라 한 점
+            for (int i = 0; i < corners; i++)
+            {
+                Vector3 p = i < 4 ? s_Base[i] + s_Dir[i] * distance : s_Base[i - 4] + s_Dir[i - 4] * s_Near;
+                float power2 = Power(p, sphere2);
+                s_Power[i] = new Vector2(Power(p, sphere1) - power2, Power(p, sphere3) - power2);
+            }
+            for (int i = 0; i < corners; i++)
+                for (int k = i; k < corners; k++)
+                {
+                    float from = 0f, to = 1f;
+                    if (Negative(s_Power[i].x, s_Power[k].x, ref from, ref to) && Negative(s_Power[i].y, s_Power[k].y, ref from, ref to))
+                        return true;
+                }
+            return false;
+
+            static float Power(Vector3 p, Vector4 sphere) => (p - ((Vector3)sphere - s_Origin)).sqrMagnitude - sphere.w * sphere.w;
+
+            // a + (b - a) t < 0 인 t 만 [from, to] 에 남긴다
+            static bool Negative(float a, float b, ref float from, ref float to)
+            {
+                if (a >= 0f && b >= 0f)
+                    return false;
+                if (a >= 0f)
+                    from = Mathf.Max(from, a / (a - b));
+                else if (b >= 0f)
+                    to = Mathf.Min(to, a / (a - b));
+                return from < to || (from == to && a < 0f && b < 0f);
+            }
         }
 
         /// <summary>절두체의 단면이 구 안에 통째로 드는 깊이 구간 (네 모서리가 모두 안이면 단면 전체가 안이다).</summary>

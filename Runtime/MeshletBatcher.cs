@@ -90,6 +90,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 s_GroupList.Clear();
                 s_Groups.Clear();
                 MeshletCameraCache.ReleaseAll();
+                MeshletPasses.ReleaseAll();
                 MeshletHiZ.ReleaseAll();
                 MeshletRayTracing.ReleaseAll();
                 if (s_Subscribed)
@@ -143,6 +144,7 @@ namespace HuskyLibs.Rendering.MeshShader
             MeshletDrawList.BeginCamera();
             MeshletEvents.BeginCamera();
             MeshletPrepare.BeginCamera();
+            MeshletPasses.BeginCamera();
             MeshletUrpReflection.CheckOnce(); // URP 내부 멤버가 없어진 버전이면 콘솔에 한 번 알린다 (2026-12-23)
             Regroup();
             GeometryUtility.CalculateFrustumPlanes(camera, s_CameraPlanes);
@@ -192,6 +194,7 @@ namespace HuskyLibs.Rendering.MeshShader
                         t.renderer.EnqueueTransparentPass(t.target);
                 s_Transparent.Clear();
             }
+            MeshletPasses.Flush(); // 종류와 이벤트가 같은 패스는 하나로 합쳐 넣는다 (2026-12-27)
             // 모든 1차 색 패스 뒤 (같은 이벤트): HiZ 빌드 → 참여 렌더러의 2차 패스
             MeshletHiZ.EndCamera(camera);
             // MSAA 카메라: 불투명 meshlet 을 다 그린 뒤 색의 해상 사본을 새로 (2026-12-25)

@@ -12,6 +12,7 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
         static bool s_PickMode;
         double m_LastRepaint;
         Recorder m_Recorder;
+        string m_RecorderName;
         float m_GpuMs;
 
         void OnEnable() => EditorApplication.update += Tick;
@@ -25,9 +26,10 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
             var r = (MeshletRenderer)target;
             if (r != null && !string.IsNullOrEmpty(r.samplerName))
             {
-                if (m_Recorder == null || !m_Recorder.isValid)
+                if (m_Recorder == null || !m_Recorder.isValid || m_RecorderName != r.samplerName)
                 {
-                    m_Recorder = Recorder.Get(r.samplerName);
+                    m_RecorderName = r.samplerName; // 다른 렌더러들과 한 패스로 합쳐지면 바뀐다
+                    m_Recorder = Recorder.Get(m_RecorderName);
                     m_Recorder.enabled = true;
                 }
                 if (m_Recorder.gpuElapsedNanoseconds > 0)
@@ -436,7 +438,8 @@ namespace HuskyLibs.Rendering.MeshShader.Editor
                 $"  프러스텀 컬링 {s.frustumCulled:N0} ({s.frustumCulled / tested:P0})\n" +
                 $"  콘(백페이스) 컬링 {s.coneCulled:N0} ({s.coneCulled / tested:P0})\n" +
                 $"  그림 {s.drawn:N0} ({s.drawn / tested:P0}) → 삼각형 {s.triangles:N0}, 정점 {s.vertices:N0}\n" +
-                $"패스 GPU {m_GpuMs:0.000} ms (모든 카메라 합) | 수신 프레임 {s.frame}", MessageType.None);
+                $"패스 GPU {m_GpuMs:0.000} ms (모든 카메라 합{(r.samplerRendererCount > 1 ? $", 함께 그리는 렌더러 {r.samplerRendererCount}개의 합" : "")}) | " +
+                $"수신 프레임 {s.frame}", MessageType.None);
         }
 
         static void FrameMeshlet(MeshletRenderer r, int m)

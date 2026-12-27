@@ -251,7 +251,12 @@ namespace HuskyLibs.Rendering.MeshShader
         public string status { get; private set; } = string.Empty;
         public MeshletGpuStats lastStats { get; private set; }
         public bool hasFrozenCulling => m_Frozen;
-        public string samplerName => m_SamplerName;
+        /// <summary>
+        /// 이 렌더러의 불투명 서브메시를 그리는 색 / G 버퍼 패스의 GPU 샘플러 이름. 다른 렌더러들과 함께 쓰는 패스면 (MeshletPasses) 그 패스의 것이라 시간도 렌더러들의 합이다.
+        /// </summary>
+        public string samplerName { get; private set; }
+        /// <summary>그 패스가 그리는 렌더러 수 (배칭 그룹은 1).</summary>
+        public int samplerRendererCount { get; private set; }
         /// <summary>업로드된 인스턴스 수 (Off 면 0).</summary>
         public int instanceCount => m_InstanceHandle != 0 ? (int)m_InstanceInfo.count : 0;
         /// <summary>음수 행렬식(거울상) 인스턴스 수. 양수 인스턴스 뒤에 모여 있다.</summary>
@@ -390,7 +395,8 @@ namespace HuskyLibs.Rendering.MeshShader
 
         void OnEnable()
         {
-            m_SamplerName = "Meshlet " + name;
+            samplerName = m_SamplerName = "Meshlet " + name;
+            samplerRendererCount = 1;
             if (!MeshShaderNative.TryInitialize(out string reason))
             {
                 status = "비활성: " + reason;
@@ -667,8 +673,32 @@ namespace HuskyLibs.Rendering.MeshShader
                 return;
             m_TransparentPass.renderPassEvent = transparentPassEvent;
             m_TransparentPass.requiresIntermediateTexture = m_Pass.requiresIntermediateTexture; // 같은 카메라의 BeginCamera 가 정했다
-            renderer.EnqueuePass(m_TransparentPass);
+            MeshletPasses.Enqueue(renderer, m_TransparentPass);
         }
+
+        /// <summary>MeshletPasses: 이 렌더러를 그릴 패스가 정해졌다 (자기 것이거나 다른 렌더러들과 함께 쓰는 것).</summary>
+        internal void OnPassEnqueued(MeshletStagePass pass)
+        {
+            if (pass.stage != MeshletPassStage.Color && pass.stage != MeshletPassStage.GBuffer)
+                return;
+            samplerName = pass.samplerName;
+            samplerRendererCount = pass.owners.Count;
+        }
+
+        /// <summary>MeshletPasses: 여러 렌더러가 함께 쓰는 패스.</summary>
+        internal static MeshletStagePass CreateSharedPass(MeshletPassStage stage) => stage switch
+        {
+            MeshletPassStage.Shadow => new MeshletShadowPass(null),
+            MeshletPassStage.DepthNormals => new MeshletDepthNormalsPass(null),
+            MeshletPassStage.GBuffer => new MeshletGBufferPass(null),
+            MeshletPassStage.Color => new MeshletPass(null, false),
+            MeshletPassStage.Motion => new MeshletMotionPass(null),
+            MeshletPassStage.Transparent => new MeshletPass(null, true),
+            _ => throw new ArgumentOutOfRangeException(nameof(stage)),
+        };
+
+        /// <summary>패스 기록에서: 지금 그릴 수 있는가 (패스를 넣은 뒤에 꺼졌거나 없어진 렌더러는 건너뛴다).</summary>
+        static bool CanDraw(MeshletRenderer r) => r != null && r.asset != null && r.hasGpuAsset;
 
         internal bool PrepareAsset() => EnsureBuffers();
 
@@ -1112,7 +1142,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (shadowProxyCaster)
                     SubmitShadowProxy(camera); // 이 카메라의 컬링 전에 (URP 캐스터가 없어도 섀도맵이 만들어지게)
                 m_ShadowPass.renderPassEvent = RenderPassEvent.AfterRenderingShadows;
-                data.scriptableRenderer.EnqueuePass(m_ShadowPass);
+                MeshletPasses.Enqueue(data.scriptableRenderer, m_ShadowPass);
             }
             if (shadowCasting == ShadowCastingMode.ShadowsOnly)
                 return; // 색 / 깊이 텍스처 갱신 / 모션 벡터 없음
@@ -1208,14 +1238,14 @@ namespace HuskyLibs.Rendering.MeshShader
             if (prepass)
             {
                 m_DepthNormalsPass.renderPassEvent = MeshletSsao.k_PrepassEvent;
-                data.scriptableRenderer.EnqueuePass(m_DepthNormalsPass);
+                MeshletPasses.Enqueue(data.scriptableRenderer, m_DepthNormalsPass);
                 MeshletSsao.RequestDepthCopy(camera);
             }
 
             if (gbuffer)
             {
                 m_GBufferPass.renderPassEvent = MeshletGBuffer.k_Event;
-                data.scriptableRenderer.EnqueuePass(m_GBufferPass);
+                MeshletPasses.Enqueue(data.scriptableRenderer, m_GBufferPass);
             }
             // 나눠 그리면 색 패스는 Deferred 조명 뒤 (그 앞이면 조명이 덮고, HiZ 2차 전이면 Indirect 컬링 버퍼의 보류 목록도 지운다)
             RenderPassEvent forwardEvent = split ? (RenderPassEvent)Mathf.Max((int)passEvent, (int)RenderPassEvent.AfterRenderingDeferredLights) : passEvent;
@@ -1224,7 +1254,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (split)
                     m_SplitCamera = camera;
                 m_Pass.renderPassEvent = forwardEvent;
-                data.scriptableRenderer.EnqueuePass(m_Pass);
+                MeshletPasses.Enqueue(data.scriptableRenderer, m_Pass);
                 MeshletMsaaResolve.Request(camera, forwardEvent); // MSAA 카메라: 뒤에서 색을 읽는 패스 (SSR 등) 에 meshlet 이 보이게
             }
             RenderPassEvent colorEvent = gbuffer && !split ? MeshletGBuffer.k_Event : forwardEvent; // 불투명 서브메시를 다 그린 이벤트
@@ -1244,7 +1274,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 MeshletDepthRefreshPass.Enqueue(data.scriptableRenderer, camera, forwardEvent);
 
             // 모션 벡터: URP 가 모션 벡터를 그린 뒤(가장 늦게는 투명 뒤), 후처리(TAA/DLSS/모션 블러)가 읽기 전.
-            // 같은 이벤트면 먼저 넣은 색 패스가 먼저 실행된다 (URP 는 안정 정렬).
+            // 같은 이벤트면 색 패스가 먼저 실행된다 (MeshletPassStage 순서, URP 는 안정 정렬).
             // 레이트레이싱 그림자의 디노이즈가 모션 벡터로 다시 투영할 때 (2026-11-30): 이 렌더러가 깊이 프리패스를 그렸으면 모션 벡터 패스를
             // 그 바로 뒤 (같은 이벤트, 나중에 넣음 → 그림자 패스보다 먼저) 로 당긴다. URP 는 이미 프리패스 직후에 모션 벡터를 그렸고, 깊이는
             // 프리패스가 쓴 대상으로 테스트한다. 모션 벡터를 쓰는 카메라 (TAA 등) 면 늘, 아니면 이 렌더러가 움직일 때만 그린다.
@@ -1260,9 +1290,8 @@ namespace HuskyLibs.Rendering.MeshShader
                 m_MotionEarly = early || (prepass && game && MeshletRayTracing.WantsMotionVectors(camera));
                 m_MotionPass.renderPassEvent = m_MotionEarly ? MeshletSsao.k_PrepassEvent
                     : (RenderPassEvent)Mathf.Max((int)(beforeSsr ? ssrEvent : RenderPassEvent.BeforeRenderingPostProcessing), (int)colorEvent);
-                m_MotionPass.ConfigureInput(motionVectors == MeshletMotionVectorMode.Always && game
-                    ? ScriptableRenderPassInput.Motion : ScriptableRenderPassInput.None);
-                data.scriptableRenderer.EnqueuePass(m_MotionPass);
+                m_MotionPass.urpInput = motionVectors == MeshletMotionVectorMode.Always && game ? ScriptableRenderPassInput.Motion : ScriptableRenderPassInput.None;
+                MeshletPasses.Enqueue(data.scriptableRenderer, m_MotionPass);
             }
         }
 
@@ -1802,27 +1831,45 @@ namespace HuskyLibs.Rendering.MeshShader
             }
         }
 
+        /// <summary>패스 하나에서 렌더러 하나의 몫.</summary>
+        struct DrawRecord
+        {
+            public MeshletRenderer owner;
+            public MeshletDrawList draws;
+            public InstanceUpload upload;        // 인스턴싱: 드로우 앞에 넣을 동적 인스턴스 업로드 (handle 0 = 없음)
+            public bool receive;                 // 그림자 받기 (색 패스): URP 섀도 아틀라스 + 수신 상수
+            public bool rayTraced;               // 레이트레이싱 그림자를 읽는다
+            public IntPtr urpPerDraw;            // URP Lit: UnityPerDraw 블록 (0 = URP Lit 드로우 없음)
+        }
+
+        // 기록하는 패스가 렌더러들의 몫을 모으는 곳 (PassData.Set 이 가져가며 비운다)
+        static readonly List<DrawRecord> s_Records = new List<DrawRecord>(), s_AdditionalRecords = new List<DrawRecord>();
+
         /// <summary>모든 meshlet 패스의 RenderGraph 데이터 (RenderGraph 가 재사용하므로 Set 이 전부 채운다).</summary>
         class PassData
         {
             public MeshletPassInputs inputs;     // 같은 이벤트의 패스들이 함께 쓰는 대상 / URP 텍스처
-            public MeshletDrawList draws;
-            public InstanceUpload upload;        // 인스턴싱: 드로우 앞에 넣을 동적 인스턴스 업로드 (handle 0 = 없음)
-            public MeshletPrepare.Phase prepare; // Indirect: 같은 단계의 패스들과 함께 컬링한다 (없으면 null)
-            public bool receive;                 // 그림자 받기 (색 패스): URP 섀도 아틀라스 + 수신 상수
-            public bool rayTraced;               // 레이트레이싱 그림자를 읽는다
-            public IntPtr urpPerDraw;            // URP Lit: UnityPerDraw 블록 (0 = URP Lit 드로우 없음)
+            public MeshletPrepare.Phase prepare; // Indirect: 같은 단계의 드로우를 함께 컬링한다 (없으면 null)
+            public readonly List<DrawRecord> records = new List<DrawRecord>();
 
-            public void Set(MeshletPassInputs passInputs, MeshletDrawList drawList, in InstanceUpload instanceUpload, MeshletPassKind kind,
-                bool receiveShadows = false, bool rayTracedShadows = false, IntPtr perDraw = default)
+            /// <summary>드로우 값을 다 정한 뒤에 부른다.</summary>
+            public void Set(MeshletPassInputs passInputs, MeshletPassKind kind, List<DrawRecord> source)
             {
                 inputs = passInputs;
-                draws = drawList;
-                upload = instanceUpload;
-                prepare = MeshletPrepare.Join(kind, passInputs.passEvent, drawList, instanceUpload);
-                receive = receiveShadows;
-                rayTraced = rayTracedShadows;
-                urpPerDraw = perDraw;
+                prepare = null;
+                records.Clear();
+                foreach (DrawRecord r in source)
+                {
+                    DrawRecord record = r;
+                    MeshletPrepare.Phase phase = MeshletPrepare.Join(kind, passInputs.passEvent, record.draws, record.upload);
+                    if (phase != null) // 종류와 이벤트가 같으므로 모두 같은 단계다. 업로드도 단계가 넣는다
+                    {
+                        prepare = phase;
+                        record.upload = default;
+                    }
+                    records.Add(record);
+                }
+                source.Clear();
             }
         }
 
@@ -1861,7 +1908,10 @@ namespace HuskyLibs.Rendering.MeshShader
             return colorBuffer != IntPtr.Zero;
         }
 
-        /// <summary>공용 렌더 함수: 대상과 카메라 블록을 드로우마다 채우고 플러그인 이벤트를 넣는다.</summary>
+        /// <summary>
+        /// 공용 렌더 함수: 대상과 카메라 블록을 드로우마다 채우고 플러그인 이벤트를 넣는다. 업로드를 모두 앞에 두어 드로우가 끊기지 않게 한다
+        /// (플러그인은 이어진 드로우의 대상과 리소스 상태를 한 번만 다룬다).
+        /// </summary>
         static void ExecuteDraws(PassData data, UnsafeGraphContext ctx)
         {
             using var cpu = MeshletCpu.Issue.Auto();
@@ -1870,10 +1920,16 @@ namespace HuskyLibs.Rendering.MeshShader
             // Unity 가 다루는 리소스 작업(SetBufferData/AsyncReadback)을 플러그인 이벤트와 섞지 않는다.
             CommandBuffer cmd = CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd);
             var events = new MeshletEventList();
-            MeshletPrepare.Issue(cmd, ref events, data.prepare, data.upload);
-            BindDraws(data.draws, data.inputs, targets, data.receive, data.rayTraced, data.urpPerDraw);
-            MeshletEvents.Draw(cmd, ref events, data.draws);
+            foreach (DrawRecord r in data.records)
+                MeshletEvents.Upload(cmd, ref events, r.upload);
+            MeshletPrepare.Issue(cmd, ref events, data.prepare, default);
+            foreach (DrawRecord r in data.records)
+            {
+                BindDraws(r.draws, data.inputs, targets, r.receive, r.rayTraced, r.urpPerDraw);
+                MeshletEvents.Draw(cmd, ref events, r.draws);
+            }
             events.Issue(cmd);
+            data.records.Clear();
         }
 
         /// <summary>
@@ -2040,39 +2096,71 @@ namespace HuskyLibs.Rendering.MeshShader
         /// HiZ 에 참여하면 드로우를 1차 (Main) 로 그리고, 같은 드로우의 2차 사본 + 이 패스가 계산한 그림자 받기 / URP 값을
         /// MeshletHiZ 에 넘긴다 (카메라당 2차 패스 1개가 HiZ 빌드 뒤에 한꺼번에 그린다).
         /// </summary>
-        sealed class MeshletPass : ScriptableRenderPass
+        sealed class MeshletPass : MeshletStagePass
         {
-            readonly MeshletRenderer m_Owner;
             readonly bool m_Transparent;   // 투명 머티리얼 패스 (2026-12-02): 투명 서브메시만, 블렌드, HiZ / 레이트레이싱 그림자 / 통계 상태 없음
-            readonly string m_Name;
 
             public MeshletPass(MeshletRenderer owner, bool transparent)
+                : base(transparent ? MeshletPassStage.Transparent : MeshletPassStage.Color, owner,
+                       owner == null ? transparent ? "Meshlet Transparent" : "Meshlet Color" : transparent ? owner.m_SamplerName + " Transparent" : owner.m_SamplerName)
             {
-                m_Owner = owner;
                 m_Transparent = transparent;
-                m_Name = transparent ? owner.m_SamplerName + " Transparent" : owner.m_SamplerName;
-                profilingSampler = new ProfilingSampler(m_Name);
             }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
                 using var cpu = MeshletCpu.RecordColor.Auto();
-                var o = m_Owner;
-                if (o == null || o.asset == null || !o.hasGpuAsset)
-                    return;
                 var resourceData = frameData.Get<UniversalResourceData>();
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return; // 중간 텍스처(단일 뷰)만 지원
 
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                MeshletPassInputs inputs = null;
+                bool urp = false, receive = false, rayTraced = false;
+                s_Records.Clear();
+                foreach (MeshletRenderer o in owners)
+                    if (CanDraw(o) && RecordRenderer(o, frameData, resourceData, cameraData, cache, ref inputs, out DrawRecord record))
+                    {
+                        urp |= record.urpPerDraw != IntPtr.Zero;
+                        receive |= record.receive;
+                        rayTraced |= record.rayTraced;
+                        s_Records.Add(record);
+                    }
+                if (s_Records.Count == 0)
+                    return;
+
+                using (MeshletCpu.AddPass.Auto())
+                using (var builder = renderGraph.AddUnsafePass<PassData>(samplerName, out var passData, profilingSampler))
+                {
+                    passData.Set(inputs, MeshletPassKind.Color, s_Records);
+                    if (urp)
+                        inputs.UseUrpInputs(builder);
+                    if (rayTraced)
+                        builder.UseTexture(inputs.rtShadow, AccessFlags.Read);
+                    builder.UseTexture(inputs.color, AccessFlags.ReadWrite);
+                    if (inputs.depth.IsValid())
+                        builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
+                    if (receive)
+                        builder.UseTexture(inputs.shadowMap, AccessFlags.Read); // URP + meshlet 캐스터가 다 그린 뒤
+                    builder.AllowPassCulling(false);
+                    builder.AllowGlobalStateModification(true);
+                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
+                }
+            }
+
+            /// <summary>렌더러 하나의 드로우를 만들고 값을 다 정한다. false = 그릴 것이 없다.</summary>
+            bool RecordRenderer(MeshletRenderer o, ContextContainer frameData, UniversalResourceData resourceData, UniversalCameraData cameraData,
+                MeshletCameraCache cache, ref MeshletPassInputs inputs, out DrawRecord record)
+            {
+                record = default;
                 Camera camera = cameraData.camera;
                 var lightData = frameData.Get<UniversalLightData>();
-                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
                 bool split = !m_Transparent && o.m_SplitCamera == camera; // G 버퍼 패스가 나머지 불투명 서브메시를 이미 그렸다
                 MeshletDrawList draws = o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.Color, out InstanceUpload upload,
                     m_Transparent ? Surfaces.Transparent : split ? Surfaces.ForwardOnly : Surfaces.Opaque);
                 if (draws == null)
-                    return;
+                    return false;
                 // urp = URP Lit 드로우가 있다, urpShaded = 그중 Unlit 이 아닌 것 (그림자를 받을 수 있는 것), wantsReceive = 섀도맵 그림자를 받으려는 것
                 bool urp = false, urpShaded = false, wantsReceive = false;
                 for (int i = 0; i < draws.Count; i++)
@@ -2086,7 +2174,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 }
 
                 // 이 이벤트의 색 패스들이 함께 쓰는 대상과 URP 텍스처
-                MeshletPassInputs inputs = cache.GetInputs(m_Transparent ? MeshletPassInputs.Use.Transparent : MeshletPassInputs.Use.Color, renderPassEvent, out bool created);
+                inputs = cache.GetInputs(m_Transparent ? MeshletPassInputs.Use.Transparent : MeshletPassInputs.Use.Color, renderPassEvent, out bool created);
                 if (created)
                 {
                     inputs.color = resourceData.activeColorTexture;
@@ -2181,24 +2269,8 @@ namespace HuskyLibs.Rendering.MeshShader
                     else if (!split && o.SplitHiZ(draws) is { } postDraws)
                         MeshletHiZ.AddPostRecord(camera, new MeshletHiZ.PostRecord { draws = postDraws, receive = receive, urpPerDraw = perDraw });
                 }
-
-                using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
-                {
-                    passData.Set(inputs, draws, upload, MeshletPassKind.Color, receive, rayTraced, perDraw);
-                    if (urp)
-                        inputs.UseUrpInputs(builder);
-                    if (rayTraced)
-                        builder.UseTexture(inputs.rtShadow, AccessFlags.Read);
-                    builder.UseTexture(inputs.color, AccessFlags.ReadWrite);
-                    if (inputs.depth.IsValid())
-                        builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
-                    if (receive)
-                        builder.UseTexture(inputs.shadowMap, AccessFlags.Read); // URP + meshlet 캐스터가 다 그린 뒤
-                    builder.AllowPassCulling(false);
-                    builder.AllowGlobalStateModification(true);
-                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
-                }
+                record = new DrawRecord { owner = o, draws = draws, upload = upload, receive = receive, rayTraced = rayTraced, urpPerDraw = perDraw };
+                return true;
             }
         }
 
@@ -2206,42 +2278,37 @@ namespace HuskyLibs.Rendering.MeshShader
         /// G 버퍼 패스 (MeshletGBuffer.k_Event, 2026-12-23): 색 패스 대신 URP Deferred 의 G 버퍼 + 카메라 깊이 / 스텐실에 URP LitGBufferPass 와 같은 값을
         /// 쓴다. 직접광 / 그림자 / SSAO / 포그는 URP 의 Deferred 조명이 계산한다. HiZ 에 참여하면 1차 드로우만 그리고 2차 사본을 MeshletHiZ 에 넘긴다.
         /// </summary>
-        sealed class MeshletGBufferPass : ScriptableRenderPass
+        sealed class MeshletGBufferPass : MeshletStagePass
         {
-            readonly MeshletRenderer m_Owner;
-            readonly string m_Name;
-
             public MeshletGBufferPass(MeshletRenderer owner)
-            {
-                m_Owner = owner;
-                m_Name = owner.m_SamplerName + " GBuffer";
-                profilingSampler = new ProfilingSampler(m_Name);
-            }
+                : base(MeshletPassStage.GBuffer, owner, (owner != null ? owner.m_SamplerName : "Meshlet") + " GBuffer") { }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
                 using var cpu = MeshletCpu.RecordGBuffer.Auto();
-                var o = m_Owner;
-                if (o == null || o.asset == null || !o.hasGpuAsset)
-                    return;
                 var resourceData = frameData.Get<UniversalResourceData>();
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return;
-                if (!MeshletGBuffer.HasTargets(resourceData))
-                {
-                    o.SetShadingPathStatus(cameraData.camera, default);
-                    return;
-                }
                 var lightData = frameData.Get<UniversalLightData>();
                 Camera camera = cameraData.camera;
+                bool hasTargets = MeshletGBuffer.HasTargets(resourceData);
                 MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
-                MeshletDrawList draws = o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.GBuffer, out InstanceUpload upload);
-                if (draws == null)
+                s_Records.Clear();
+                foreach (MeshletRenderer o in owners)
+                {
+                    if (!CanDraw(o))
+                        continue;
+                    if (!hasTargets)
+                        o.SetShadingPathStatus(camera, default);
+                    else if (o.BuildDraws(cache, cameraData, lightData, MeshletPassKind.GBuffer, out InstanceUpload upload) is { } draws)
+                        s_Records.Add(new DrawRecord { owner = o, draws = draws, upload = upload });
+                }
+                if (s_Records.Count == 0)
                     return;
 
                 using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
+                using (var builder = renderGraph.AddUnsafePass<PassData>(samplerName, out var passData, profilingSampler))
                 {
                     MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.GBuffer, renderPassEvent, out bool created);
                     int targetCount = MeshletGBuffer.UseTargets(builder, renderGraph, resourceData, inputs.targets);
@@ -2256,21 +2323,35 @@ namespace HuskyLibs.Rendering.MeshShader
                             inputs.urpFlags |= MeshletDrawData.k_UrpFlagGBufferNormalsOct;
                         inputs.layerMask = MeshletDecals.renderingLayerMaxInt;
                     }
-                    uint layers = o.EffectiveRenderingLayers(cache) & inputs.layerMask;
-                    for (int i = 0; i < draws.Count; i++)
+                    for (int r = 0; r < s_Records.Count; r++)
                     {
-                        ref MeshletDrawData d = ref draws[i].drawData;
-                        d.urpFlags |= inputs.urpFlags;
-                        d.renderingLayers = layers;
+                        DrawRecord record = s_Records[r];
+                        MeshletRenderer o = record.owner;
+                        MeshletDrawList draws = record.draws;
+                        uint layers = o.EffectiveRenderingLayers(cache) & inputs.layerMask;
+                        for (int i = 0; i < draws.Count; i++)
+                        {
+                            ref MeshletDrawData d = ref draws[i].drawData;
+                            d.urpFlags |= inputs.urpFlags;
+                            d.renderingLayers = layers;
+                        }
+                        record.urpPerDraw = o.PerDrawBlock(cache);
+                        s_Records[r] = record;
+
+                        // HiZ: 1차 / 2차 드로우로 나눈다 (위에서 정한 값까지 복사된다)
+                        MeshletDrawList postDraws = o.JoinedHiZ(camera) && MeshletHiZ.builtInGBufferStage ? o.SplitHiZ(draws) : null;
+                        if (postDraws != null)
+                            MeshletHiZ.AddPostRecord(camera, new MeshletHiZ.PostRecord { draws = postDraws, urpPerDraw = record.urpPerDraw });
+
+                        o.SetShadingPathStatus(camera, new MeshletShadingStatus
+                        {
+                            targets = targetCount, octNormals = inputs.octNormals, hiz = postDraws != null, split = o.m_SplitCamera == camera,
+                        });
+                        o.SetReceiveStatus(camera, new MeshletReceiveStatus { reason = o.receiveShadows ? MeshletReceiveStatus.k_Deferred : "Off" });
+                        o.SetDecalStatus(camera, new MeshletDecalStatus { pass = MeshletDecalStatus.Pass.GBuffer, dbufferCount = inputs.dbufferCount });
                     }
-                    IntPtr perDraw = o.PerDrawBlock(cache);
 
-                    // HiZ: 1차 / 2차 드로우로 나눈다 (위에서 정한 값까지 복사된다)
-                    MeshletDrawList postDraws = o.JoinedHiZ(camera) && MeshletHiZ.builtInGBufferStage ? o.SplitHiZ(draws) : null;
-                    if (postDraws != null)
-                        MeshletHiZ.AddPostRecord(camera, new MeshletHiZ.PostRecord { draws = postDraws, urpPerDraw = perDraw });
-
-                    passData.Set(inputs, draws, upload, MeshletPassKind.GBuffer, perDraw: perDraw);
+                    passData.Set(inputs, MeshletPassKind.GBuffer, s_Records);
                     inputs.UseUrpInputs(builder);
                     if (inputs.shadowMap.IsValid())
                         builder.UseTexture(inputs.shadowMap, AccessFlags.Read);
@@ -2278,13 +2359,6 @@ namespace HuskyLibs.Rendering.MeshShader
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);
                     builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
-
-                    o.SetShadingPathStatus(camera, new MeshletShadingStatus
-                    {
-                        targets = targetCount, octNormals = inputs.octNormals, hiz = postDraws != null, split = o.m_SplitCamera == camera,
-                    });
-                    o.SetReceiveStatus(camera, new MeshletReceiveStatus { reason = o.receiveShadows ? MeshletReceiveStatus.k_Deferred : "Off" });
-                    o.SetDecalStatus(camera, new MeshletDecalStatus { pass = MeshletDecalStatus.Pass.GBuffer, dbufferCount = inputs.dbufferCount });
                 }
             }
         }
@@ -2294,30 +2368,45 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 깊이 = 카메라 깊이(색 패스가 meshlet 깊이를 쓴 것)에 테스트만 → 보였던 픽셀만. URP 의 카메라/오브젝트 모션 벡터는
         /// 그 밖의 픽셀에 그대로 남는다.
         /// </summary>
-        sealed class MeshletMotionPass : ScriptableRenderPass
+        sealed class MeshletMotionPass : MeshletStagePass
         {
-            readonly MeshletRenderer m_Owner;
-            readonly string m_Name;
-
             public MeshletMotionPass(MeshletRenderer owner)
-            {
-                m_Owner = owner;
-                m_Name = owner.m_SamplerName + " MotionVectors";
-                profilingSampler = new ProfilingSampler(m_Name);
-            }
+                : base(MeshletPassStage.Motion, owner, (owner != null ? owner.m_SamplerName : "Meshlet") + " MotionVectors") { }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
                 using var cpu = MeshletCpu.RecordOther.Auto();
-                var o = m_Owner;
-                if (o == null || o.asset == null || !o.hasGpuAsset)
-                    return;
                 var resourceData = frameData.Get<UniversalResourceData>();
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return;
-                Camera camera = cameraData.camera;
                 MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                MeshletPassInputs inputs = null;
+                s_Records.Clear();
+                foreach (MeshletRenderer o in owners)
+                    if (CanDraw(o) && RecordRenderer(o, renderGraph, frameData, resourceData, cameraData, cache, ref inputs, out DrawRecord record))
+                        s_Records.Add(record);
+                if (s_Records.Count == 0)
+                    return;
+
+                using (MeshletCpu.AddPass.Auto())
+                using (var builder = renderGraph.AddUnsafePass<PassData>(samplerName, out var passData, profilingSampler))
+                {
+                    passData.Set(inputs, MeshletPassKind.Motion, s_Records);
+                    builder.UseTexture(inputs.color, AccessFlags.ReadWrite); // URP 가 그린 나머지 픽셀은 유지
+                    builder.UseTexture(inputs.depth, AccessFlags.Read);
+                    builder.AllowPassCulling(false);
+                    builder.AllowGlobalStateModification(true);
+                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
+                }
+            }
+
+            /// <summary>렌더러 하나의 드로우를 만들고 값을 다 정한다. false = 그리지 않는다.</summary>
+            bool RecordRenderer(MeshletRenderer o, RenderGraph renderGraph, ContextContainer frameData, UniversalResourceData resourceData,
+                UniversalCameraData cameraData, MeshletCameraCache cache, ref MeshletPassInputs inputs, out DrawRecord record)
+            {
+                record = default;
+                Camera camera = cameraData.camera;
                 bool wanted = o.WantsMotionVectors(cache, cameraData, out string reason);
                 if (!wanted && o.m_MotionForFeatures)
                 {
@@ -2335,7 +2424,7 @@ namespace HuskyLibs.Rendering.MeshShader
                     // 같은 프레임에 이미 기록한 카메라가 있으면 그 상태를 유지 (필요 없는 카메라가 덮어쓰지 않게)
                     if (cache.isGame && o.motionVectorFrame != Time.frameCount)
                         o.m_MotionStatus = new MeshletTextStatus { reason = reason, camera = MeshletCameraCache.NameOf(camera) };
-                    return;
+                    return false;
                 }
                 // 모션 벡터 텍스처는 MSAA 가 없다 → 깊이도 단일 샘플이어야 테스트할 수 있다 (TAA/업스케일러는 MSAA 를 끈다).
                 // 당겨 그릴 때는 프리패스의 단일 샘플 깊이에 테스트하므로 MSAA 카메라에서도 그린다
@@ -2343,10 +2432,10 @@ namespace HuskyLibs.Rendering.MeshShader
                     !resourceData.activeDepthTexture.IsValid())
                 {
                     o.m_MotionStatus = new MeshletTextStatus { reason = "건너뜀: MSAA 또는 모션 벡터/깊이 텍스처 없음" };
-                    return;
+                    return false;
                 }
 
-                MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.Motion, renderPassEvent, out bool created);
+                inputs = cache.GetInputs(MeshletPassInputs.Use.Motion, renderPassEvent, out bool created);
                 if (created)
                 {
                     inputs.color = resourceData.motionVectorColor;
@@ -2362,12 +2451,12 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (!inputs.depth.IsValid())
                 {
                     o.m_MotionStatus = new MeshletTextStatus { head = "건너뜀: 프리패스 깊이 대상 없음 (", reason = inputs.text, tail = ")" };
-                    return;
+                    return false;
                 }
 
                 MeshletDrawList draws = o.BuildDraws(cache, cameraData, frameData.Get<UniversalLightData>(), MeshletPassKind.Motion, out InstanceUpload upload);
                 if (draws == null)
-                    return;
+                    return false;
                 // HiZ (2026-11-27): 이 카메라의 이번 HiZ (색 / G 버퍼 패스에서 참여했을 때) 로 판정만
                 if (o.JoinedHiZ(camera) && !o.m_MotionEarly) // 당겨 그릴 때는 이번 HiZ 가 아직 없다
                     o.TestHiZ(draws);
@@ -2380,17 +2469,8 @@ namespace HuskyLibs.Rendering.MeshShader
                         note = UrpMotion.usesUrpData ? null : " (URP 카메라 이력 대신 자체 계산)",
                     };
                 }
-
-                using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
-                {
-                    passData.Set(inputs, draws, upload, MeshletPassKind.Motion);
-                    builder.UseTexture(inputs.color, AccessFlags.ReadWrite); // URP 가 그린 나머지 픽셀은 유지
-                    builder.UseTexture(inputs.depth, AccessFlags.Read);
-                    builder.AllowPassCulling(false);
-                    builder.AllowGlobalStateModification(true);
-                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
-                }
+                record = new DrawRecord { owner = o, draws = draws, upload = upload };
+                return true;
             }
         }
 
@@ -2402,28 +2482,47 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 컷 / 컬링 / 래스터 컬링 / 알파 클립 (HiZ 없음, 통계 없음). 깊이가 색 패스와 비트 단위로 같아 (MSMeshlet) 프라이밍 첨부에 미리
         /// 써도 색 패스 깊이 테스트 (GREATER_EQUAL) 를 통과한다.
         /// </summary>
-        sealed class MeshletDepthNormalsPass : ScriptableRenderPass
+        sealed class MeshletDepthNormalsPass : MeshletStagePass
         {
-            readonly MeshletRenderer m_Owner;
-            readonly string m_Name;
-
             public MeshletDepthNormalsPass(MeshletRenderer owner)
-            {
-                m_Owner = owner;
-                m_Name = owner.m_SamplerName + " SSAO Prepass";
-                profilingSampler = new ProfilingSampler(m_Name);
-            }
+                : base(MeshletPassStage.DepthNormals, owner, (owner != null ? owner.m_SamplerName : "Meshlet") + " SSAO Prepass") { }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
                 using var cpu = MeshletCpu.RecordOther.Auto();
-                var o = m_Owner;
-                if (o == null || o.asset == null || !o.hasGpuAsset)
-                    return;
                 var resourceData = frameData.Get<UniversalResourceData>();
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (resourceData.isActiveTargetBackBuffer || cameraData.xr.enabled)
                     return;
+                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                MeshletPassInputs inputs = null;
+                s_Records.Clear();
+                foreach (MeshletRenderer o in owners)
+                    if (CanDraw(o) && RecordRenderer(o, renderGraph, frameData, resourceData, cameraData, cache, ref inputs, out DrawRecord record))
+                        s_Records.Add(record);
+                if (s_Records.Count == 0)
+                    return;
+
+                using (MeshletCpu.AddPass.Auto())
+                using (var builder = renderGraph.AddUnsafePass<PassData>(samplerName, out var passData, profilingSampler))
+                {
+                    passData.Set(inputs, MeshletPassKind.DepthNormals, s_Records);
+                    if (inputs.color.IsValid())
+                        builder.UseTexture(inputs.color, AccessFlags.ReadWrite); // URP 프리패스가 그린 노멀에 이어서 쓴다
+                    if (inputs.layers.IsValid())
+                        builder.UseTexture(inputs.layers, AccessFlags.ReadWrite);
+                    builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
+                    builder.AllowPassCulling(false);
+                    builder.AllowGlobalStateModification(true);
+                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
+                }
+            }
+
+            /// <summary>렌더러 하나의 드로우를 만들고 값을 다 정한다. false = 그리지 않는다.</summary>
+            bool RecordRenderer(MeshletRenderer o, RenderGraph renderGraph, ContextContainer frameData, UniversalResourceData resourceData,
+                UniversalCameraData cameraData, MeshletCameraCache cache, ref MeshletPassInputs inputs, out DrawRecord record)
+            {
+                record = default;
                 Camera camera = cameraData.camera;
                 float maxDepth = o.m_PrepassMaxDepth;
                 if (o.m_PrepassToShadowDistance) // Screen Space Shadows (2026-12-25)
@@ -2435,11 +2534,10 @@ namespace HuskyLibs.Rendering.MeshShader
                         {
                             kind = MeshletPrepassStatus.Kind.BeyondShadows, maxDepth = maxDepth, features = o.m_PrepassFeatures,
                         });
-                        return;
+                        return false;
                     }
                 }
-                MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
-                MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.DepthNormals, renderPassEvent, out bool created);
+                inputs = cache.GetInputs(MeshletPassInputs.Use.DepthNormals, renderPassEvent, out bool created);
                 if (created)
                 {
                     if (MeshletSsao.TryGetTargets(renderGraph, resourceData, cameraData, out TextureHandle normals, out TextureHandle depth,
@@ -2460,11 +2558,11 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (!inputs.depth.IsValid())
                 {
                     o.SetPrepassStatus(camera, new MeshletPrepassStatus { text = "건너뜀: " + inputs.text });
-                    return;
+                    return false;
                 }
                 MeshletDrawList draws = o.BuildDraws(cache, cameraData, frameData.Get<UniversalLightData>(), MeshletPassKind.DepthNormals, out InstanceUpload upload);
                 if (draws == null)
-                    return;
+                    return false;
                 uint layerValue = (uint)o.renderingLayerMask & inputs.layerMask;
                 bool limited = !float.IsInfinity(maxDepth);
                 for (int i = 0; i < draws.Count; i++)
@@ -2488,20 +2586,8 @@ namespace HuskyLibs.Rendering.MeshShader
                     kind = MeshletPrepassStatus.Kind.Drawn, text = inputs.text, features = o.m_PrepassFeatures, maxDepth = maxDepth,
                     renderingLayers = inputs.layers.IsValid(), decals = o.m_PrepassForDecals, smoothness = inputs.smoothness,
                 });
-
-                using (MeshletCpu.AddPass.Auto())
-                using (var builder = renderGraph.AddUnsafePass<PassData>(m_Name, out var passData, profilingSampler))
-                {
-                    passData.Set(inputs, draws, upload, MeshletPassKind.DepthNormals);
-                    if (inputs.color.IsValid())
-                        builder.UseTexture(inputs.color, AccessFlags.ReadWrite); // URP 프리패스가 그린 노멀에 이어서 쓴다
-                    if (inputs.layers.IsValid())
-                        builder.UseTexture(inputs.layers, AccessFlags.ReadWrite);
-                    builder.UseTexture(inputs.depth, AccessFlags.ReadWrite);
-                    builder.AllowPassCulling(false);
-                    builder.AllowGlobalStateModification(true);
-                    builder.SetRenderFunc(static (PassData data, UnsafeGraphContext ctx) => ExecuteDraws(data, ctx));
-                }
+                record = new DrawRecord { owner = o, draws = draws, upload = upload };
+                return true;
             }
         }
 
@@ -2510,34 +2596,44 @@ namespace HuskyLibs.Rendering.MeshShader
         /// 캐스케이드 타일마다 깊이를 쓴다. 슬라이스 = URP 와 같은 공개 API 계산 (MeshletShadows.TryGetCascades).
         /// 드로우 = BuildDraws(Shadow) 템플릿 × 캐스케이드 (viewProj / 컬링 평면 / 바이어스 / 뷰포트만 다름).
         /// </summary>
-        sealed class MeshletShadowPass : ScriptableRenderPass
+        sealed class MeshletShadowPass : MeshletStagePass
         {
-            readonly MeshletRenderer m_Owner;
-            readonly string m_Name, m_AdditionalName;
+            readonly string m_AdditionalName;
             readonly ProfilingSampler m_AdditionalSampler;
             static int[] s_Used = new int[16]; // 컬링을 통과한 슬라이스 번호 (기록하는 동안만)
 
             public MeshletShadowPass(MeshletRenderer owner)
+                : base(MeshletPassStage.Shadow, owner, (owner != null ? owner.m_SamplerName : "Meshlet") + " Shadows")
             {
-                m_Owner = owner;
-                m_Name = owner.m_SamplerName + " Shadows";
-                m_AdditionalName = owner.m_SamplerName + " Additional Shadows";
-                profilingSampler = new ProfilingSampler(m_Name);
+                m_AdditionalName = (owner != null ? owner.m_SamplerName : "Meshlet") + " Additional Shadows";
                 m_AdditionalSampler = new ProfilingSampler(m_AdditionalName);
             }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
                 using var cpu = MeshletCpu.RecordShadow.Auto();
-                var o = m_Owner;
-                if (o == null || o.asset == null || !o.hasGpuAsset)
-                    return;
                 var resourceData = frameData.Get<UniversalResourceData>();
                 var cameraData = frameData.Get<UniversalCameraData>();
                 if (cameraData.xr.enabled)
                     return; // XR (캐시된 섀도맵 경로 포함) 미지원 — 색 패스와 같음
-                var lightData = frameData.Get<UniversalLightData>();
                 MeshletCameraCache cache = MeshletCameraCache.Get(cameraData);
+                MeshletPassInputs main = null, additional = null;
+                s_Records.Clear();
+                s_AdditionalRecords.Clear();
+                foreach (MeshletRenderer o in owners)
+                    if (CanDraw(o))
+                        RecordRenderer(o, frameData, resourceData, cameraData, cache, ref main, ref additional);
+                if (s_Records.Count > 0)
+                    AddAtlasPass(renderGraph, samplerName, profilingSampler, main, s_Records);
+                if (s_AdditionalRecords.Count > 0)
+                    AddAtlasPass(renderGraph, m_AdditionalName, m_AdditionalSampler, additional, s_AdditionalRecords);
+            }
+
+            /// <summary>렌더러 하나의 드로우를 캐스케이드 (main) 와 추가 라이트 타일 (additional) 마다 만들어 s_Records / s_AdditionalRecords 에 넣는다.</summary>
+            void RecordRenderer(MeshletRenderer o, ContextContainer frameData, UniversalResourceData resourceData, UniversalCameraData cameraData,
+                MeshletCameraCache cache, ref MeshletPassInputs main, ref MeshletPassInputs additional)
+            {
+                var lightData = frameData.Get<UniversalLightData>();
                 bool haveBounds = o.TryGetWorldBounds(out Bounds worldBounds);
                 Vector3 center = worldBounds.center;
                 float radius = haveBounds && s_ShadowCascadeCulling ? worldBounds.extents.magnitude : float.PositiveInfinity;
@@ -2568,14 +2664,14 @@ namespace HuskyLibs.Rendering.MeshShader
                         if (templates == null)
                             return;
                         status.draws = templates.Count;
-                        MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.Shadow, renderPassEvent, out bool created);
+                        main = cache.GetInputs(MeshletPassInputs.Use.Shadow, renderPassEvent, out bool created);
                         if (created)
                         {
-                            inputs.depth = resourceData.mainShadowsTexture;
-                            inputs.width = cache.shadowWidth;
-                            inputs.height = cache.shadowHeight;
+                            main.depth = resourceData.mainShadowsTexture;
+                            main.width = cache.shadowWidth;
+                            main.height = cache.shadowHeight;
                         }
-                        AddSlicePass(renderGraph, m_Name, profilingSampler, inputs, templates, upload, cache.cascades, used, cache.lightDirection);
+                        s_Records.Add(new DrawRecord { owner = o, draws = ExpandSlices(templates, cache.cascades, used, cache.lightDirection), upload = upload });
                     }
                 }
 
@@ -2591,14 +2687,14 @@ namespace HuskyLibs.Rendering.MeshShader
                         status.sliceCount = cache.sliceCount;
                         status.sliceWidth = cache.sliceWidth;
                         status.sliceHeight = cache.sliceHeight;
-                        MeshletPassInputs inputs = cache.GetInputs(MeshletPassInputs.Use.AdditionalShadow, renderPassEvent, out bool created);
+                        additional = cache.GetInputs(MeshletPassInputs.Use.AdditionalShadow, renderPassEvent, out bool created);
                         if (created)
                         {
-                            inputs.depth = resourceData.additionalShadowsTexture;
-                            inputs.width = cache.sliceWidth;
-                            inputs.height = cache.sliceHeight;
+                            additional.depth = resourceData.additionalShadowsTexture;
+                            additional.width = cache.sliceWidth;
+                            additional.height = cache.sliceHeight;
                         }
-                        AddSlicePass(renderGraph, m_AdditionalName, m_AdditionalSampler, inputs, templates, upload, cache.slices, used, cache.lightDirection);
+                        s_AdditionalRecords.Add(new DrawRecord { owner = o, draws = ExpandSlices(templates, cache.slices, used, cache.lightDirection), upload = upload });
                     }
                 }
                 o.SetShadowStatus(cameraData.camera, status);
@@ -2619,9 +2715,8 @@ namespace HuskyLibs.Rendering.MeshShader
                 return used;
             }
 
-            /// <summary>슬라이스 (캐스케이드 / 추가 라이트 타일, s_Used 의 앞 used 개) × 템플릿 드로우를 한 아틀라스에 그리는 Unsafe 패스.</summary>
-            static void AddSlicePass(RenderGraph renderGraph, string name, ProfilingSampler sampler, MeshletPassInputs inputs, MeshletDrawList templates,
-                in InstanceUpload upload, MeshletShadowCascade[] slices, int used, Vector3 lightDirection)
+            /// <summary>슬라이스 (캐스케이드 / 추가 라이트 타일, s_Used 의 앞 used 개) × 템플릿 드로우.</summary>
+            static MeshletDrawList ExpandSlices(MeshletDrawList templates, MeshletShadowCascade[] slices, int used, Vector3 lightDirection)
             {
                 MeshletDrawList draws = MeshletDrawList.Rent();
                 using (MeshletCpu.Expand.Auto())
@@ -2658,11 +2753,16 @@ namespace HuskyLibs.Rendering.MeshShader
                                 p.rasterCull = 3 - p.rasterCull; // 손잡이가 반대인 슬라이스 (점 라이트 큐브 면): 단면 캐스터의 컬링 면을 뒤집는다
                         }
                     }
+                return draws;
+            }
 
+            /// <summary>모은 드로우를 한 아틀라스에 그리는 Unsafe 패스.</summary>
+            static void AddAtlasPass(RenderGraph renderGraph, string name, ProfilingSampler sampler, MeshletPassInputs inputs, List<DrawRecord> records)
+            {
                 using (MeshletCpu.AddPass.Auto())
                 using (var builder = renderGraph.AddUnsafePass<PassData>(name, out var passData, sampler))
                 {
-                    passData.Set(inputs, draws, upload, MeshletPassKind.Shadow);
+                    passData.Set(inputs, MeshletPassKind.Shadow, records);
                     builder.UseTexture(inputs.depth, AccessFlags.ReadWrite); // URP 캐스터가 그린 깊이에 이어서 쓴다
                     builder.AllowPassCulling(false);
                     builder.AllowGlobalStateModification(true);

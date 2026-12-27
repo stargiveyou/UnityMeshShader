@@ -52,6 +52,12 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
   - 드로우 슬롯 4,096 개가 모두 GPU 에 있으면 드로우를 건너뛰지 않고 가장 오래된 프레임을 기다린다 (한 프레임이 4,096 개를 넘으면 예전처럼 건너뛴다).
   - `MeshletEvents.lists` (기본 켬): 끄면 드로우마다 이벤트를 하나씩 넣는다. 예전 DLL 도 그렇게 그린다.
   - `MeshletUrpLighting.FillPerDraw` / `WritePerDraw(byte[])` 를 없앴다. 런타임 어셈블리는 이제 unsafe 코드를 쓴다 (`allowUnsafeCode`, 프로젝트 설정은 필요 없다).
+- **렌더러들의 패스를 하나로 합치기** (2026-12-27, `Runtime/MeshletPasses.cs`): 렌더러마다 넣던 URP 패스와 플러그인 이벤트를, 카메라에서 종류 (그림자, 깊이-노멀 프리패스, G 버퍼, 색, 모션 벡터, 투명) 와
+  이벤트가 같으면 하나로 합친다. 렌더러가 많을 때 두 스레드가 패스마다 쓰던 시간이 줄어든다. 그림은 픽셀까지 같다. C# 만 바뀌었고 DLL 은 그대로다.
+  - 같은 종류 안의 그리는 순서는 예전과 같다 (투명은 뒤에서 앞으로). `passEvent` 가 다른 렌더러는 따로 그린다. 다른 종류가 같은 이벤트에 있으면 렌더러마다 번갈아 돌던 것이 종류마다 모인다.
+  - GPU 샘플러 이름: 합친 패스는 `Meshlet Color`, `Meshlet GBuffer`, `Meshlet Shadows` 등이다. 그 패스에 렌더러가 하나뿐이면 예전처럼 `Meshlet <오브젝트>`.
+    `MeshletRenderer.samplerName` 은 지금 그리는 패스의 이름을, 새 `samplerRendererCount` 는 함께 그린 렌더러 수를 준다. 인스펙터의 GPU 시간은 그 렌더러들의 합이다.
+  - `MeshletPasses.merge` (기본 켬): 끄면 렌더러마다 패스를 하나씩 넣는다.
 - **`MeshletRenderer.collectStats` 기본값 끔**. 저장된 씬 / 프리팹에는 켜진 값이 남아 있으므로, 빌드한 플레이어에서는 `MeshletRenderer.collectStatsInPlayer = true` 를
   넣어야 통계를 모은다. 통계만 다른 렌더러들도 이제 한 그룹으로 묶고, 멤버 중 하나라도 켰으면 그룹 전체를 센다.
 - **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
@@ -92,6 +98,7 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
 - `Source~/Tests/cpuPerf.cs` (CPU 시간이 메인 / 렌더 스레드의 어디서 나오는가). 메인 스레드 구간은 스크립팅 정의 `HMS_CPU_TIMING` 이 있을 때만, 렌더 스레드 구간은
   진단 플래그 32 (`MeshShaderNative.k_DebugCpuTiming`) 를 켠 동안만 센다.
 - `Source~/Tests/prepareTest.cs` (모아서 컬링한 것과 드로우마다 컬링한 것의 화면 / 통계 비교), `Source~/Tests/indirectPerf.cs` (Indirect 의 GPU 시간이 어디서 나오는가).
+- `Source~/Tests/passMergeTest.cs` (패스를 합친 것과 렌더러마다 넣은 것의 화면 / 통계 / 이벤트 수 비교). `cpuPerf.cs` 에 합치기를 끈 변형 `P` 와 카메라 전체의 렌더 스레드 시간을 더했다.
 - `Source~/Tests/eventRingTest.cs` (이벤트 칸이 넘칠 때), `Source~/Tests/drawBarrierPerf.cs` (드로우마다 넣던 배리어와 통계의 GPU 시간). 진단 플래그 16
   (`MeshShaderNative.SetDebugFlags`) 이 예전 배리어를 되살린다.
 

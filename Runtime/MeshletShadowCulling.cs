@@ -40,7 +40,7 @@ namespace HuskyLibs.Rendering.MeshShader
         static bool s_Orthographic;
         static float s_Near;
 
-        // ---- 캐스케이드 하나를 계산하는 동안의 평면 (xyz·p + w >= 0 이 안쪽) ----
+        // ---- 캐스케이드 하나를 계산하는 동안의 꼭짓점과 평면 (xyz·p + w >= 0 이 안쪽) ----
         static readonly Vector3[] s_Corners = new Vector3[8];
         static readonly Vector4[] s_Planes = new Vector4[k_MaxPlanes];
         static int s_PlaneCount;
@@ -71,7 +71,7 @@ namespace HuskyLibs.Rendering.MeshShader
 
             Vector3 light = lightDirection.normalized;
             float distance = cameraData.maxShadowDistance * 1.001f;
-            if (count == 4 && ReadsAnotherCascade(cascades, distance))
+            if (ReadsAnotherCascade(cascades, count, distance))
                 return "캐스케이드 구가 차례로 포개지지 않아 다른 캐스케이드를 읽는 픽셀이 있음";
             for (int c = 0; c < count; c++)
             {
@@ -166,31 +166,63 @@ namespace HuskyLibs.Rendering.MeshShader
         }
 
         /// <summary>
-        /// URP 의 ComputeCascadeIndex 는 구가 차례로 포개질 때만 픽셀을 담은 첫 구를 고른다. 구 1 과 3 의 안이고 0 과 2 의 밖인 픽셀은 캐스케이드 0 의 섀도맵을 읽는다
-        /// (4 - 3 - 1 = 0). 렌즈 시프트처럼 절두체가 비대칭이면 화면에 그런 픽셀이 있을 수 있고, 어느 텍셀을 읽을지 여기서 정할 수 없으므로 컬링을 쓰지 않는다.
+        /// URP 의 ComputeCascadeIndex 는 구가 차례로 포개질 때만 픽셀을 담은 첫 구를 고른다. 구 k + 1 의 안이고 k 의 밖인데 그 앞의 구 j 의 안인 픽셀은 다른 번호를 얻는다:
+        /// 구 1 과 3 에만 들면 4 - 3 - 1 = 0, 구 0 과 2 에만 들면 4 - 4 - 2 = -2 (행렬 배열의 밖). 렌즈 시프트처럼 절두체가 비대칭이면 화면에 그런 픽셀이 있을 수 있고,
+        /// 어느 텍셀을 읽을지 여기서 정할 수 없으므로 컬링을 쓰지 않는다.
         /// </summary>
         /// <remarks>
-        /// 점과 구의 거듭제곱 (거리² - 반지름²) 이 구 3 과 1 모두 구 2 보다 작은 점이 절두체에 있는지 본다. 거듭제곱의 차이는 위치에 선형이라 절두체의 다섯 꼭짓점에서만
-        /// 계산한다: (차이 1, 차이 3) 평면에서 다섯 점의 볼록 껍질이 음의 사분면과 만나면 두 점을 잇는 어떤 선분도 만난다. 구 0 의 밖이라는 조건은 뺐으므로 넉넉한 쪽이다.
+        /// 점과 구의 거듭제곱 (거리² - 반지름²) 이 구 k 에서는 0 이상이고 구 j 와 구 k + 1 에서는 그보다 작은 점이 절두체에 있는지 본다. 두 거듭제곱의 차이는 위치에 선형이므로
+        /// 두 차이가 모두 음수인 곳은 볼록 다면체이고, 구 k 의 거듭제곱은 볼록 함수라 그 다면체의 꼭짓점에서 가장 크다. 꼭짓점은 절두체 꼭짓점 둘을 잇는 선분이나 셋이 이루는
+        /// 삼각형 위에 있다. 구 j 의 안이라는 조건은 뺐으므로 넉넉한 쪽이다.
         /// </remarks>
-        internal static bool ReadsAnotherCascade(MeshletShadowCascade[] cascades, float distance)
+        internal static bool ReadsAnotherCascade(MeshletShadowCascade[] cascades, int count, float distance)
         {
-            Vector4 sphere1 = cascades[1].slice.splitData.cullingSphere, sphere2 = cascades[2].slice.splitData.cullingSphere, sphere3 = cascades[3].slice.splitData.cullingSphere;
             int corners = s_Orthographic ? 8 : 5; // 원근의 가까운 쪽은 카메라 한 점
             for (int i = 0; i < corners; i++)
-            {
-                Vector3 p = i < 4 ? s_Base[i] + s_Dir[i] * distance : s_Base[i - 4] + s_Dir[i - 4] * s_Near;
-                float power2 = Power(p, sphere2);
-                s_Power[i] = new Vector2(Power(p, sphere1) - power2, Power(p, sphere3) - power2);
-            }
-            for (int i = 0; i < corners; i++)
-                for (int k = i; k < corners; k++)
-                {
-                    float from = 0f, to = 1f;
-                    if (Negative(s_Power[i].x, s_Power[k].x, ref from, ref to) && Negative(s_Power[i].y, s_Power[k].y, ref from, ref to))
+                s_Corners[i] = i < 4 ? s_Base[i] + s_Dir[i] * distance : s_Base[i - 4] + s_Dir[i - 4] * s_Near;
+            for (int k = 1; k < count - 1; k++)
+                for (int j = 0; j < k; j++)
+                    if (Meets(cascades[j].slice.splitData.cullingSphere, cascades[k].slice.splitData.cullingSphere, cascades[k + 1].slice.splitData.cullingSphere, corners))
                         return true;
-                }
             return false;
+
+            static bool Meets(Vector4 before, Vector4 sphere, Vector4 after, int corners)
+            {
+                for (int i = 0; i < corners; i++)
+                {
+                    float power = Power(s_Corners[i], sphere);
+                    s_Power[i] = new Vector2(Power(s_Corners[i], before) - power, Power(s_Corners[i], after) - power);
+                }
+                bool any = false;
+                for (int a = 0; a < corners; a++)
+                    for (int b = a; b < corners; b++)
+                    {
+                        float from = 0f, to = 1f;
+                        if (!Negative(s_Power[a].x, s_Power[b].x, ref from, ref to) || !Negative(s_Power[a].y, s_Power[b].y, ref from, ref to))
+                            continue;
+                        any = true;
+                        Vector3 edge = s_Corners[b] - s_Corners[a];
+                        if (Power(s_Corners[a] + edge * from, sphere) >= 0f || Power(s_Corners[a] + edge * to, sphere) >= 0f)
+                            return true;
+                    }
+                if (!any)
+                    return false; // 볼록 껍질이 음의 사분면과 만나면 두 꼭짓점을 잇는 어떤 선분도 만난다
+                for (int a = 0; a < corners; a++)
+                    for (int b = a + 1; b < corners; b++)
+                        for (int c = b + 1; c < corners; c++)
+                        {
+                            // 두 차이가 모두 0 인 점: A + (B - A) u + (C - A) v
+                            Vector2 o = s_Power[a], x = s_Power[b] - o, y = s_Power[c] - o;
+                            float det = x.x * y.y - x.y * y.x, u = o.y * y.x - o.x * y.y, v = o.x * x.y - o.y * x.x;
+                            if (det < 0f)
+                                (det, u, v) = (-det, -u, -v);
+                            if (det <= 0f || u < 0f || v < 0f || u + v > det)
+                                continue;
+                            if (Power(s_Corners[a] + (s_Corners[b] - s_Corners[a]) * (u / det) + (s_Corners[c] - s_Corners[a]) * (v / det), sphere) >= 0f)
+                                return true;
+                        }
+                return false;
+            }
 
             static float Power(Vector3 p, Vector4 sphere) => (p - ((Vector3)sphere - s_Origin)).sqrMagnitude - sphere.w * sphere.w;
 

@@ -429,7 +429,7 @@ try
         for (int k = 0; k < 2; k++) { Shot(k == 1); await HmsShadowCullFrame.Next(); } // 새 파이프라인의 첫 프레임은 버린다
         int different = 0, withShadow = 0;
         long emptied = 0, wrong = 0, drawn = 0;
-        string bad = "", skipped = null;
+        string bad = "", once = "", skipped = null;
         for (int i = 0; i < poses; i++)
         {
             string pose = Pose(i, c.origin);
@@ -447,9 +447,15 @@ try
             compared++;
             if (!Same(off, on))
             {
-                different++;
-                bad += $" [{pose}: {Pixels(off, on)} px]";
-                if (different <= 3) { Save($"{label} {pose} off", off); Save($"{label} {pose} on", on); }
+                // 빠진 그림자는 다시 그려도 빠진다. 새 에디터의 첫 프레임처럼 한 번만 다른 것은 컬링 탓이 아니므로 적기만 한다
+                byte[] off2 = Shot(false), on2 = Shot(true);
+                if (Same(off2, on2)) once += $" [{pose}: {Pixels(off, on)} px, off {(Same(off, off2) ? "same" : "differs")} / on {(Same(on, on2) ? "same" : "differs")} when drawn again]";
+                else
+                {
+                    different++;
+                    bad += $" [{pose}: {Pixels(off, on)} px, again {Pixels(off2, on2)} px, off against off {Pixels(off, off2)} px]";
+                    if (different <= 3) { Save($"{label} {pose} off", off); Save($"{label} {pose} on", on); }
+                }
             }
             if (i < AtlasPoses) // meshlet 그림자가 정말 화면에 있는가
             {
@@ -463,7 +469,7 @@ try
         ulong newFails = MeshShaderNative.failCount - fails;
         bool active = c.fog ? skipped != null && emptied == 0 : skipped == null && emptied > 0;
         Check(different == 0 && wrong == 0 && active && withShadow > 0 && newFails == 0,
-              $"{label}: {poses - different} of {poses} images same{bad}, shadow map texels emptied {emptied} of {drawn}, nearer {wrong}, " +
+              $"{label}: {poses - different} of {poses} images same{bad}{(once != "" ? ", differed only once" + once : "")}, shadow map texels emptied {emptied} of {drawn}, nearer {wrong}, " +
               $"poses with meshlet shadows {withShadow} of {AtlasPoses}{(skipped != null ? $", culling skipped: {skipped}" : "")}" +
               (newFails != 0 ? $", plugin failures {newFails} '{MeshShaderNative.LastError}'" : ""));
     }

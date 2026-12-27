@@ -17,6 +17,7 @@
 렌더러를 따로 그리거나 Direct 인스턴싱을 쓰는 장면은 드로우마다 넣던 배리어를 없애 GPU 시간이 크게 줄었다 (RTX 4080: Gate 60 개 4.50 → 0.27 ms).
 Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모아 크게 줄었다 (Gate 40 렌더러 × 25: 6.86 → 0.62 ms).
 드로우를 준비하는 CPU 시간도 줄었다 (나무 76 렌더러 × 43 + 그림자, 드로우 2,028 개: 메인 스레드 8.6 → 1.4 ms, 렌더 스레드 10.9 → 2.5 ms).
+렌더러가 많은 장면은 패스와 이벤트를 합쳐 한 번 더 줄었다 (Gate 200 렌더러 × 5: 메인 스레드 2.7 → 2.3 ms, 렌더 스레드 전체 5.0 → 3.5 ms).
 읽지 않는 메시 셰이더 출력을 더 빼서 GPU 시간도 줄었다 (알파 클립 나무 1,000 그루: 카메라 전체 4.68 → 3.48 ms, 그림자를 켠 지면 시점 5.72 → 4.52 ms).
 
 ### 수정
@@ -59,6 +60,12 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
   - 노멀맵, 디테일, 패럴랙스를 쓰지 않는 표준 머티리얼은 색 / G 버퍼 / SSAO 프리패스에서 탄젠트를 내보내지 않는다 (`HMS_NO_TANGENT`). 선언한 출력 −25 %.
   - `MeshletDrawParams.k_DrawFlagNoLodFade` / `k_DrawFlagNoTangent` 로 C# 이 알리고 플러그인이 고른다. 예전 DLL 은 이 값을 무시하고 예전처럼 그린다. 셰이더 변형 32 개가 늘었다.
   - 진단: `HMS_SetPerfDiag` 14 (둘 다 예전 그대로), 15 (탄젠트만 그대로). `Source~/Tests/outputReduceTest.cs` (화면, 노멀, 모션 벡터, G 버퍼가 바이트까지 같은가), `Source~/Tests/outputPerf.cs` (GPU 시간).
+- **렌더러들의 패스를 하나로 합치기** (2026-12-27, `Runtime/MeshletPasses.cs`): 렌더러마다 넣던 URP 패스와 플러그인 이벤트를, 카메라에서 종류 (그림자, 깊이-노멀 프리패스, G 버퍼, 색, 모션 벡터, 투명) 와
+  이벤트가 같으면 하나로 합친다. 렌더러가 많을 때 두 스레드가 패스마다 쓰던 시간이 줄어든다. 그림은 픽셀까지 같다. C# 만 바뀌었고 DLL 은 그대로다.
+  - 같은 종류 안의 그리는 순서는 예전과 같다 (투명은 뒤에서 앞으로). `passEvent` 가 다른 렌더러는 따로 그린다. 다른 종류가 같은 이벤트에 있으면 렌더러마다 번갈아 돌던 것이 종류마다 모인다.
+  - GPU 샘플러 이름: 합친 패스는 `Meshlet Color`, `Meshlet GBuffer`, `Meshlet Shadows` 등이다. 그 패스에 렌더러가 하나뿐이면 예전처럼 `Meshlet <오브젝트>`.
+    `MeshletRenderer.samplerName` 은 지금 그리는 패스의 이름을, 새 `samplerRendererCount` 는 함께 그린 렌더러 수를 준다. 인스펙터의 GPU 시간은 그 렌더러들의 합이다.
+  - `MeshletPasses.merge` (기본 켬): 끄면 렌더러마다 패스를 하나씩 넣는다.
 - **`MeshletRenderer.collectStats` 기본값 끔**. 저장된 씬 / 프리팹에는 켜진 값이 남아 있으므로, 빌드한 플레이어에서는 `MeshletRenderer.collectStatsInPlayer = true` 를
   넣어야 통계를 모은다. 통계만 다른 렌더러들도 이제 한 그룹으로 묶고, 멤버 중 하나라도 켰으면 그룹 전체를 센다.
 - **정점 / 정점 번호 압축** (`Runtime/MeshletVertexPacking.cs`): 에셋 데이터는 그대로 두고 GPU 에 올릴 때 압축한다 (Rebuild 필요 없음, 디스크 / CPU 메모리는 그대로).
@@ -99,6 +106,7 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
 - `Source~/Tests/cpuPerf.cs` (CPU 시간이 메인 / 렌더 스레드의 어디서 나오는가). 메인 스레드 구간은 스크립팅 정의 `HMS_CPU_TIMING` 이 있을 때만, 렌더 스레드 구간은
   진단 플래그 32 (`MeshShaderNative.k_DebugCpuTiming`) 를 켠 동안만 센다.
 - `Source~/Tests/prepareTest.cs` (모아서 컬링한 것과 드로우마다 컬링한 것의 화면 / 통계 비교), `Source~/Tests/indirectPerf.cs` (Indirect 의 GPU 시간이 어디서 나오는가).
+- `Source~/Tests/passMergeTest.cs` (패스를 합친 것과 렌더러마다 넣은 것의 화면 / 통계 / 이벤트 수 비교). `cpuPerf.cs` 에 합치기를 끈 변형 `P` 와 카메라 전체의 렌더 스레드 시간을 더했다.
 - `Source~/Tests/eventRingTest.cs` (이벤트 칸이 넘칠 때), `Source~/Tests/drawBarrierPerf.cs` (드로우마다 넣던 배리어와 통계의 GPU 시간). 진단 플래그 16
   (`MeshShaderNative.SetDebugFlags`) 이 예전 배리어를 되살린다.
 
@@ -218,13 +226,38 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
 - **출력 빼기와 Parallax Occlusion Mapping 을 합친 빌드** (저장소의 `U7` / `U67` DLL, 3.20 / 2.82 MB, 7000.0.0b2 / 6000.7.1f1): `outputReduceTest.cs` 의 134 경우 (Parallax Occlusion Mapping 머티리얼 포함) 가
   예전 출력과 바이트까지 같고, `parallaxOcclusionTest.cs`, `gbufferLitTest.cs` 도 두 버전 모두 통과. 7000.0.0b2 에서 `gbufferPassTest.cs`, `lodFadeTest.cs` 통과, D3D12 디버그 레이어 (`outputReduceTest.cs` / `parallaxOcclusionTest.cs`) 오류 0.
   위 두 항목의 GPU 시간은 합치기 전에 따로 잰 값이다.
+- **렌더러들의 패스 합치기**, 화면: `passMergeTest.cs` (켬 / 끔, Forward+ / Deferred+, HiZ 켬 / 끔, 점 / 스폿 그림자, SSAO, TAA, 겹치는 투명 3 개, 배칭 그룹, 이벤트가 다른 렌더러, G 버퍼와 Forward 렌더러를 섞은 카메라)
+  에서 화면과 통계가 모두 같고 네이티브 실패 0 (7000.0.0b2 / 6000.7.1f1). 테스트 한 번의 플러그인 이벤트는 렌더러 9 개에서 733 → 272, 배칭 12 개와 SSAO 를 더하면 1,242 → 384.
+  - 두 버전에서 `gbufferPassTest.cs`, `eventRingTest.cs`, `addShadowTest.cs`, `hizMeshletTest.cs`, 7000.0.0b2 에서 `prepareTest.cs`, `dynTest.cs`, `lodFadeTest.cs`, `batchTest.cs`, `shadowCasterTest.cs`, `gbufferLitTest.cs`: 이상 없음.
+    `screenFeaturesTest.cs` 는 6000.7.1f1 에서 통과하고, 7000.0.0b2 에서는 한 검사가 실패한다 (합치기 전에도 똑같다, 아래 알려진 문제).
+  - D3D12 디버그 레이어 (7000.0.0b2, `passMergeTest.cs` 의 여덟 부분 중 넷): 오류 0.
+- 같은 변경의 CPU 시간 (`cpuPerf.cs`, RTX 4080 / i9-13900K, 1920x1080, 에디터 Play 모드 `-batchmode -force-gfx-mt -releaseCodeOptimization`, 프레임당 ms, meshlet 이 없을 때를 뺀 값, 9 번 번갈아 잰 중앙값을 두 번 재서 평균).
+  렌더 = 카메라의 명령을 실행한 렌더 스레드 시간 전체라 위 표의 렌더 (플러그인 안의 시간만) 와 다르다. 메인도 PC 상태가 다른 날 잰 값이다. 같은 줄 안에서만 비교한다.
+
+  | 장면 | 메인, 따로 → 합침 | 렌더, 따로 → 합침 | 플러그인 이벤트 |
+  |---|---|---|---|
+  | 7000.0.0b2 Forward+, Gate 40 렌더러 × 25 Indirect | 0.88 → 0.81 | 1.32 → 0.99 | 43 → 5 |
+  | 7000.0.0b2 Forward+, Gate 200 × 5 Indirect | 2.71 → 2.34 | 4.96 → 3.48 | 172 → 5 |
+  | 7000.0.0b2 Forward+, Cherry 76 × 43 Indirect, LOD 끔 + 그림자 | 2.38 → 2.04 | 4.02 → 2.87 | 155 → 7 |
+  | 7000.0.0b2 Forward+, Gate 60 개 따로 + 그림자 | 1.44 → 1.28 | 1.54 → 0.80 | 110 → 2 |
+  | 7000.0.0b2 Deferred+, Gate 200 × 5 Indirect | 3.11 → 2.61 | 5.32 → 3.48 | 172 → 5 |
+  | 7000.0.0b2 Deferred+, Gate 60 개 따로 + 그림자 | 1.60 → 1.31 | 1.67 → 0.81 | 110 → 2 |
+  | 7000.0.0b2 Forward+ 모션 벡터 켬, Gate 200 × 5 Indirect (한 번만 잼) | 3.68 → 2.73 | 7.08 → 4.44 | 341 → 7 |
+  | 7000.0.0b2 Forward+ 모션 벡터 켬, Gate 60 개 따로 + 그림자 | 1.72 → 1.37 | 2.01 → 0.91 | 160 → 3 |
+  | 6000.7.1f1 Forward+, Gate 200 × 5 Indirect | 4.43 → 3.46 | 5.18 → 3.50 | 172 → 5 |
+  | 6000.7.1f1 Forward+, Gate 60 개 따로 + 그림자 | 2.35 → 1.71 | 1.60 → 0.75 | 110 → 2 |
+
+  - 첫 줄의 메인 스레드 차이 (0.07 ms) 는 측정 오차 안이다. 렌더 스레드는 모든 장면에서 뚜렷하게 줄었다.
+  - 6000.7.1f1 을 잴 때는 여유 메모리가 2.2 ~ 2.4 GB 로 적었다. GPU 시간은 클록이 300 ~ 700 MHz 에서 흔들려 비교하지 않았다. 플레이어에서는 재지 않았다.
 
 ### 알려진 문제
 - Parallax Occlusion Mapping: 파인 곳에 그림자가 지지 않고 (self-shadow 없음), 깊이 버퍼와 물체 윤곽은 폴리곤 그대로다. 그림자 / 깊이 / 모션 벡터 패스의 알파 클립은 옮기지 않은 UV 를
   쓴다 (URP Lit 의 패럴랙스와 같다). URP Lit 머티리얼은 예전처럼 한 번 옮기는 패럴랙스만 쓴다. 가로와 세로 타일링이 다르면 깊이가 방향마다 다르게 보인다.
 - 직교 (Orthographic) 카메라에서는 노멀 콘 컬링이 원근 카메라의 시선으로 판정해 물체 윤곽의 meshlet 이 빠질 수 있다 (처음부터 있던 문제, 2026-12-26 발견). 그런 카메라로 보는 렌더러는 `coneCulling` 을 끈다.
 - LOD 데이터가 있는 장면을 위에서 내려다보면 HiZ 를 켠 쪽이 끈 쪽보다 0.06 ~ 0.30 ms 느리다 (가려지는 것이 적다). 지면 시점에서는 HiZ 가 같거나 빠르다.
-- 렌더러가 많으면 렌더 스레드가 메인 스레드보다 오래 걸린다 (Gate 200 렌더러 × 5: 4.4 ms). 패스와 이벤트가 아직 렌더러마다 하나이고, 모아서 준비하는 부분이 약 1.2 ms 다.
+- 렌더러가 많으면 렌더 스레드가 메인 스레드보다 오래 걸린다 (Gate 200 렌더러 × 5: 메인 2.3 ms, 렌더 3.5 ms). 드로우를 모아서 준비하는 플러그인 부분 (`PrepareDraws`) 이 그중 약 1.2 ms 다 (패스를 합치기 전에 잰 값).
+- `screenFeaturesTest.cs` 의 Screen Space Shadows Forward+ 검사가 7000.0.0b2 에서 45.9 dB 로 실패한다 (MeshRenderer 와 비교, 기준 50 dB, 가장 큰 차이 115 / 255). 6000.7.1f1 은 55.7 dB 로 통과한다.
+  패스 합치기 전의 코드도 같은 화면이고, 원인은 아직 확인하지 않았다.
 - Deferred / Deferred+ 에서 Meshlet Lit 의 클리어코트를 MeshRenderer 로 그리면 코팅이 빠진다 (G 버퍼에 담을 자리가 없다). MeshletRenderer 는 Forward 로 그려 코팅이 나온다.
 - 압축한 정점은 URP 와의 화면 차이를 조금 키운다 (위 "디퍼드 / HiZ 와 합친 빌드"). 픽셀까지 비교해야 하면 `MeshletVertexPacking.enabled = false`.
 - Unity 6 은 6000.7.1f1 에 맞춘다. 6000.6 용 DLL 은 다시 빌드하지 않아 6000.6 이하에서는 그리지 않는다 (C# 과 DLL 의 크기 검사에서 거부). 6000.6 프로젝트는 1.1.0 을 쓴다.

@@ -3,11 +3,12 @@
 // 카메라를 끄고 프레임마다 Camera.Render 를 불러 그 메인 스레드 시간을 잰다. 다음 프레임 전에 GPU 가 끝나기를 기다리므로 렌더 스레드 / GPU 대기는 섞이지 않는다.
 // 내용: 0 Gate 40 렌더러 × 25 Indirect    1 Gate 200 × 5 Indirect    2 Cherry 76 × 43 Indirect, LOD 끔 + 그림자 (LOD 데이터가 없는 나무 숲)
 //       3 Gate 렌더러 60 개를 따로 (인스턴싱 / 배칭 끔) + 그림자        4 Gate 렌더러 1,000 개를 배칭 + 그림자
-// 변형: I 기본    H HiZ 끔    E meshlet 없음 → 뺄 값
-// 옵션 %TEMP%/hms-cpu/options.txt (key=value): contents=0,1,2,3,4 variants=I,H,E reps=5 warmup=12 frames=30 res=1920x1080 path=forward|deferred motion=0|1 view=1 tag=run
+// 변형: I 기본    P 렌더러마다 패스 하나 (MeshletPasses.merge 끔)    H HiZ 끔    E meshlet 없음 → 뺄 값
+// 옵션 %TEMP%/hms-cpu/options.txt (key=value): contents=0,1,2,3,4 variants=I,P,H,E reps=5 warmup=12 frames=30 res=1920x1080 path=forward|deferred motion=0|1 view=1 tag=run
 // 출력 %TEMP%/hms-cpu/perf_<tag>.txt (끝 줄 DONE). 구간은 프레임당 µs [호출 수]. BeginCamera 는 Regroup / RendererBegin 을, Record* 는 BuildDraws 이하와 AddPass 를,
 //   BuildDraws 는 DrawData (MipBias 포함) / Material / Textures / Expand 를, Issue 는 Ring 을 포함한다. "나머지" = 전체 - E - BeginCamera - Record* - Issue* =
-//   패스마다 URP 와 RenderGraph 가 쓰는 시간.
+//   패스마다 URP 와 RenderGraph 가 쓰는 시간. "렌더 스레드" = 카메라의 명령을 실행한 구간 전체 (이벤트마다 Unity 가 쓰는 시간과 메인 스레드를 기다린 시간까지) 이고,
+//   플러그인 이벤트 구간은 그중 플러그인 안의 시간만이다.
 using UnityEngine;
 using UnityEditor;
 using UnityEngine.Rendering;
@@ -25,7 +26,7 @@ using Object = UnityEngine.Object;
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-cpu") + "/";
 Directory.CreateDirectory(outDir);
-var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4", ["variants"] = "I,H,E", ["reps"] = "5", ["warmup"] = "12", ["frames"] = "30",
+var opt = new Dictionary<string, string> { ["contents"] = "0,1,2,3,4", ["variants"] = "I,P,H,E", ["reps"] = "5", ["warmup"] = "12", ["frames"] = "30",
                                            ["res"] = "1920x1080", ["path"] = "forward", ["motion"] = "0", ["view"] = "1", ["tag"] = "run" };
 if (File.Exists(outDir + "options.txt"))
     foreach (string line in File.ReadAllLines(outDir + "options.txt"))
@@ -64,6 +65,7 @@ void Restore()
 {
     MeshShaderNative.SetDebugFlags(0);
     MeshletHiZ.enabled = true;
+    MeshletPasses.merge = true;
     QualitySettings.renderPipeline = pipelineWas;
     foreach (Behaviour b in disabled) if (b) b.enabled = true;
     for (int i = temps.Count - 1; i >= 0; --i) if (temps[i]) Object.DestroyImmediate(temps[i]);
@@ -246,6 +248,7 @@ string F(double x) => x.ToString("0.000", inv);
 
 var cpuSamples = new List<double>();
 var gpuSamples = new List<double>();
+var renderSamples = new List<double>();
 var allocSamples = new List<double>();
 var allocCounts = new List<double>();
 var watch = new System.Diagnostics.Stopwatch();
@@ -265,11 +268,12 @@ void Apply()
     var (c, rep, k) = steps[step];
     for (int i = 0; i < contents.Count; i++) contents[i].root.SetActive(i == c && k != 'E');
     MeshletHiZ.enabled = k != 'H';
+    MeshletPasses.merge = k != 'P';
     MeshShaderNative.SetDebugFlags(MeshShaderNative.k_DebugCpuTiming);
     sun.shadows = contents[c].shadows ? LightShadows.Soft : LightShadows.None;
     var v = contents[c].views[view];
     cam.transform.position = v.pos; cam.transform.LookAt(v.look); cam.farClipPlane = v.far;
-    cpuSamples.Clear(); gpuSamples.Clear(); allocSamples.Clear(); allocCounts.Clear();
+    cpuSamples.Clear(); gpuSamples.Clear(); renderSamples.Clear(); allocSamples.Clear(); allocCounts.Clear();
 }
 void SaveImage(int c, char k)
 {
@@ -286,7 +290,7 @@ void Report()
     {
         log.AppendLine($"\n== {contents[c].name}");
         foreach (char k in variants)
-            log.AppendLine($"   {k}: CPU {F(Value(c, k, "cpu"))} ms (- E = {F(Value(c, k, "cpu") - Value(c, 'E', "cpu"))})  [{string.Join(" / ", results[(c, k)]["cpu"].Select(F))}]  GPU {F(Value(c, k, "gpu"))} ms  " +
+            log.AppendLine($"   {k}: CPU {F(Value(c, k, "cpu"))} ms (- E = {F(Value(c, k, "cpu") - Value(c, 'E', "cpu"))})  [{string.Join(" / ", results[(c, k)]["cpu"].Select(F))}]  렌더 스레드 {F(Value(c, k, "render"))} ms (- E = {F(Value(c, k, "render") - Value(c, 'E', "render"))})  GPU {F(Value(c, k, "gpu"))} ms  " +
                            $"드로우 {Value(c, k, "draws"):0}  GC {Value(c, k, "allocKB"):0.0} KB, {Value(c, k, "allocs"):0} 번");
         foreach (char k in variants.Where(x => x != 'E'))
         {
@@ -333,12 +337,15 @@ tick = () =>
         allocCounts.Add(gcRec.sampleBlockCount);
         long ns = rec.gpuElapsedNanoseconds;
         if (ns > 0) gpuSamples.Add(ns / 1e6);
+        ns = rec.elapsedNanoseconds; // 커맨드 버퍼의 샘플이라 렌더 스레드에서 잰 시간이다
+        if (ns > 0) renderSamples.Add(ns / 1e6);
         if (frames < warmup + measureFrames) return;
         var (c, rep, k) = steps[step];
         if (rep >= 0)
         {
             Add(c, k, "cpu", Median(cpuSamples));
             Add(c, k, "gpu", Median(gpuSamples));
+            Add(c, k, "render", Median(renderSamples));
             Add(c, k, "allocKB", allocSamples.Count > 0 ? allocSamples.Average() : double.NaN);
             Add(c, k, "allocs", Median(allocCounts));
             Add(c, k, "draws", ((ulong)MeshShaderNative.meshletDrawCount - draws0) / (double)measureFrames);

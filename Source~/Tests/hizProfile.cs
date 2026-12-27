@@ -249,9 +249,12 @@ var sums = new double[passNames.Length];
 var counts = new int[passNames.Length];
 int step = 0, frames = 0, lastFrame = Time.frameCount;
 SetView(steps[0].v); MeshletHiZ.enabled = steps[0].hiz;
+bool mergeWas = MeshletPasses.merge;
+MeshletPasses.merge = false; // 렌더러마다의 GPU 시간을 보려면 패스도 렌더러마다
 var results = new Dictionary<(int, bool), List<double[]>>();
 void Finish(string extra)
 {
+    MeshletPasses.merge = mergeWas;
     MeshletHiZ.enabled = hizWas;
     foreach (var c in disabledCams) if (c) c.enabled = true;
     for (int i = temps.Count - 1; i >= 0; --i) if (temps[i] != null) Object.DestroyImmediate(temps[i]);

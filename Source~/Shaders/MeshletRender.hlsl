@@ -1433,12 +1433,39 @@ float MainLightShadowAttenuation(float3 positionWS)
 // ---------------------------------------------------------------------------
 // 머티리얼 (URP Lit 근사): 메인 라이트(+ 그림자 받기) + SH L0/L1 앰비언트 + 앰비언트로 근사한 환경 반사
 // ---------------------------------------------------------------------------
+// Parallax Occlusion Mapping (2026-12-26): Unity 셰이더 "HuskyWork/Meshlet Lit" 과 같은 파일. 색 / G 버퍼 PS 는 MeshletUrpLit.hlsl, 프리패스는 DepthNormalsShade
+#include "../../Shaders/MeshletLit/MeshletLitParallax.hlsl"
+float MeshletParallaxHeight(float2 uv, float lod)
+{
+    if ((D.textureClampMask & (1u << TEX_PARALLAX)) != 0)
+        return ParallaxMap.SampleLevel(SamplerClamp, uv, lod).g;
+    return ParallaxMap.SampleLevel(SamplerWrap, uv, lod).g;
+}
+float2 MeshletParallaxMapSize()
+{
+    uint w, h;
+    ParallaxMap.GetDimensions(w, h);
+    return float2(w, h);
+}
+// 디테일 맵은 자기 타일링을 곱한 UV 로 읽는다 → 그래디언트도 같은 배율
+float2 MeshletUvGradientScale(uint index)
+{
+    return index == TEX_DETAIL_ALBEDO || index == TEX_DETAIL_NORMAL ? D.detailAlbedoMapST.xy : float2(1.0, 1.0);
+}
+
 // URP SAMPLE_TEXTURE2D 와 같이 카메라의 전역 밉 바이어스 (_GlobalMipBias.x = D.mipBias) 를 더한다 (2026-12-02).
 // URP 는 업스케일 중 (렌더 스케일 < 1, DLSS 같은 시간 업스케일러 — 후처리를 끈 카메라도 업스케일 모드가 된다) 음수 바이어스로 텍스처를
 // 출력 해상도 기준 밉으로 읽는다. URP Lit 색 PS 는 URP 매크로라 이미 같았고, 이 함수를 쓰는 그림자 / SSAO·데칼 프리패스 / 모션 벡터 /
 // 근사 Lit PS 의 알파 클립 · 노멀만 바이어스 없이 읽어 URP ShadowCaster / DepthNormals 와 알파 경계가 달랐다 (DLSS 에서 나무 알파 클립 29 dB).
 float4 SampleMaterialTexture(Texture2D tex, uint index, float2 uv)
 {
+    if (s_MeshletUvGradient)   // Parallax Occlusion Mapping: 옮기기 전 UV 의 그래디언트 (URP SAMPLE_TEXTURE2D_GRAD 와 같이 밉 바이어스를 곱한다)
+    {
+        float2 scale = exp2(D.mipBias) * MeshletUvGradientScale(index);
+        if ((D.textureClampMask & (1u << index)) != 0)
+            return tex.SampleGrad(SamplerClamp, uv, s_MeshletUvDdx * scale, s_MeshletUvDdy * scale);
+        return tex.SampleGrad(SamplerWrap, uv, s_MeshletUvDdx * scale, s_MeshletUvDdy * scale);
+    }
     return (D.textureClampMask & (1u << index)) != 0
         ? tex.SampleBias(SamplerClamp, uv, D.mipBias)
         : tex.SampleBias(SamplerWrap, uv, D.mipBias);
@@ -1835,16 +1862,51 @@ float MeshletPrepassSmoothness(float2 uv)
     return smoothness;
 }
 
+// 이 드로우의 최대 걸음 수 (0 = 끔). 표준 Lit 은 커스텀 셰이더 파라미터를 쓰지 않으므로 그 칸에 둔다 (C# MeshletMaterialInfo.ApplyTo, 클리어코트와 같은 방식)
+float MeshletParallaxSteps()
+{
+    return MeshletShaderId() == 0u && (D.materialFlags & MAT_PARALLAX) != 0 ? D.shaderParams[6].x : 0.0;
+}
+
+// Parallax Occlusion Mapping 드로우 (2026-12-26): 색 패스 (MeshletUrpLitSurface) 와 같은 함수 / 같은 값 → 알파 클립의 구멍이 같은 자리에 난다.
+// 직교 카메라 (viewProj 의 마지막 행이 0, 0, 0, 1) 는 URP GetWorldSpaceNormalizeViewDir 처럼 카메라 축 방향을 쓴다
+float2 MeshletPrepassOcclusionUV(VertexOut v, float2 uv, float steps)
+{
+    float2 uvDdx = ddx(uv), uvDdy = ddy(uv);
+    MeshletSetUvGradient(uvDdx, uvDdy);
+    bool ortho = all(C.viewProj[3].xyz == float3(0.0, 0.0, 0.0));
+    float3 viewDirWS = normalize(ortho ? C.viewProj[2].xyz : D.cameraPos - v.worldPos);
+    return MeshletParallaxOcclusionUV(uv, uvDdx, uvDdy, MeshletParallaxViewDirTS(v.normal, v.tangent, viewDirWS), D.parallax, steps, D.mipBias);
+}
+
 float4 DepthNormalsShade(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace)
 {
-    float2 uv = MeshletParallaxUV(v, v.uv * D.baseMapST.xy + D.baseMapST.zw);
+    float2 uv = v.uv * D.baseMapST.xy + D.baseMapST.zw;
+    float steps = MeshletParallaxSteps();
+    [branch]
+    if (steps > 0.0)   // 표면 코드를 나눠 둔다 → 켜지 않은 드로우는 예전과 같은 명령만 실행한다
+    {
+        uv = MeshletPrepassOcclusionUV(v, uv, steps);
+        return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), MeshletPrepassSmoothness(uv));
+    }
+    uv = MeshletParallaxUV(v, uv);
     return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), MeshletPrepassSmoothness(uv));
 }
 
 float4 DepthNormalsShadeAlphaTest(VertexOut v, PrimitiveOut prim, float3 bary, bool isFrontFace)
 {
     LodFadeClip(PrimLodFade(prim), v.pos.xy); // 색 패스와 같은 픽셀 디더 → 같은 깊이
-    float2 uv = MeshletParallaxUV(v, v.uv * D.baseMapST.xy + D.baseMapST.zw);
+    float2 uv = v.uv * D.baseMapST.xy + D.baseMapST.zw;
+    float steps = MeshletParallaxSteps();
+    [branch]
+    if (steps > 0.0)
+    {
+        uv = MeshletPrepassOcclusionUV(v, uv, steps);
+        if (MaterialAlphaClip())
+            clip(SampleBase(uv).alpha - D.alphaCutoff);
+        return DepthNormalsOutput(MeshletSurfaceNormalWS(v, prim, bary, uv, isFrontFace), MeshletPrepassSmoothness(uv));
+    }
+    uv = MeshletParallaxUV(v, uv);
     if (MaterialAlphaClip())
     {
         // 패럴랙스면 옮긴 uv 의 알파 (URP DepthNormals / 색 패스와 같음). 아니면 모든 패스 공통 MeshletAlpha

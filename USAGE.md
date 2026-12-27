@@ -46,6 +46,13 @@ git clone https://github.com/stargiveyou/UnityMeshShader.git Assets/MeshShader
 URP Lit, Complex Lit, Unlit 머티리얼을 그대로 넣으면 됩니다. MeshRenderer 와 같은 머티리얼을 함께 쓰는 셰이더로 `HuskyWork/Meshlet Lit` 과 `HuskyWork/Meshlet Unlit` 도 있습니다.
 Shader Graph 와 직접 만든 셰이더는 자동으로 옮겨지지 않습니다. 이름이 같은 프로퍼티 (`_BaseMap`, `_BaseColor`, `_BumpMap` 등) 만 읽어 Lit (셰이더 이름에 "Unlit" 이 있으면 Unlit) 으로 그리므로 화면이 다를 수 있습니다.
 
+**표면에 깊이를 주려면 (Parallax Occlusion Mapping):** 머티리얼의 셰이더를 `HuskyWork/Meshlet Lit` 으로 두고 `Height Map` 을 넣은 뒤 `Parallax Occlusion` 을 켭니다. MeshRenderer 와 MeshletRenderer 에서 똑같이 보입니다.
+
+- 높이 맵은 흰색이 폴리곤 면, 검은색이 가장 깊은 곳입니다. `Height Map` 옆의 값이 깊이이고, 텍스처 한 장의 폭에 대한 비율입니다 (0.05 면 1 m 타일에서 5 cm).
+- 높이 맵 텍스처는 Import 설정에서 `sRGB` 를 끄고, 노멀맵도 함께 넣으세요. 메시에 탄젠트가 있어야 합니다.
+- `Max Steps` 는 픽셀 하나가 높이 맵을 읽는 최대 횟수입니다. 가까이서 경계가 계단처럼 보이면 올리고, 화면을 크게 채우는 바닥의 GPU 시간이 부담이면 내립니다. 먼 곳은 자동으로 적게 읽습니다.
+- 끄면 URP Lit 과 같은 방식 (UV 를 한 번 옮김) 입니다. URP Lit 머티리얼은 늘 이 방식입니다.
+
 ### 코드로 붙이기
 
 ```csharp
@@ -204,6 +211,7 @@ Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3
 - Unity 7 의 이차 감쇠, 볼류메트릭 / 분석 포그
 - Forward+ 의 스크린 스페이스 데칼
 - Deferred / Deferred+ 에서 `HuskyWork/Meshlet Lit` 을 쓴 MeshRenderer 의 클리어코트 (MeshletRenderer 에서는 나옵니다)
+- Parallax Occlusion Mapping 으로 파인 곳의 그림자와 윤곽 (물체의 외곽선, 다른 물체와 만나는 선, 드리우는 그림자는 폴리곤 모양 그대로입니다)
 - 투명 meshlet 의 SSR 과 Surface Cache GI, GPU 인스턴싱 렌더러가 주변에 주는 간접광 (Surface Cache GI)
 - 투명 meshlet 과 URP 투명 물체를 거리순으로 섞어 그리기 (meshlet 이 먼저 그려집니다)
 - AMD / Intel GPU 와 레이트레이싱을 쓰는 6000.7.1f1 은 확인하지 않았습니다

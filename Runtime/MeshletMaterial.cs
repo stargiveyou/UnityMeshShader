@@ -15,7 +15,7 @@
 //   URP Lit (2026-11-26, 셰이더 이름 "Universal Render Pipeline/Lit" / 2026-12-01 "HuskyWork/Meshlet Lit"): 맵 사용 여부를 Unity 와 같이 머티리얼 키워드로 정하고
 //               (_NORMALMAP / _METALLICSPECGLOSSMAP / _OCCLUSIONMAP / _EMISSION) 텍스처가 비어 있으면 셰이더 기본 텍스처(white / bump)를 쓴다.
 //               _SPECULAR_SETUP (_SpecColor, _SpecGlossMap), _DETAIL_MULX2 / _DETAIL_SCALED (_DetailMask / _DetailAlbedoMap / _DetailNormalMap),
-//               _PARALLAXMAP (_ParallaxMap, _Parallax — 2026-12-02)
+//               _PARALLAXMAP (_ParallaxMap, _Parallax — 2026-12-02), Meshlet Lit 만: _PARALLAX_OCCLUSION (_ParallaxSteps — 2026-12-26)
 //               _SPECULARHIGHLIGHTS_OFF / _ENVIRONMENTREFLECTIONS_OFF / _SCREENSPACEREFLECTIONS_OFF, Complex Lit 클리어코트 _CLEARCOAT / _CLEARCOATMAP (_ClearCoatMask /
 //               _ClearCoatSmoothness / _ClearCoatMap) — 2026-12-02 ("Universal Render Pipeline/Complex Lit" 도 URP Lit 경로)
 //   투명 (2026-12-02): _Surface 1 또는 렌더 큐 > 2500 → Transparent 플래그 + 블렌드 (_SrcBlend / _DstBlend / _SrcBlendAlpha / _DstBlendAlpha /
@@ -57,6 +57,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public Vector4 detailAlbedoMapST;
         public float detailAlbedoMapScale, detailNormalMapScale;
         public float parallax;            // URP Lit _Parallax
+        /// <summary>Parallax Occlusion Mapping 의 최대 걸음 수 (Meshlet Lit _PARALLAX_OCCLUSION + _ParallaxSteps). 0 = 끔 (URP Lit 의 1 스텝 패럴랙스).</summary>
+        public float parallaxSteps;
         public bool urpLit;               // URP Lit 셰이더 (URP 라이팅 PS 로 정확히 재현하는 대상)
         /// <summary>등록된 커스텀 셰이더 (MeshletShaderRegistry). null = 표준 Lit 표면.</summary>
         public MeshletShaderDefinition shader;
@@ -141,6 +143,9 @@ namespace HuskyLibs.Rendering.MeshShader
             // 클리어코트 (2026-12-02): 표준 Lit 은 커스텀 파라미터를 쓰지 않으므로 마지막 칸 (MeshletUrpLit.hlsl MeshletLitMaterialFromDrawData)
             if (shaderId == 0 && (flags & (MeshletMaterialFlags.ClearCoat | MeshletMaterialFlags.ClearCoatMap)) != 0)
                 d.shaderParam7 = new Vector4(clearCoatMask, clearCoatSmoothness, 0f, 0f);
+            // Parallax Occlusion Mapping (2026-12-26): 같은 이유로 그 앞 칸 (MeshletRender.hlsl MeshletParallaxSteps)
+            if (shaderId == 0 && (flags & MeshletMaterialFlags.Parallax) != 0)
+                d.shaderParam6 = new Vector4(parallaxSteps, 0f, 0f, 0f);
             d.baseColor = baseColor;
             d.baseMapST = baseMapST;
             d.emissionColor = new Vector3(emissionColor.r, emissionColor.g, emissionColor.b);
@@ -173,7 +178,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if ((flags & MeshletMaterialFlags.Unlit) != 0) Add("Unlit");
             if ((flags & MeshletMaterialFlags.SpecularSetup) != 0) Add("Specular 워크플로");
             if ((flags & MeshletMaterialFlags.Detail) != 0) Add("Detail");
-            if ((flags & MeshletMaterialFlags.Parallax) != 0) Add($"Parallax {parallax:0.###}");
+            if ((flags & MeshletMaterialFlags.Parallax) != 0) Add(parallaxSteps > 0f ? $"Parallax Occlusion {parallax:0.###} (최대 {parallaxSteps:0} 걸음)" : $"Parallax {parallax:0.###}");
             if (urpLit) Add("URP Lit");
             if (shader != null) Add($"커스텀 셰이더 '{shader.name}'");
             if (transparent) Add((flags & MeshletMaterialFlags.AlphaModulate) != 0 ? "투명 (Multiply)" :
@@ -220,6 +225,7 @@ namespace HuskyLibs.Rendering.MeshShader
         static readonly int k_DetailNormalMapScale = Id("_DetailNormalMapScale");
         static readonly int k_ParallaxMap = Id("_ParallaxMap");
         static readonly int k_Parallax = Id("_Parallax");
+        static readonly int k_ParallaxSteps = Id("_ParallaxSteps");
         static readonly int k_SrcBlend = Id("_SrcBlend");
         static readonly int k_DstBlend = Id("_DstBlend");
         static readonly int k_SrcBlendAlpha = Id("_SrcBlendAlpha");
@@ -515,6 +521,9 @@ namespace HuskyLibs.Rendering.MeshShader
                 flags |= MeshletMaterialFlags.Parallax;
                 info.parallaxMap = (m.HasProperty(k_ParallaxMap) ? Valid(m.GetTexture(k_ParallaxMap)) : null) ?? Texture2D.blackTexture;
                 info.parallax = m.HasProperty(k_Parallax) ? m.GetFloat(k_Parallax) : 0.005f;
+                // Parallax Occlusion Mapping (2026-12-26): Meshlet Lit 에만 있는 프로퍼티로 확인한다 (셰이더를 URP Lit 으로 바꾼 머티리얼에 키워드만 남을 수 있다)
+                if (m.HasProperty(k_ParallaxSteps) && m.IsKeywordEnabled("_PARALLAX_OCCLUSION"))
+                    info.parallaxSteps = Mathf.Clamp(m.GetFloat(k_ParallaxSteps), 1f, 64f);
             }
             // 하이라이트 / 환경 반사 끄기 (2026-12-02, URP Lit _SpecularHighlights / _EnvironmentReflections 0 → 키워드)
             if (m.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF")) flags |= MeshletMaterialFlags.SpecularHighlightsOff;

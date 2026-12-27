@@ -46,7 +46,7 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **클러스터 LOD**: meshoptimizer clusterlod DAG, 화면 오차 τ 픽셀, 크랙 없음, 잎 면적 보존, LOD 크로스페이드 (픽셀 디더), 레벨 상한
 - **인스턴싱**: GPU 인스턴싱 Direct / Indirect, 동적 인스턴스 (`SetInstanceTransforms` / 색 / 숨김 — 바뀐 범위만 업로드), 같은 설정 렌더러 자동 배칭
 - **URP Lit 셰이딩**: URP 17.7 라이팅 코드 (`UniversalFragmentPBR`) 를 그대로 컴파일 — 메인 / 추가 라이트 (Forward+), 반사 프로브, 포그,
-  렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스, 업스케일 중 URP 전역 밉 바이어스
+  렌더링 레이어, 알파 클립 / 알파 투 커버리지, 패럴랙스 (Meshlet Lit 은 Parallax Occlusion Mapping 도), 업스케일 중 URP 전역 밉 바이어스
 - **디퍼드 렌더러**: 카메라의 URP 렌더러가 Deferred / Deferred+ 면 불투명 머티리얼을 URP G 버퍼에 그립니다 (`shadingPath` = Auto).
   Unlit / 클리어코트 / 투명 머티리얼의 서브메시, 디버그 뷰, 레이트레이싱 그림자를 받는 렌더러는 같은 카메라에서 Forward 로 그립니다.
   Forward 로 그리는 meshlet 은 클러스터가 있는 렌더러 (Forward+ / Deferred+) 에서만 점 / 스폿 라이트를 받습니다
@@ -66,7 +66,7 @@ MeshRenderer 로 그려도, 같은 머티리얼을 MeshletRenderer 에 넣어도
 
 | 셰이더 | 위치 | 내용 |
 |---|---|---|
-| `HuskyWork/Meshlet Lit` | `Shaders/MeshletLit/` | URP Lit 과 같은 이름의 프로퍼티 중 meshlet 이 지원하는 것만. 패럴랙스, DBuffer 데칼, 투명, 클리어코트 포함 |
+| `HuskyWork/Meshlet Lit` | `Shaders/MeshletLit/` | URP Lit 과 같은 이름의 프로퍼티 중 meshlet 이 지원하는 것만. 패럴랙스, DBuffer 데칼, 투명, 클리어코트 포함. URP Lit 에 없는 옵션은 Parallax Occlusion Mapping 하나 |
 | `HuskyWork/Meshlet Unlit` | `Shaders/MeshletUnlit/` | URP Unlit 과 같은 프로퍼티 (투명 포함). URP Unlit 과 달리 그림자를 드리웁니다 (렌더러의 Cast Shadows 로 끔) |
 
 - URP Lit / Unlit 머티리얼에서 셰이더만 바꿔도 값이 그대로 남습니다. 머티리얼 에디터는 URP 에디터와 같은 규칙으로 키워드를 정합니다.

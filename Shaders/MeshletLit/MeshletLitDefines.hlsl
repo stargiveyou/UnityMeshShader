@@ -70,6 +70,7 @@ struct MeshletLitMaterial
     half   detailAlbedoMapScale;  // _DetailAlbedoMapScale (_DETAIL_SCALED)
     half   detailNormalMapScale;  // _DetailNormalMapScale
     half   parallax;              // _Parallax (_PARALLAXMAP, 2026-12-02)
+    half   parallaxSteps;         // _ParallaxSteps (_PARALLAX_OCCLUSION, 2026-12-26): POM 의 최대 걸음 수, 0 = 끔 (URP Lit 의 1 스텝). 네이티브: shaderParams[6].x
     half   clearCoatMask;         // _ClearCoatMask (MAT_CLEARCOAT / MAT_CLEARCOAT_MAP, 2026-12-02 — 네이티브: DrawData.shaderParams[7].x)
     half   clearCoatSmoothness;   // _ClearCoatSmoothness (네이티브: shaderParams[7].y)
 };

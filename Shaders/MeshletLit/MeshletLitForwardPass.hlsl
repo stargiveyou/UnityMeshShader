@@ -30,7 +30,7 @@ struct MeshletLitVaryings
     float3 normalWS   : TEXCOORD1;
     float4 tangentWS  : TEXCOORD2;   // w = 바이탄젠트 부호
     float2 uv         : TEXCOORD3;   // UV0 (타일링 전 — 네이티브와 같이 픽셀에서 _BaseMap_ST 적용)
-#if defined(_PARALLAXMAP)
+#if defined(_PARALLAXMAP) && !defined(_PARALLAX_OCCLUSION)
     half3 viewDirTS   : TEXCOORD4;   // 탄젠트 공간 뷰 방향 (URP Lit REQUIRES_TANGENT_SPACE_VIEW_DIR_INTERPOLATOR 와 같이 정점에서 — 네이티브는 픽셀에서)
 #endif
     UNITY_VERTEX_INPUT_INSTANCE_ID
@@ -51,7 +51,7 @@ MeshletLitVaryings MeshletLitForwardVertex(MeshletLitAttributes input)
     output.normalWS = normalInput.normalWS;
     output.tangentWS = float4(normalInput.tangentWS, input.tangentOS.w * GetOddNegativeScale());
     output.uv = input.uv;
-#if defined(_PARALLAXMAP)
+#if defined(_PARALLAXMAP) && !defined(_PARALLAX_OCCLUSION)
     // LitForwardPass.hlsl LitPassVertex 와 같음 (정규화한 정점 뷰 방향 → 탄젠트 공간)
     half3 viewDirWS = GetWorldSpaceNormalizeViewDir(vertexInput.positionWS);
     output.viewDirTS = GetViewDirectionTangentSpace(half4(output.tangentWS), half3(output.normalWS), viewDirWS);
@@ -62,7 +62,13 @@ MeshletLitVaryings MeshletLitForwardVertex(MeshletLitAttributes input)
 // 패럴랙스 (LitPassFragment / DepthNormalsFragment 의 ApplyPerPixelDisplacement): 표면 계산 전에 uv 를 옮긴다
 float2 MeshletLitForwardParallaxUV(MeshletLitMaterial mat, MeshletLitVaryings input, float2 uv)
 {
-#if defined(_PARALLAXMAP)
+#if defined(_PARALLAXMAP) && defined(_PARALLAX_OCCLUSION)
+    // Parallax Occlusion Mapping (2026-12-26): 뷰 방향은 픽셀에서 (네이티브와 같음 — 정점에서 보간하면 큰 삼각형에서 깊이가 휜다)
+    float2 uvDdx = ddx(uv), uvDdy = ddy(uv);
+    MeshletSetUvGradient(uvDdx, uvDdy);
+    float3 viewDirTS = MeshletParallaxViewDirTS(input.normalWS, input.tangentWS, GetWorldSpaceNormalizeViewDir(input.positionWS));
+    return MeshletParallaxOcclusionUV(uv, uvDdx, uvDdy, viewDirTS, mat.parallax, mat.parallaxSteps, _GlobalMipBias.x);
+#elif defined(_PARALLAXMAP)
     return MeshletLitParallaxUV(mat, input.viewDirTS, uv);
 #else
     return uv;

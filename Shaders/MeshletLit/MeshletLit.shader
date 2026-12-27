@@ -6,6 +6,7 @@
 //   같은 식. meshlet 이 지원하지 않는 URP Lit 기능 (라이트맵 / 섀도마스크, 라이트 쿠키, LOD 크로스페이드, 디버그 뷰) 은 이 셰이더에도 없다.
 //   2026-12-02 추가: 패럴랙스 (_PARALLAXMAP), DBuffer 데칼 (_DBUFFER_MRT1/2/3) + DepthNormals 렌더링 레이어, 스페큘러 하이라이트 / 환경 반사 끄기,
 //   클리어코트 (URP Complex Lit 의 _CLEARCOAT / _CLEARCOATMAP), 투명 (Surface Type / Blend Mode / Preserve Specular — URP Lit 과 같은 프로퍼티).
+//   2026-12-26 추가: Parallax Occlusion Mapping (_PARALLAX_OCCLUSION, MeshletLitParallax.hlsl) — URP Lit 에 없는 이 셰이더만의 선택 옵션 (기본 꺼짐).
 // - 패스: UniversalForward (공유 코드), UniversalGBuffer (공유 코드, 2026-12-24), ShadowCaster / DepthOnly / MotionVectors (URP 코드 —
 //   네이티브 패스가 같은 식을 쓴다), DepthNormals (공유 코드의 픽셀 노멀), Meta (URP 식 + 공유 표면 코드, 2026-12-25).
 //   URP 의 Deferred / Deferred+ 렌더러는 불투명 물체를 UniversalGBuffer 패스로만 그린다 (UniversalForward 는 부르지 않는다).
@@ -37,6 +38,9 @@ Shader "HuskyWork/Meshlet Lit"
 
         _Parallax("Scale", Range(0.005, 0.08)) = 0.005
         _ParallaxMap("Height Map", 2D) = "black" {}
+        // Parallax Occlusion Mapping (2026-12-26, URP Lit 에는 없다): 1 이고 높이 맵이 있으면 _PARALLAX_OCCLUSION. 0 = URP Lit 과 같은 1 스텝 패럴랙스
+        [ToggleUI] _ParallaxOcclusion("Parallax Occlusion", Float) = 0.0
+        _ParallaxSteps("Max Steps", Range(4, 64)) = 32
 
         _OcclusionStrength("Strength", Range(0.0, 1.0)) = 1.0
         _OcclusionMap("Occlusion", 2D) = "white" {}
@@ -109,6 +113,7 @@ Shader "HuskyWork/Meshlet Lit"
             // 머티리얼 키워드 (네이티브: MeshletDrawData.materialFlags / _SPECULAR_SETUP 은 PS 변형)
             #pragma shader_feature_local _NORMALMAP
             #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local _PARALLAX_OCCLUSION
             #pragma shader_feature_local _RECEIVE_SHADOWS_OFF
             #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
             #pragma shader_feature_local_fragment _ALPHATEST_ON
@@ -174,6 +179,7 @@ Shader "HuskyWork/Meshlet Lit"
             // 머티리얼 키워드 (불투명만 — 투명 / 클리어코트 키워드는 여기서 쓰지 않는다)
             #pragma shader_feature_local _NORMALMAP
             #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local _PARALLAX_OCCLUSION
             #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
             #pragma shader_feature_local_fragment _RECEIVE_SHADOWS_OFF
             #pragma shader_feature_local_fragment _ALPHATEST_ON
@@ -275,6 +281,7 @@ Shader "HuskyWork/Meshlet Lit"
 
             #pragma shader_feature_local _NORMALMAP
             #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local _PARALLAX_OCCLUSION
             #pragma shader_feature_local _ _DETAIL_MULX2 _DETAIL_SCALED
             #pragma shader_feature_local _ALPHATEST_ON
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A

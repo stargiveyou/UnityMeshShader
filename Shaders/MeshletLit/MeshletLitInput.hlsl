@@ -15,6 +15,7 @@
 //  _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A                → MAT_SMOOTHNESS_ALBEDO
 //  _NORMALMAP: _BumpMap, _BumpScale                    → MAT_NORMAL_MAP, bumpScale
 //  _PARALLAXMAP: _ParallaxMap, _Parallax               → MAT_PARALLAX (TEX_PARALLAX), parallax (2026-12-02)
+//  _PARALLAX_OCCLUSION (_ParallaxOcclusion), _ParallaxSteps → parallaxSteps (네이티브 shaderParams[6].x, 0 = 끔 — 2026-12-26, URP Lit 에는 없는 프로퍼티)
 //  _OCCLUSIONMAP: _OcclusionMap, _OcclusionStrength    → MAT_OCCLUSION_MAP, occlusionStrength
 //  _EMISSION: _EmissionMap, _EmissionColor             → MAT_EMISSION | MAT_EMISSION_MAP, emissionColor
 //  _DETAIL_MULX2 / _DETAIL_SCALED: _DetailMask, _DetailAlbedoMap (+_ST, Scale), _DetailNormalMap (+Scale)
@@ -48,6 +49,7 @@ CBUFFER_START(UnityPerMaterial)
     half   _DetailNormalMapScale;
     half   _AlphaToMask;
     half   _Parallax;
+    half   _ParallaxSteps;
     half   _ClearCoatMask;
     half   _ClearCoatSmoothness;
 CBUFFER_END
@@ -65,25 +67,45 @@ TEXTURE2D(_ClearCoatMap);       SAMPLER(sampler_ClearCoatMap);
 // SurfaceInput.hlsl 에는 없다. 이전 URP 는 부르지 않는다
 half4 SampleBaseMap(float2 uv) { return half4(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv)); }
 
+#if defined(_PARALLAX_OCCLUSION) && !defined(_PARALLAXMAP)
+#undef _PARALLAX_OCCLUSION   // 높이 맵 없이 키워드만 켜진 머티리얼 (머티리얼 에디터는 같이 켠다)
+#endif
+#if defined(_PARALLAX_OCCLUSION)
+// Parallax Occlusion Mapping (2026-12-26): 네이티브와 같은 파일. 표면 텍스처는 옮기기 전 UV 의 그래디언트로 읽는다 (URP 매크로가 전역 밉 바이어스를 곱한다)
+#include "MeshletLitParallax.hlsl"
+float MeshletParallaxHeight(float2 uv, float lod) { return SAMPLE_TEXTURE2D_LOD(_ParallaxMap, sampler_ParallaxMap, uv, lod).g; }
+float2 MeshletParallaxMapSize()
+{
+    uint w, h;
+    _ParallaxMap.GetDimensions(w, h);
+    return float2(w, h);
+}
+#define MESHLET_LIT_TEXTURE(tex, uv)        SAMPLE_TEXTURE2D_GRAD(tex, sampler##tex, uv, s_MeshletUvDdx, s_MeshletUvDdy)
+#define MESHLET_LIT_DETAIL_TEXTURE(tex, uv) SAMPLE_TEXTURE2D_GRAD(tex, sampler##tex, uv, s_MeshletUvDdx * _DetailAlbedoMap_ST.xy, s_MeshletUvDdy * _DetailAlbedoMap_ST.xy)
+#else
+#define MESHLET_LIT_TEXTURE(tex, uv)        SAMPLE_TEXTURE2D(tex, sampler##tex, uv)
+#define MESHLET_LIT_DETAIL_TEXTURE(tex, uv) SAMPLE_TEXTURE2D(tex, sampler##tex, uv)
+#endif
+
 // MeshletLitShared.hlsl 이 요구하는 텍스처 샘플 (슬롯 → 이 머티리얼의 텍스처, 텍스처마다의 샘플러)
 half4 MeshletLitSample(uint slot, float2 uv)
 {
     switch (slot)
     {
-    case TEX_BASE:          return half4(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv));
-    case TEX_NORMAL:        return half4(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, uv));
+    case TEX_BASE:          return half4(MESHLET_LIT_TEXTURE(_BaseMap, uv));
+    case TEX_NORMAL:        return half4(MESHLET_LIT_TEXTURE(_BumpMap, uv));
 #if defined(_SPECULAR_SETUP)
-    case TEX_METALLIC:      return half4(SAMPLE_TEXTURE2D(_SpecGlossMap, sampler_SpecGlossMap, uv));
+    case TEX_METALLIC:      return half4(MESHLET_LIT_TEXTURE(_SpecGlossMap, uv));
 #else
-    case TEX_METALLIC:      return half4(SAMPLE_TEXTURE2D(_MetallicGlossMap, sampler_MetallicGlossMap, uv));
+    case TEX_METALLIC:      return half4(MESHLET_LIT_TEXTURE(_MetallicGlossMap, uv));
 #endif
-    case TEX_OCCLUSION:     return half4(SAMPLE_TEXTURE2D(_OcclusionMap, sampler_OcclusionMap, uv));
-    case TEX_EMISSION:      return half4(SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, uv));
-    case TEX_DETAIL_MASK:   return half4(SAMPLE_TEXTURE2D(_DetailMask, sampler_DetailMask, uv));
-    case TEX_DETAIL_ALBEDO: return half4(SAMPLE_TEXTURE2D(_DetailAlbedoMap, sampler_DetailAlbedoMap, uv));
-    case TEX_PARALLAX:      return half4(SAMPLE_TEXTURE2D(_ParallaxMap, sampler_ParallaxMap, uv));
-    case TEX_CLEARCOAT:     return half4(SAMPLE_TEXTURE2D(_ClearCoatMap, sampler_ClearCoatMap, uv));
-    default:               return half4(SAMPLE_TEXTURE2D(_DetailNormalMap, sampler_DetailNormalMap, uv));
+    case TEX_OCCLUSION:     return half4(MESHLET_LIT_TEXTURE(_OcclusionMap, uv));
+    case TEX_EMISSION:      return half4(MESHLET_LIT_TEXTURE(_EmissionMap, uv));
+    case TEX_DETAIL_MASK:   return half4(MESHLET_LIT_TEXTURE(_DetailMask, uv));
+    case TEX_DETAIL_ALBEDO: return half4(MESHLET_LIT_DETAIL_TEXTURE(_DetailAlbedoMap, uv));
+    case TEX_PARALLAX:      return half4(MESHLET_LIT_TEXTURE(_ParallaxMap, uv));
+    case TEX_CLEARCOAT:     return half4(MESHLET_LIT_TEXTURE(_ClearCoatMap, uv));
+    default:               return half4(MESHLET_LIT_DETAIL_TEXTURE(_DetailNormalMap, uv));
     }
 }
 
@@ -169,6 +191,11 @@ MeshletLitMaterial MeshletLitGetMaterial()
     m.detailAlbedoMapScale = _DetailAlbedoMapScale;
     m.detailNormalMapScale = _DetailNormalMapScale;
     m.parallax = _Parallax;
+#if defined(_PARALLAX_OCCLUSION)
+    m.parallaxSteps = _ParallaxSteps;
+#else
+    m.parallaxSteps = 0.0;
+#endif
     m.clearCoatMask = _ClearCoatMask;
     m.clearCoatSmoothness = _ClearCoatSmoothness;
     return m;

@@ -4,6 +4,7 @@
 // 패스: 색 / G 버퍼 (HiZ 1차, 2차, 끔), 그림자 (캐스케이드 + 점 / 스폿 라이트), SSAO 프리패스, 모션 벡터 (TAA) — Forward+ 와 Deferred+ 에서.
 // 이벤트가 다른 렌더러는 합치지 않아야 하고, 컬링을 드로우마다 할 때 (MeshletPrepare 끔) 와 드로우마다 이벤트를 넣을 때 (MeshletEvents.lists 끔) 도 같아야 한다.
 // 켬은 플러그인 이벤트 수가 줄어야 하고, 불투명 렌더러들이 같은 패스에 있어야 한다. 통계도 같아야 한다.
+// 메모리가 모자라면 (Camera.Render 가 쓴 D3D12 메모리는 에디터 프레임이 끝나야 풀린다) 새 에디터에서 나눠 돌린다: %TEMP%/hms-passes/only.txt 의 글이 이름에 있는 경우만 한다.
 // 출력: 보고 (반환 + %TEMP%/hms-passes/report.txt), 다른 프레임의 화면
 using UnityEngine;
 using UnityEditor;
@@ -30,6 +31,8 @@ if (sourceRenderer == null) return "FAIL the active URP asset has no Universal R
 
 string outDir = Path.Combine(Path.GetTempPath(), "hms-passes") + "/";
 Directory.CreateDirectory(outDir);
+string only = File.Exists(outDir + "only.txt") ? File.ReadAllText(outDir + "only.txt").Trim() : "";
+int cases = 0;
 var log = new StringBuilder();
 int failed = 0;
 void Check(bool ok, string text) { if (!ok) failed++; log.AppendLine((ok ? "ok   " : "FAIL ") + text); }
@@ -278,10 +281,12 @@ try
     // passes: 켰을 때 불투명 렌더러들이 들어가야 하는 패스
     void Case(string label, string passes, bool hiz, bool lights, bool taa, params MeshletRenderer[] active)
     {
+        label += hiz ? ", HiZ" : ", no HiZ";
+        if (label.IndexOf(only, StringComparison.Ordinal) < 0) return;
+        cases++;
         foreach (MeshletRenderer r in all) r.gameObject.SetActive(Array.IndexOf(active, r) >= 0);
         point.enabled = spot.enabled = lights;
         MeshletHiZ.enabled = hiz;
-        label += hiz ? ", HiZ" : ", no HiZ";
         ulong fails = MeshShaderNative.failCount;
         var off = Run(false, taa, active);
         var on = Run(true, taa, active);
@@ -341,6 +346,7 @@ try
     UsePipeline(RenderingMode.DeferredPlus, false);
     indirectLod.shadingPath = direct.shadingPath = MeshletShadingPath.Forward;
     Case("Deferred+ G-buffer and forward renderers", "Meshlet GBuffer x4, Meshlet Color x2", true, true, true, mixed);
+    Check(cases > 0, $"{cases} cases{(only.Length > 0 ? $" (only '{only}')" : "")}");
 }
 catch (Exception e) { Check(false, e.ToString()); }
 finally

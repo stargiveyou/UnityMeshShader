@@ -63,7 +63,7 @@ namespace HuskyLibs.Rendering.MeshShader
                 return "MeshletShadows.receiverCulling 꺼짐";
             if (MeshletUrpFeatures.BlursShadowMap(cameraData.camera))
                 return "볼륨 안개가 섀도맵 전체를 흐려서 읽음";
-            if (!SetCamera(cameraData.GetProjectionMatrix(), cameraData.GetViewMatrix().inverse))
+            if (!SetCamera(cameraData.GetProjectionMatrix(), cameraData.GetViewMatrix().inverse, MeshletUrpFeatures.HasScreenSpaceShadows(cameraData.camera)))
                 return "카메라 투영이 일반적인 원근 / 직교가 아님";
             int lightIndex = lightData.mainLightIndex;
             if (!ReadFilter(shadowData, lightIndex, lightData.visibleLights[lightIndex].light, out Filter filter))
@@ -103,8 +103,12 @@ namespace HuskyLibs.Rendering.MeshShader
         // 그림자를 받는 조각
         // ------------------------------------------------------------------
 
-        /// <summary>카메라 절두체의 네 모서리. projection 은 GL 규약 (UniversalCameraData.GetProjectionMatrix). 일반적인 원근 / 직교 투영이 아니면 false.</summary>
-        internal static bool SetCamera(in Matrix4x4 projection, in Matrix4x4 cameraToWorld)
+        /// <summary>
+        /// 카메라 절두체의 네 모서리. projection 은 GL 규약 (UniversalCameraData.GetProjectionMatrix). 일반적인 원근 / 직교 투영이 아니면 false.
+        /// alsoCentered = 렌즈 시프트를 뺀 절두체까지 함께 감싼다: URP 의 Screen Space Shadows 는 시프트를 빼고 계산한 역행렬 (RenderingUtils.ComputeInverseViewProjectionMatrix) 로
+        /// 위치를 되살려서, 픽셀이 깊이만 같고 옆으로 옮겨진 점의 그림자를 읽는다. 화면 밖일 수도 있다.
+        /// </summary>
+        internal static bool SetCamera(in Matrix4x4 projection, in Matrix4x4 cameraToWorld, bool alsoCentered)
         {
             Matrix4x4 p = projection;
             s_Right = cameraToWorld.GetColumn(0);
@@ -117,28 +121,24 @@ namespace HuskyLibs.Rendering.MeshShader
             if (s_Orthographic ? !Same(p.m02, 0f) || !Same(p.m12, 0f) || Same(p.m22, 0f)
                                : !Same(p.m32, -1f) || !Same(p.m33, 0f) || !Same(p.m03, 0f) || !Same(p.m13, 0f))
                 return false;
+            if (alsoCentered && (!Same(p.m20, 0f) || !Same(p.m21, 0f)))
+                return false; // 비스듬한 근평면이면 되살린 위치의 깊이까지 달라진다
             // 뷰 행렬에 배율이나 기울임이 있으면 선형 깊이가 월드 거리가 아니다
             if (!Unit(s_Right) || !Unit(s_Up) || !Unit(s_Forward) || !Right(s_Right, s_Up) || !Right(s_Up, s_Forward) || !Right(s_Forward, s_Right))
                 return false;
 
             // 원근의 근평면은 쓰지 않는다 (0). 비스듬한 근평면 (평면 반사) 도 여기에 든다
             s_Near = s_Orthographic ? (1f + p.m23) / p.m22 : 0f;
+            float shiftX = s_Orthographic ? -p.m03 : p.m02, shiftY = s_Orthographic ? -p.m13 : p.m12;
             for (int i = 0; i < 4; i++)
             {
-                float x = i == 1 || i == 2 ? k_ViewMargin : -k_ViewMargin, y = i >= 2 ? k_ViewMargin : -k_ViewMargin;
-                if (s_Orthographic)
-                {
-                    s_Base[i] = s_Right * ((x - p.m03) / p.m00) + s_Up * ((y - p.m13) / p.m11);
-                    s_Dir[i] = s_Forward;
-                }
-                else
-                {
-                    s_Base[i] = Vector3.zero;
-                    s_Dir[i] = s_Right * ((x + p.m02) / p.m00) + s_Up * ((y + p.m12) / p.m11) + s_Forward;
-                }
+                Vector3 offset = s_Right * (Edge(i == 1 || i == 2, shiftX) / p.m00) + s_Up * (Edge(i >= 2, shiftY) / p.m11);
+                s_Base[i] = s_Orthographic ? offset : Vector3.zero;
+                s_Dir[i] = s_Orthographic ? s_Forward : offset + s_Forward;
             }
             return true;
 
+            float Edge(bool high, float shift) => high ? k_ViewMargin + (alsoCentered ? Mathf.Max(shift, 0f) : shift) : -k_ViewMargin + (alsoCentered ? Mathf.Min(shift, 0f) : shift);
             static bool Same(float a, float b) => Mathf.Abs(a - b) < 1e-5f;
             static bool Unit(Vector3 v) => Mathf.Abs(v.sqrMagnitude - 1f) < 1e-3f;
             static bool Right(Vector3 a, Vector3 b) => Mathf.Abs(Vector3.Dot(a, b)) < 1e-3f;

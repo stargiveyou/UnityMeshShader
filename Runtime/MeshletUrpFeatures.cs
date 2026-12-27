@@ -128,13 +128,16 @@ namespace HuskyLibs.Rendering.MeshShader
         static bool s_Sss;
         static bool s_Gi;
         static bool s_NeedsIntermediate;
-        static bool s_ShadowMapBlurred;
+        static bool s_ShadowMapBlurred, s_HasScreenSpaceShadows;
 
         /// <summary>
         /// BeginCamera 뒤: 이 카메라에서 URP 가 메인 라이트 섀도맵을 넓게 흐려 읽는다 → 화면에 그림자를 드리우지 않는 캐스터도 결과에 섞인다
         /// (MeshletShadowCulling 을 쓰지 않는다). 알 수 없으면 true.
         /// </summary>
         internal static bool BlursShadowMap(Camera camera) => camera != s_Camera || s_ShadowMapBlurred;
+
+        /// <summary>BeginCamera 뒤: URP 의 Screen Space Shadows 가 켜져 있다 (meshlet 이 그 결과를 읽는지와 관계없이). 모르면 true.</summary>
+        internal static bool HasScreenSpaceShadows(Camera camera) => camera != s_Camera || s_HasScreenSpaceShadows;
 
         /// <summary>BeginCamera 뒤: 이 카메라에서 Surface Cache GI 가 돈다 (Unity 7).</summary>
         internal static bool surfaceCacheActive => s_Gi;
@@ -146,6 +149,7 @@ namespace HuskyLibs.Rendering.MeshShader
             s_Deferred = s_Ssr = s_SsrIsAfterOpaque = s_SsrIsTemporal = s_Sss = s_Gi = false;
             s_NeedsIntermediate = false;
             s_ShadowMapBlurred = s_FogFeature != null; // 렌더러 기능을 읽지 못하면 켜져 있다고 본다
+            s_HasScreenSpaceShadows = true;
             var data = camera.GetUniversalAdditionalCameraData();
             if (data == null || data.scriptableRenderer is not UniversalRenderer renderer)
                 return;
@@ -153,7 +157,7 @@ namespace HuskyLibs.Rendering.MeshShader
             s_Deferred = MeshletGBuffer.IsDeferred(renderer);
             if (s_RendererFeatures?.GetValue(renderer) is not List<ScriptableRendererFeature> features)
                 return;
-            s_ShadowMapBlurred = false;
+            s_ShadowMapBlurred = s_HasScreenSpaceShadows = false;
             foreach (ScriptableRendererFeature f in features)
             {
                 if (f == null || !f.isActive)
@@ -162,7 +166,10 @@ namespace HuskyLibs.Rendering.MeshShader
                 if (type == s_SsrFeature)
                     ReadReflection(f, camera);
                 else if (type.Name == "ScreenSpaceShadows") // internal 클래스 (SSAO 와 같은 방식)
+                {
+                    s_HasScreenSpaceShadows = true;
                     ReadShadows();
+                }
                 else if (type == s_FogFeature)
                     s_ShadowMapBlurred = MeshletSsao.GetVolume(camera, s_FogVolume) is not { } fog || s_FogEnabled == null || ParameterValue(s_FogEnabled, fog) is not false;
 #if UNITY_7000_0_OR_NEWER

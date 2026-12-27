@@ -67,6 +67,7 @@ FieldInfo fCone = typeof(MeshletRenderer).GetField("s_ShadowLightConeCulling", S
 if (fCascade == null || fCone == null) return log + "diag fields missing";
 void SetCascadeCulling(bool on) => fCascade.SetValue(null, on);
 void SetConeCulling(bool on) => fCone.SetValue(null, on);
+bool receiverWas = MeshletShadows.receiverCulling; // URP 캐스터와 아틀라스를 비교하는 동안 끈다 (화면에 보이지 않는 그림자는 그리지 않으므로 아틀라스가 다르다)
 bool cascadeWas = (bool)fCascade.GetValue(null), coneWas = (bool)fCone.GetValue(null);
 
 bool asyncWas = ShaderUtil.allowAsyncCompilation;
@@ -236,6 +237,7 @@ try
     SetCascadeCulling(cascadeWas);
 
     // ---------------- T2: light-direction cone culling ----------------
+    MeshletShadows.receiverCulling = false;
     foreach (var (asset, scale) in new[] { (gateAsset, 6f / gateAsset.localBounds.extents.magnitude), (treeAsset, 1f) })
     {
         Vector3 pos = origin + new Vector3(0f, 0f, 8f);
@@ -267,6 +269,7 @@ try
     }
 
     SetConeCulling(coneWas);
+    MeshletShadows.receiverCulling = receiverWas;
 
     // ---------------- T3: proxy caster, meshlet-only caster scene ----------------
     groundMr.shadowCastingMode = ShadowCastingMode.Off; // the ground no longer casts -> no URP casters unless MeshRenderer / proxy
@@ -315,6 +318,7 @@ catch (Exception e)
 }
 finally
 {
+    MeshletShadows.receiverCulling = receiverWas;
     RenderPipelineManager.beginCameraRendering -= OnBegin;
     SetCascadeCulling(cascadeWas);
     SetConeCulling(coneWas);

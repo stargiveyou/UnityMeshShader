@@ -219,8 +219,10 @@ void SaveAtlasDiff(string name, ushort[] a, ushort[] b, int w, int h)
     Object.DestroyImmediate(tex);
 }
 
+bool receiverWas = MeshletShadows.receiverCulling; // 아틀라스를 URP 캐스터와 비교한다: 화면에 보이지 않는 그림자도 그려야 한다
 try
 {
+    MeshletShadows.receiverCulling = false;
     var shader = ShaderUtil.CreateShaderAsset(
         "Shader \"Hidden/HmsShadowAtlasCopy\" { SubShader { Pass { ZTest Always ZWrite Off Cull Off\n" +
         "HLSLPROGRAM\n#pragma vertex vert\n#pragma fragment frag\nTexture2D<float> _HmsAtlas;\n" +
@@ -413,6 +415,7 @@ catch (Exception e)
 }
 finally
 {
+    MeshletShadows.receiverCulling = receiverWas;
     RenderPipelineManager.beginCameraRendering -= OnBegin;
     HmsShadowDiag.HMS_SetShadowDepthBias(int.MinValue, 0f);
     ShaderUtil.allowAsyncCompilation = asyncWas;

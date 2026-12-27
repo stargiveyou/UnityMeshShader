@@ -159,14 +159,21 @@ namespace HuskyLibs.Rendering.MeshShader
         /// <summary>그림자가 없는 이유 (TryGetMainShadow 가 false 일 때).</summary>
         public string shadowReason;
 
-        /// <summary>MeshletShadows.TryGetCascades 의 결과 (cascades, cascadeCount, shadowWidth / Height, lightDirection).</summary>
+        /// <summary>
+        /// MeshletShadows.TryGetCascades 의 결과 (cascades, cascadeCount, shadowWidth / Height, lightDirection). 컬링 평면은 화면에 그림자를 드리울 수 있는
+        /// 캐스터만 남기는 것으로 바꿔 둔다 (MeshletShadowCulling).
+        /// </summary>
         public bool TryGetMainShadow(ContextContainer frameData, UniversalCameraData cameraData)
         {
             if (!m_HasMainShadow)
             {
                 m_HasMainShadow = true;
-                m_MainShadowValid = MeshletShadows.TryGetCascades(frameData.Get<UniversalRenderingData>(), cameraData, frameData.Get<UniversalLightData>(),
-                    frameData.Get<UniversalShadowData>(), cascades, out cascadeCount, out shadowWidth, out shadowHeight, out lightDirection, out shadowReason);
+                var lightData = frameData.Get<UniversalLightData>();
+                var shadowData = frameData.Get<UniversalShadowData>();
+                m_MainShadowValid = MeshletShadows.TryGetCascades(frameData.Get<UniversalRenderingData>(), cameraData, lightData, shadowData,
+                    cascades, out cascadeCount, out shadowWidth, out shadowHeight, out lightDirection, out shadowReason);
+                if (m_MainShadowValid)
+                    MeshletShadows.receiverCullingSkipped = MeshletShadowCulling.Apply(cameraData, lightData, shadowData, cascades, cascadeCount, lightDirection);
             }
             return m_MainShadowValid;
         }

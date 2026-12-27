@@ -28,7 +28,7 @@ namespace HuskyLibs.Rendering.MeshShader
             if (camera == null)
                 return string.Empty;
             string text = skipped != null ? "건너뜀: " + skipped
-                : cascades == 0 ? $"캐스케이드 0/{cascadeCount}: 렌더러가 섀도 거리 밖이거나 라이트의 그림자 레이어와 겹치지 않음 (드로우 없음)"
+                : cascades == 0 ? $"캐스케이드 0/{cascadeCount}: 그림자가 화면에 닿지 않거나 (섀도 거리 밖 포함) 라이트의 그림자 레이어와 겹치지 않음 (드로우 없음)"
                 : $"캐스케이드 {cascades}/{cascadeCount} × 드로우 {draws} (아틀라스 {width}×{height})";
             if (slices > 0)
                 text += $" + 추가 라이트 슬라이스 {slices}/{sliceCount} (아틀라스 {sliceWidth}×{sliceHeight})";

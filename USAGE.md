@@ -124,7 +124,7 @@ HDR, 후처리, MSAA 를 모두 끈 Forward 카메라처럼 URP 가 화면에 �
 
 ## 7. 그림자, SSAO, SSR, GI, 데칼
 
-- **그림자:** URP 의 메인 / 추가 라이트 그림자를 드리우고 받습니다. `Shadow Casting` 과 `Receive Shadows` 는 MeshRenderer 의 같은 설정과 뜻이 같습니다.
+- **그림자:** URP 의 메인 / 추가 라이트 그림자를 드리우고 받습니다. `Shadow Casting` 과 `Receive Shadows` 는 MeshRenderer 의 같은 설정과 뜻이 같습니다. 메인 라이트 캐스케이드에는 화면에 보이는 곳에 그림자를 드리울 수 있는 meshlet 만 그립니다. 직접 만든 렌더 패스가 메인 라이트 섀도맵을 화면 밖의 점에서 읽거나 섀도맵 전체를 흐려서 읽으면 `MeshletShadows.receiverCulling` 을 끄세요 (Unity 7 볼륨 안개가 켜진 카메라에서는 자동으로 쓰지 않습니다).
 - **PCSS (Unity 7 만):** URP 에셋에서 PCSS 를 켜고 소프트 섀도 품질이 High 인 라이트는 meshlet 에도 URP 와 같은 PCSS 그림자가 나옵니다. 따로 켤 설정은 없습니다.
 - **레이트레이싱 그림자:** `Ray Tracing` 을 켜면 메인 라이트 그림자를 섀도맵 대신 레이로 계산합니다. 부드러움, 노이즈 제거 같은 전역 설정은 씬에 `Meshlet Ray Tracing Settings` 컴포넌트를 하나 두고 정합니다.
 - **SSAO:** 카메라의 URP 렌더러에 SSAO 가 있으면 자동으로 들어갑니다. 지오메트리를 한 번 더 그리므로, 필요 없는 물체는 `Screen Space Ambient Occlusion` 을 Off 로 둡니다.
@@ -154,6 +154,7 @@ HDR, 후처리, MSAA 를 모두 끈 Forward 카메라처럼 URP 가 화면에 �
 | `MeshletEvents.lists` | true | 한 패스의 드로우를 플러그인 이벤트 하나로 넘기지 않고 드로우마다 하나씩 넘깁니다 (그림은 같고, 드로우가 많으면 CPU 시간이 늘어납니다) |
 | `MeshletGBuffer.enabled` | true | Deferred 카메라에서도 모두 Forward 로 그립니다 |
 | `MeshletBatcher.enabled` | true | 렌더러를 묶지 않습니다 |
+| `MeshletShadows.receiverCulling` | true | 그림자가 화면에 닿지 않는 meshlet 도 캐스케이드마다 그립니다 (화면은 같고 느려집니다) |
 | `MeshletUrpFeatures.screenSpaceReflection` | true | meshlet 을 SSR 에 넣지 않습니다 |
 | `MeshletUrpFeatures.screenSpaceShadows` | true | Deferred 의 Screen Space Shadows 용 깊이를 그리지 않습니다 (meshlet 의 그림자가 틀려집니다) |
 | `MeshletUrpFeatures.surfaceCacheGI` | true | meshlet 이 Surface Cache GI 대신 앰비언트 프로브를 받고, 주변의 간접광에도 영향을 주지 않습니다 |

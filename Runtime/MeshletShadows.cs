@@ -23,7 +23,8 @@ namespace HuskyLibs.Rendering.MeshShader
     {
         public ShadowSliceData slice;      // URP 와 같은 값 (view / projection(GL 규약) / splitData / offset / resolution / shadowTransform)
         public Matrix4x4 gpuViewProj;      // GL.GetGPUProjectionMatrix(projection, true) * view — Unity 가 렌더 텍스처에 그릴 때 쓰는 값
-        public Vector4 plane0, plane1, plane2, plane3; // 슬라이스 측면 평면 (좌, 우, 아래, 위), xyz·p + w >= 0 이면 안쪽
+        public Vector4 plane0, plane1, plane2, plane3; // 컬링 평면, xyz·p + w >= 0 이면 안쪽. TryGetCascades / TryGetAdditionalSlices 는 슬라이스의 측면
+                                                       // (좌, 우, 아래, 위), 메인 라이트를 그릴 때는 MeshletShadowCulling 이 고른 4 개
         public Vector4 farPlane;           // 슬라이스 먼 평면 (빛에서 가장 먼 쪽). 근평면은 쓰지 않는다 (빛 쪽 캐스터는 근평면에 붙여 그림)
         public Vector4 shadowBias;         // URP _ShadowBias (x 깊이, y 노멀 — 월드 단위)
         public float slopeBias;            // 하드웨어 경사 바이어스 (URP 17.7+ 는 라이트마다, 2026-12-23). 0 = 예전 고정값 2.5
@@ -34,8 +35,8 @@ namespace HuskyLibs.Rendering.MeshShader
         public uint shadowLayerMask;       // 이 라이트가 그림자를 드리우게 하는 렌더링 레이어 (URP 그림자 컬링의 레이어 테스트)
 
         /// <summary>
-        /// 월드 구가 이 캐스케이드 타일에 그림자를 드리울 수 있는가 (CPU 렌더러 단위 컬링, 2026-11-26 M3-3).
-        /// 측면 4평면 + 먼 평면 밖이면 false. 근평면 밖(빛 쪽)은 셰이더가 근평면에 붙여 그리므로 안쪽으로 본다.
+        /// 월드 구가 이 캐스케이드에 그림자를 드리울 수 있는가 (CPU 렌더러 단위 컬링, 2026-11-26 M3-3).
+        /// plane0..3 + 먼 평면 밖이면 false. 근평면 밖(빛 쪽)은 셰이더가 근평면에 붙여 그리므로 안쪽으로 본다.
         /// </summary>
         public bool Overlaps(Vector3 center, float radius)
         {
@@ -46,6 +47,15 @@ namespace HuskyLibs.Rendering.MeshShader
 
     public static class MeshletShadows
     {
+        /// <summary>
+        /// 전역 스위치 (기본 켬): 메인 라이트 캐스케이드마다 화면에 보이는 곳에 그림자를 드리울 수 있는 캐스터만 그린다 (MeshletShadowCulling.cs). 화면은 끈 것과
+        /// 같다. 직접 만든 패스가 섀도맵을 화면 밖의 점이나 URP 보다 넓은 필터로 읽으면 끈다.
+        /// </summary>
+        public static bool receiverCulling = true;
+
+        /// <summary>마지막으로 그린 카메라에서 receiverCulling 을 쓰지 못한 이유 (null = 썼다). 진단용.</summary>
+        public static string receiverCullingSkipped { get; internal set; }
+
         // 경사 바이어스 (URP 17.7+, 2026-12-23): Depth Bias Mode 가 Slope Scale 이면 URP 캐스터는 라이트의 바이어스와 소프트 섀도 커널 크기로 구한 값을 쓴다.
         // 17.6 이하에는 함수가 없고 항상 2.5 다 (0 을 돌려주면 플러그인이 2.5 를 쓴다)
         delegate float SlopeBiasFunction(ref VisibleLight light, UniversalShadowData shadowData, int visibleLightIndex);
@@ -418,6 +428,21 @@ namespace HuskyLibs.Rendering.MeshShader
             }
             return softShadows;
         }
+
+        // Main Light Shadows PCSS (Unity 7, internal 속성). 없는 URP 에는 기능도 없다
+        static readonly Func<UniversalRenderPipelineAsset, bool> s_MainLightPCSS = CreateMainLightPCSSGetter();
+
+        static Func<UniversalRenderPipelineAsset, bool> CreateMainLightPCSSGetter()
+        {
+            MethodInfo getter = typeof(UniversalRenderPipelineAsset).GetProperty("mainLightShadowsPCSS", k_Any)?.GetGetMethod(true);
+            return getter != null && getter.ReturnType == typeof(bool)
+                ? (Func<UniversalRenderPipelineAsset, bool>)Delegate.CreateDelegate(typeof(Func<UniversalRenderPipelineAsset, bool>), getter) : null;
+        }
+
+        internal static bool canReadMainLightPCSS => s_MainLightPCSS != null;
+
+        /// <summary>현재 URP 에셋의 Main Light Shadows PCSS. 읽지 못하면 false.</summary>
+        internal static bool mainLightPCSS => s_MainLightPCSS != null && UniversalRenderPipeline.asset != null && s_MainLightPCSS(UniversalRenderPipeline.asset);
 
         static readonly PropertyInfo s_AssetSoftShadowQuality =
             typeof(UniversalRenderPipelineAsset).GetProperty("softShadowQuality", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);

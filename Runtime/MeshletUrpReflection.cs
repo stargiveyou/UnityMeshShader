@@ -59,6 +59,8 @@ namespace HuskyLibs.Rendering.MeshShader
             Need(MeshletUrpLighting.canReadExposure, "UniversalResourceData.exposureMultiplier: Use Exposure 가 켜져 있으면 meshlet 밝기가 URP Lit 과 다름");
             Need(MeshletShadows.canReadSlopeBias, "ShadowUtils.GetSlopeScaleDepthBias: Depth Bias Mode 가 Slope Scale 이면 meshlet 그림자 바이어스가 URP 와 다름");
 
+            Need(MeshletShadowCulling.canReadFilter, "UniversalShadowData.softShadowKernelRadiusPercent / UniversalRenderPipelineAsset.mainLightShadowsPCSS / UniversalAdditionalLightData 의 PCSS 값: 화면에 보이지 않는 그림자의 캐스터도 그림 (느려질 뿐 화면은 같음)");
+
             Type manager = PropertyType(typeof(ForwardLights), "reflectionProbeManager");
             Need(Has(typeof(UniversalRenderer), "m_ForwardLights") && manager != null && PropertyType(manager, "atlasRT") != null,
                 "ForwardLights.reflectionProbeManager.atlasRT: 반사 프로브 대신 스카이 반사만 보임");

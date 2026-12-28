@@ -23,8 +23,10 @@ bool pass = true;
 const int W = 960, H = 540;
 T Temp<T>(T o) where T : Object { o.hideFlags = HideFlags.DontSave; temps.Add(o); return o; }
 ulong fails0 = MeshShaderNative.failCount;
+bool mergeWas = MeshletPasses.merge;
 try
 {
+    MeshletPasses.merge = false; // 렌더러들의 패스를 합치면 카메라 하나가 1,574 칸만 써서 확인하려는 경우에 닿지 않는다
     var origin = new Vector3(0f, 5000f, 0f);
     var a = AssetDatabase.LoadAssetAtPath<MeshletAsset>(MeshShaderPaths.Meshlets + "/LOD/Cliff_02_LOD0_Meshlets_LOD.asset");
     var rt = Temp(new RenderTexture(W, H, 24, RenderTextureFormat.ARGB32));
@@ -82,7 +84,7 @@ try
         int capacity = NativeEventRing.capacity, d = Diff(grouped, separate), again = Diff(separate, Shot(30));
         log.AppendLine($"{count} renderers: {slots} slots per camera, {d} px differ from grouped, {again} px differ after 30 more renders, " +
                        $"lit {Lit(separate)} / {Lit(grouped)}, ring {capacity} -> {NativeEventRing.capacity} slots");
-        pass &= d == 0 && again == 0 && Lit(separate) > 1000 && slots >= (ulong)count;
+        pass &= d == 0 && again == 0 && Lit(separate) > 1000 && slots >= (ulong)count && (count < n * n || slots > 2048);
         // 렌더 스레드가 카메라 몇 개를 늦게 읽어도 되는 만큼만 잡아야 한다 (늦는 정도는 정해져 있지 않아 넉넉히 카메라 16 개)
         pass &= (ulong)NativeEventRing.capacity <= Math.Max(2048ul, 16ul * slots + 2048ul);
     }
@@ -94,6 +96,7 @@ catch (Exception e)
 }
 finally
 {
+    MeshletPasses.merge = mergeWas;
     for (int i = temps.Count - 1; i >= 0; --i) if (temps[i]) Object.DestroyImmediate(temps[i]);
 }
 ulong fails = MeshShaderNative.failCount - fails0;

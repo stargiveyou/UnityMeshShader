@@ -14,10 +14,13 @@ rem      + Tools\urp_bindings.py: DXC binding dumps -> Build\UrpBindingsGenerate
 rem      + custom shaders (2026-11-27): Shaders\MeshletShaders.hlsl lists Shaders\Custom\*.hlsl (surface functions selected by shader id);
 rem        Tools\shader_ids.py turns that list into Runtime\MeshletShaderIds.cs. Custom shaders may include project HLSL
 rem        (Shader Graph custom function files) by project path: #include "Assets/..." (-I project root, URP Lit PS only)
+rem      + project shaders (2026-12-29): *.hlsl with a "// @meshlet-shader id=NN" line in the project's own folder (default Assets\MeshletShaders,
+rem        made by the editor window "Create Meshlet Shader") are compiled in too. Build\project\MeshletProjectShaders.hlsl includes them, so
+rem        nothing about them is written into the module. HMS_PROJECT_SHADERS=0 leaves them out (build_release.bat)
 rem   2) embed DXIL into a C++ header
 rem   3) MSVC -> ..\Plugins\x86_64\<DLL_NAME>.dll
 rem   4) write ..\Runtime\MeshShaderNativeName.cs (DllImport name)
-rem   5) delete older UnityMeshShader*.dll that are not locked by the editor
+rem   5) delete older UnityMeshShader*.dll that are not locked by the editor (HMS_KEEP_DLLS=1 keeps them: the editor window)
 rem
 rem usage:  build.bat [DLL_NAME] [nodeploy]
 rem   DLL_NAME  default UnityMeshShader (6000.7 project: UnityMeshShaderU67, Unity 7: UnityMeshShaderU7), also "default". The Unity editor keeps a loaded native DLL locked until it
@@ -61,10 +64,13 @@ echo Unity %UNITY_VER%: %UNITY_DATA%
 if not exist "%BUILD%" mkdir "%BUILD%"
 if not exist "%PLUGIN_DIR%" mkdir "%PLUGIN_DIR%"
 
-rem custom shader list -> C# ids (validates the list: unique ids, Custom\<Name>.hlsl with <Name>_Alpha / _NormalTS / _Surface)
+rem custom shader lists (module + project) -> C# ids, plugin name table, project include file
+rem (validates them: unique ids, <Name>.hlsl with <Name>_Alpha / _NormalTS / _Surface)
 set SHADER_IDS_CS=%BUILD%\MeshletShaderIds.cs
 if /I not "%2"=="nodeploy" set SHADER_IDS_CS=%RUNTIME_DIR%\MeshletShaderIds.cs
-python -I "%ROOT%Tools\shader_ids.py" "%ROOT%Shaders\MeshletShaders.hlsl" "%SHADER_IDS_CS%" || goto :fail
+python -I "%ROOT%Tools\shader_ids.py" "%ROOT%Shaders\MeshletShaders.hlsl" "%SHADER_IDS_CS%" "%PROJECT_DIR%" "%BUILD%" || goto :fail
+rem every compile finds Build\project\MeshletProjectShaders.hlsl
+set DXC=%DXC% -I "%BUILD%\project"
 
 set CUBES=%ROOT%Shaders\MeshShaderPoC.hlsl
 set MESHLET=%ROOT%Shaders\MeshletRender.hlsl
@@ -327,7 +333,7 @@ copy /y "%BUILD%\%DLL_NAME%.dll" "%PLUGIN_DIR%\%DLL_NAME%.dll" >nul || goto :fai
   echo #endif
 )
 
-for %%F in ("%PLUGIN_DIR%\UnityMeshShader%GEN%.dll" "%PLUGIN_DIR%\UnityMeshShader%GEN%_*.dll") do (
+if not defined HMS_KEEP_DLLS for %%F in ("%PLUGIN_DIR%\UnityMeshShader%GEN%.dll" "%PLUGIN_DIR%\UnityMeshShader%GEN%_*.dll") do (
   if /I not "%%~nF"=="%DLL_NAME%" (
     del /q "%%F" >nul 2>nul
     if not exist "%%F" (

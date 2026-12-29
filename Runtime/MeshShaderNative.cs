@@ -95,6 +95,24 @@ namespace HuskyLibs.Rendering.MeshShader
             catch (EntryPointNotFoundException) { return false; }
         }
 
+        [DllImport(k_Dll)] static extern IntPtr HMS_GetShaderName(int id);
+
+        /// <summary>
+        /// 로드한 DLL 에 컴파일된 커스텀 셰이더의 이름 (ID 1..63, 없으면 null). 셰이더 표가 없는 예전 DLL 이거나 아직 로드하지 않았으면 false.
+        /// </summary>
+        public static bool TryGetShaderName(int id, out string name)
+        {
+            name = null;
+            if (!s_Loaded)
+                return false;
+            try
+            {
+                name = Marshal.PtrToStringAnsi(HMS_GetShaderName(id));
+                return true;
+            }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
         static bool s_NoLastEventData;
 
         /// <summary>렌더 스레드가 마지막으로 실행한 이벤트의 데이터 포인터 (NativeEventRing 이 읽힌 칸을 아는 데 쓴다). 예전 DLL 이면 false.</summary>

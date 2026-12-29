@@ -5,7 +5,10 @@
 //   C#   : Runtime/CustomShaders/<이름>.cs (MeshletShaderDefinition) + 아래 k_BuiltIn 한 줄
 // 로 등록한다. 조명 / 그림자 / 포그 / SSAO / 패스 / PSO 는 표준 Lit 과 공통이고 셰이더 ID 로 표면 함수만 바뀐다.
 // ID 는 build.bat 이 MeshletShaders.hlsl 에서 만드는 MeshletShaderIds 를 쓴다 (HLSL 과 어긋날 수 없게).
-// 자세한 순서: Docs/CG-DEV-Study/Meshlet/custom-shaders.md
+//
+// 위는 모듈에 함께 배포하는 셰이더다 (ID 1..31). 프로젝트의 셰이더 (ID 32..63, 2026-12-29) 는 프로젝트 폴더의 C# 이 Register 를 부른다 —
+// 에디터 메뉴 Tools > HuskyWork > Meshlet > Create Meshlet Shader 가 그 파일을 만든다. 로드한 DLL 에 그 셰이더가 들어 있는지는
+// 처음 그릴 때 확인하고 (IsInPlugin), 없으면 오류를 남기고 표준 Lit 표면으로 그린다.
 
 using System;
 using System.Collections.Generic;
@@ -71,23 +74,28 @@ namespace HuskyLibs.Rendering.MeshShader
 
         public static IReadOnlyList<MeshletShaderDefinition> definitions => s_Definitions;
 
+        /// <summary>프로젝트 셰이더의 첫 ID (Source~/Tools/shader_ids.py 의 FIRST_PROJECT_ID). 그 앞은 모듈의 셰이더.</summary>
+        public const int k_FirstProjectId = 32;
+
         static MeshletShaderRegistry()
         {
             foreach (MeshletShaderDefinition d in k_BuiltIn)
                 Register(d);
         }
 
-        /// <summary>정의를 등록한다. 같은 ID / 같은 Unity 셰이더 이름이 이미 있으면 오류를 남기고 무시한다.</summary>
+        /// <summary>정의를 등록한다. 같은 ID / 같은 Unity 셰이더 이름이 이미 있으면 오류를 남기고 무시한다. 이미 등록한 정의를 다시 넘기면 그대로 둔다.</summary>
         public static bool Register(MeshletShaderDefinition definition)
         {
             if (definition == null)
                 return false;
+            if (s_Definitions.Contains(definition))
+                return true;
             if (definition.id < 1 || definition.id > MeshletDrawData.k_MaxShaderId)
             {
                 Debug.LogError($"[Meshlet] 커스텀 셰이더 '{definition.name}': ID {definition.id} 는 1..{MeshletDrawData.k_MaxShaderId} 범위가 아닙니다.");
                 return false;
             }
-            if (definition.id >= MeshletShaderIds.names.Length || MeshletShaderIds.names[definition.id] != definition.name)
+            if (definition.id < k_FirstProjectId && !IsModuleShader(definition))
             {
                 Debug.LogError($"[Meshlet] 커스텀 셰이더 '{definition.name}' (ID {definition.id}) 가 MeshletShaders.hlsl 의 목록과 다릅니다 " +
                                "(MESHLET_SHADER_LIST 에 추가하고 build.bat 을 다시 돌려야 합니다).");
@@ -110,6 +118,21 @@ namespace HuskyLibs.Rendering.MeshShader
                 s_ByUnityName.Add(unityName, definition);
             version++;
             return true;
+        }
+
+        static bool IsModuleShader(MeshletShaderDefinition d) =>
+            d.id < MeshletShaderIds.names.Length && MeshletShaderIds.names[d.id] == d.name;
+
+        /// <summary>로드한 DLL 에 이 셰이더가 컴파일돼 있는가. 없으면 오류를 남긴다. DLL 을 로드한 뒤에 부른다 (MeshletMaterialReader).</summary>
+        internal static bool IsInPlugin(MeshletShaderDefinition definition)
+        {
+            bool found = MeshShaderNative.TryGetShaderName(definition.id, out string name)
+                ? name == definition.name
+                : IsModuleShader(definition);   // 이름 표가 없는 예전 DLL: 모듈의 셰이더만 들어 있다
+            if (!found)
+                Debug.LogError($"[Meshlet] 커스텀 셰이더 '{definition.name}' (ID {definition.id}) 가 {MeshShaderNative.dllName}.dll 에 없어 표준 Lit 으로 그립니다. " +
+                               "Tools > HuskyWork > Meshlet > Create Meshlet Shader 창에서 DLL 을 빌드하세요.");
+            return found;
         }
 
         /// <summary>Unity 셰이더 이름 (Shader.name) 에 등록된 정의. 없으면 null (표준 Lit).</summary>

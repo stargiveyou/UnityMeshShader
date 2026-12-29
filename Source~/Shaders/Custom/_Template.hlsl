@@ -1,5 +1,5 @@
-// 커스텀 셰이더 템플릿 — 복사해서 "MyShader" 를 셰이더 이름으로 바꾼다 (이 파일 자체는 어디에도 include 되지 않는다).
-// 등록 순서는 ../MeshletShaders.hlsl 머리말과 Docs/CG-DEV-Study/Meshlet/custom-shaders.md 참고.
+// 모듈에 함께 배포할 커스텀 셰이더의 템플릿 — 복사해서 "MyShader" 를 셰이더 이름으로 바꾼다 (이 파일 자체는 어디에도 include 되지 않는다).
+// 등록 순서는 ../MeshletShaders.hlsl 머리말. 프로젝트의 셰이더는 에디터 메뉴 Tools > HuskyWork > Meshlet > Create Meshlet Shader 로 만든다.
 //
 // 텍스처 슬롯 / 파라미터의 의미는 셰이더마다 자유롭게 정하고 여기 머리말에 적어 둔다 (C# 의 read 함수와 같아야 한다).
 //   텍스처 : MESHLET_TEX0(uv) .. MESHLET_TEX11(uv)  ← C# info.SetTexture(슬롯, 텍스처)  (Wrap / Clamp 는 텍스처 설정을 따른다, 2026-12-02 8 → 12 칸)

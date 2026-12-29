@@ -258,6 +258,7 @@ namespace HuskyLibs.Rendering.MeshShader
             public bool urpLit, unlit;
             public bool urpUnlit;   // URP Unlit / Meshlet Unlit (URP 내장 셰이더 규칙)
             public MeshletShaderDefinition definition;
+            public bool pluginChecked;   // definition 이 로드한 DLL 에 들어 있는지 확인했다
             /// <summary>[HDR] Color 프로퍼티 (이름 ID). Unity 는 이 값을 선형 색 공간에서도 감마 → 선형 변환 없이 셰이더에 넘긴다.</summary>
             public HashSet<int> hdrColors;
         }
@@ -287,6 +288,13 @@ namespace HuskyLibs.Rendering.MeshShader
                         kind.hdrColors.Add(shader.GetPropertyNameId(i));
                 s_ShaderKinds.Add(shader, kind);
             }
+            // DLL 을 로드한 뒤 한 번 (그 전에 인스펙터가 읽을 수 있다 — 확인하려고 DLL 을 로드하지는 않는다)
+            if (kind.definition != null && !kind.pluginChecked && MeshShaderNative.isLoaded)
+            {
+                kind.pluginChecked = true;
+                if (!MeshletShaderRegistry.IsInPlugin(kind.definition))
+                    kind.definition = null;
+            }
             return kind;
         }
 
@@ -306,6 +314,18 @@ namespace HuskyLibs.Rendering.MeshShader
             if (!m.HasProperty(id))
                 return fallback;
             return ShaderColor(m, id, QualitySettings.activeColorSpace == ColorSpace.Linear);
+        }
+
+        /// <summary>머티리얼의 Vector (속성이 없으면 fallback). 커스텀 셰이더 read 함수용.</summary>
+        public static Vector4 GetVector(Material m, int id, Vector4 fallback = default) => m.HasProperty(id) ? m.GetVector(id) : fallback;
+
+        /// <summary>텍스처의 타일링 (xy) 과 오프셋 (zw) — 셰이더의 이름_ST. 커스텀 셰이더 read 함수용.</summary>
+        public static Vector4 GetTiling(Material m, int textureId)
+        {
+            if (!m.HasProperty(textureId))
+                return new Vector4(1f, 1f, 0f, 0f);
+            Vector2 scale = m.GetTextureScale(textureId), offset = m.GetTextureOffset(textureId);
+            return new Vector4(scale.x, scale.y, offset.x, offset.y);
         }
 
         /// <summary>

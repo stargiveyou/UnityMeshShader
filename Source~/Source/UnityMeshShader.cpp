@@ -99,6 +99,7 @@
 #include "ShadersFullVertexGenerated.h" // 위 MS 중 정점을 읽는 것의 48 B 정점 변형 g_...Full (HMS_FULL_VERTEX, 2026-12-23)
 #include "ShadersReducedOutputGenerated.h" // 남는 출력 더 빼기 (2026-12-26): g_...NoFade, 알파 클립 g_...Lean, g_...NoTangent 와 그 MS 의 g_...Full
 #include "UrpBindingsGenerated.h" // URP Lit PS 의 URP cbuffer / 텍스처 / 샘플러 레지스터 (Tools/urp_bindings.py, 2026-11-26)
+#include "ShaderNamesGenerated.h" // g_CustomShaderNames[64]: 이 DLL 에 컴파일된 커스텀 셰이더 (Tools/shader_ids.py, 2026-12-29)
 
 using Microsoft::WRL::ComPtr;
 
@@ -5329,6 +5330,12 @@ UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetShadowReceiverSize() { ret
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetUrpSnapshotSize() { return int(kUrpSnapshotSize); }
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetUrpPerDrawSize() { return int(kUrpPerDrawSize); }
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetUrpFrameSize() { return int(sizeof(UrpFrameParams)); }
+
+// 이 DLL 에 컴파일된 커스텀 셰이더의 이름 (ID 1..63, 없으면 null). C# 이 등록한 셰이더가 실제로 들어 있는지 확인한다 (2026-12-29)
+UNITY_INTERFACE_EXPORT const char* UNITY_INTERFACE_API HMS_GetShaderName(int id)
+{
+    return id >= 0 && id < int(std::size(g_CustomShaderNames)) ? g_CustomShaderNames[id] : nullptr;
+}
 
 UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API HMS_GetInfo(char* buffer, int size)
 {

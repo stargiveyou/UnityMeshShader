@@ -2,9 +2,10 @@
 Source~/Build/
 __pycache__/
 *.pyc
-# 에디터를 켠 채 다시 빌드한 개발 DLL (build.bat UnityMeshShader_N) — 에디터 재시작 후 기본 이름으로 다시 빌드
-Plugins/x86_64/UnityMeshShader_*.dll
-Plugins/x86_64/UnityMeshShader_*.dll.meta
+# 에디터를 켠 채 다시 빌드한 개발 DLL (build.bat UnityMeshShader_N) — 에디터 재시작 후 기본 이름으로 다시 빌드.
+# 프로젝트 셰이더가 든 DLL (UnityMeshShaderU7_Project.dll ...) 도 저장소에 올리지 않는다
+Plugins/x86_64/UnityMeshShader*_*.dll
+Plugins/x86_64/UnityMeshShader*_*.dll.meta
 # 씬 백업 (Source~/SceneBackup)
 Source~/SceneBackup/
 

@@ -44,7 +44,7 @@ git clone https://github.com/stargiveyou/UnityMeshShader.git Assets/MeshShader
 ### 머티리얼
 
 URP Lit, Complex Lit, Unlit 머티리얼을 그대로 넣으면 됩니다. MeshRenderer 와 같은 머티리얼을 함께 쓰는 셰이더로 `HuskyWork/Meshlet Lit` 과 `HuskyWork/Meshlet Unlit` 도 있습니다.
-Shader Graph 와 직접 만든 셰이더는 자동으로 옮겨지지 않습니다. 이름이 같은 프로퍼티 (`_BaseMap`, `_BaseColor`, `_BumpMap` 등) 만 읽어 Lit (셰이더 이름에 "Unlit" 이 있으면 Unlit) 으로 그리므로 화면이 다를 수 있습니다.
+Shader Graph 와 직접 만든 셰이더는 연결하기 전에는 이름이 같은 프로퍼티 (`_BaseMap`, `_BaseColor`, `_BumpMap` 등) 만 읽어 Lit (셰이더 이름에 "Unlit" 이 있으면 Unlit) 으로 그리므로 화면이 다를 수 있습니다. 같은 화면을 내려면 [12장](#12-직접-만든-셰이더-연결하기) 처럼 연결합니다.
 
 **표면에 깊이를 주려면 (Parallax Occlusion Mapping):** 머티리얼의 셰이더를 `HuskyWork/Meshlet Lit` 으로 두고 `Height Map` 을 넣은 뒤 `Parallax Occlusion` 을 켭니다. MeshRenderer 와 MeshletRenderer 에서 똑같이 보입니다.
 
@@ -194,11 +194,54 @@ Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3
 
 - 7000.0.0b2 / 6000.7.1f1 이 아닌 에디터에서 밝기나 그림자가 URP Lit 과 다르거나 검게 나올 때
 - 프로젝트가 URP 의 최대 라이트 수 (`MAX_VISIBLE_LIGHT_COUNT_DESKTOP`) 를 바꿨을 때
-- 네이티브 셰이더나 커스텀 셰이더를 고쳤을 때
+- 네이티브 셰이더를 고쳤을 때
+- 직접 만든 셰이더를 연결하거나 고쳤을 때. 이때는 에디터를 닫지 않고 창의 버튼으로 빌드합니다 ([12장](#12-직접-만든-셰이더-연결하기))
 
 에디터를 닫고 모듈의 `Source~/build.bat` 을 실행합니다. Visual Studio (C++), Windows SDK, Python 3 이 필요하고, 자세한 내용은 [README 의 네이티브 빌드](README.md#네이티브-빌드-source) 에 있습니다.
 
-## 12. 문제가 생겼을 때
+## 12. 직접 만든 셰이더 연결하기
+
+meshlet 은 Unity 셰이더를 실행하지 않습니다. 그래서 셰이더의 표면 계산 (색, 노멀, 매끄러움 등) 을 HLSL 함수로 한 번 옮겨 DLL 에 넣어야 합니다.
+**Tools → HuskyWork → Meshlet → Create Meshlet Shader** 창이 계산을 옮기는 것 말고는 모두 합니다. 조명, 그림자, 포그, SSAO, Deferred 는 공통 코드가 처리하므로 옮기지 않습니다.
+
+1. 창에 셰이더나 Shader Graph 를 넣습니다. Project 창에서 셰이더를 고르고 **Assets → HuskyWork → Create Meshlet Shader** 를 눌러도 됩니다.
+2. 프로퍼티마다 어디로 넘길지 정한 표가 나옵니다. 대부분 그대로 두면 됩니다. 필요 없는 프로퍼티는 끄고, 자리를 바꾸고 싶으면 고칩니다.
+3. **파일 만들기** 를 누르면 `Assets/MeshletShaders` 에 `<이름>.hlsl` 과 `<이름>.cs` 가 생깁니다. 이때는 URP Lit 과 이름이 같은 프로퍼티만 화면에 반영됩니다.
+4. `<이름>.hlsl` 의 함수 세 개에 원본의 계산을 옮깁니다 (아래 표).
+5. 창의 **DLL 빌드** 를 누릅니다. 에디터를 켠 채로 뒤에서 빌드하고, 끝나면 스크립트가 다시 컴파일된 뒤 새 DLL 로 그립니다. 컴파일 오류는 콘솔에 파일과 줄 번호로 나오고, 실패하면 쓰던 DLL 이 그대로 남습니다.
+
+빌드에 필요한 것은 11장과 같습니다 (Visual Studio C++, Windows SDK, Python 3).
+
+| 함수 | 하는 일 |
+|---|---|
+| `<이름>_Alpha(uv)` | 알파 클립에 쓰는 알파. 그림자와 깊이에도 쓰입니다 |
+| `<이름>_NormalTS(i)` | 탄젠트 공간 노멀. 깊이-노멀 프리패스 (SSAO 등) 에도 쓰입니다 |
+| `<이름>_Surface(i)` | 색 패스의 `SurfaceData` (`albedo`, `metallic`, `smoothness`, `occlusion`, `emission`). URP 함수를 쓸 수 있습니다 |
+
+| 원본 셰이더 | 옮긴 HLSL |
+|---|---|
+| `_SnowAmount`, `_SnowColor` 같은 프로퍼티 | 이름 그대로 (`_` 로 시작하지 않는 이름에는 앞에 `_` 가 붙습니다) |
+| `SAMPLE_TEXTURE2D(_SnowMap, sampler_SnowMap, uv)` | `Sample_SnowMap(uv)` |
+| `TRANSFORM_TEX(uv, _SnowMap)` | `<이름>_Surface` 에서는 그대로, 나머지 두 함수에서는 `uv * _SnowMap_ST.xy + _SnowMap_ST.zw` |
+| `UnpackNormalScale(텍스처, 세기)` | `_NormalTS` 에서는 `MeshletUnpackNormalRGorAG(Sample_BumpMap(uv), 세기)` |
+| `#if defined(_SNOW_SPARKLE)` (`[Toggle]` 프로퍼티의 키워드) | `if (_SnowSparkle > 0.5)`. 켜지면 1, 꺼지면 0 입니다 |
+| 픽셀 위치, 노멀, 탄젠트, UV0 | `i.positionWS`, `i.normalWS` (정규화 전), `i.tangentWS`, `i.uv` (타일링 전) |
+| 정점 색 | `MeshletVertexColor(i)`. 창에서 **정점 색 사용** 을 켭니다 |
+
+옮긴 예제는 `Source~/Tests/CustomShader` 에 있습니다. `MeshletExampleSnow.shader` 가 원본, `MeshletExampleSnow.port.hlsl` 이 옮긴 함수입니다.
+
+**나중에 셰이더를 바꿨을 때:** 계산만 고쳤으면 HLSL 을 고치고 다시 빌드합니다. 프로퍼티를 더하거나 뺐으면 창에서 그 셰이더를 다시 열어 **배정 저장** 을 누르고 빌드합니다. 창은 `meshlet-bindings` 와 `meshlet-undef` 로 묶은 부분만 다시 쓰고, 옮겨 적은 계산은 그대로 둡니다.
+
+**알아 둘 것**
+
+- 텍스처는 12개, 색과 숫자는 `Vector4` 8개까지 넘깁니다. 숫자는 `Vector4` 하나에 네 개씩 들어갑니다. 넘치는 프로퍼티는 표에서 꺼지고 이유가 나옵니다.
+- 셰이더는 프로젝트마다 32개까지입니다. 셰이더 파일은 모듈 폴더에 쓰지 않으므로 모듈 저장소에 섞이지 않습니다. 폴더는 첫 셰이더를 만들기 전에 창에서 바꿀 수 있습니다.
+- 정점을 움직이는 계산 (바람, 휘어짐) 은 연결되지 않습니다. 이름에 "Unlit" 이 든 셰이더와 2D 가 아닌 텍스처도 안 됩니다.
+- 빌드한 DLL 의 이름은 `UnityMeshShaderU7_Project.dll` (6000.7 은 `U67`) 입니다. 쓰던 DLL 이 잠겨 있으면 뒤에 번호가 붙고, 쓰지 않는 예전 번호는 다음 빌드 때 지웁니다. 이 DLL 에는 프로젝트의 셰이더가 들어 있어 저장소의 `.gitignore` 에 넣었습니다.
+- 빌드하면 모듈의 `Runtime/MeshShaderNativeName*.cs` 도 바뀝니다. 이 프로젝트가 쓸 DLL 이름이므로 모듈 저장소에 올리지 마세요. 모듈을 업데이트 (`git pull`) 한 뒤에는 DLL 을 다시 빌드해야 합니다.
+- DLL 에 없는 셰이더는 콘솔에 오류를 남기고 표준 Lit 으로 그립니다.
+
+## 13. 문제가 생겼을 때
 
 | 증상 | 확인할 것 |
 |---|---|
@@ -206,12 +249,14 @@ Windows x64 Standalone 만 됩니다. Player 의 Graphics APIs 에서도 Direct3
 | 알록달록한 색으로 보임 | `Debug Mode` 를 Lit (Material) 로 |
 | 점 / 스폿 라이트가 안 비침 | URP 렌더러가 Forward 이거나, Deferred 에서 클리어코트 / 투명 머티리얼인지 (5장) |
 | 근사 Lit 경고, 밝기가 다름 | URP 라이트 수나 에디터 버전이 DLL 과 다름 (11장) |
+| 직접 만든 셰이더가 표준 Lit 처럼 보임 | 연결했는지, 창에 "빌드해야 화면에 나옵니다" 가 나오는지, 콘솔에 DLL 에 없다는 오류가 있는지 (12장) |
 | 멀리서 모양이 뭉개짐 | `Lod Pixel Error` 를 줄이거나, 에셋의 `Lod → Max Level` 로 거친 단계를 제한 |
 | 움직일 때 잔상 | `Motion Vectors` 가 Off 인지, 외부 업스케일러면 Always 로 (8장) |
 
-## 13. 아직 안 되는 것
+## 14. 아직 안 되는 것
 
 - XR, 라이트맵 / APV, 라이트 쿠키, 스키닝
+- 직접 만든 셰이더의 정점 변형, Shader Graph 노드의 자동 변환 (표면 계산은 손으로 옮깁니다, 12장)
 - Unity 7 의 이차 감쇠, 볼류메트릭 / 분석 포그
 - Forward+ 의 스크린 스페이스 데칼
 - Deferred / Deferred+ 에서 `HuskyWork/Meshlet Lit` 을 쓴 MeshRenderer 의 클리어코트 (MeshletRenderer 에서는 나옵니다)

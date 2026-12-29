@@ -195,6 +195,11 @@ def main():
     os.makedirs(stage)
     notes, errors = [], []
 
+    def check_dev_dll(name):
+        # 에디터의 "Meshlet 셰이더 만들기" 창이 빌드한 DLL (2026-12-29) 에는 프로젝트의 셰이더가 들어 있다 → 배포하지 않는다
+        if re.search(r"_Project(_\d+)?$", name):
+            errors.append(f"{name}.dll 에는 이 프로젝트의 셰이더가 들어 있습니다 — build_release.bat 으로 빌드하고 --release-build 를 주세요")
+
     # ---- 폴더 복사 (.meta 포함) ----
     for d in COPY_DIRS:
         src = os.path.join(MODULE, d)
@@ -231,6 +236,7 @@ def main():
             notes.append("주의: 릴리스 빌드의 커스텀 셰이더 목록 (MeshletShaderIds.cs) 이 모듈과 다릅니다")
         notes.append(f"릴리스 빌드 {release} 의 DLL / 생성 파일을 넣었습니다")
     else:
+        check_dev_dll(dll)
         notes.append("모듈의 개발 DLL (이 프로젝트의 URP 설정으로 빌드) 을 넣었습니다 — 배포용은 build_release.bat 후 --release-build Source~/Build/release")
     base_meta = os.path.join(plugins, "x86_64", BASE_DLL + ".dll.meta")
     dst_dir = os.path.join(stage, "Plugins", "x86_64")
@@ -277,6 +283,7 @@ def main():
                     continue
                 shutil.copy2(src, os.path.join(stage, rel_dst, fname))
         else:
+            check_dev_dll(gen_name)
             gen_src = os.path.join(plugins, "x86_64", gen_name + ".dll")
             if not os.path.isfile(gen_src):
                 errors.append(f"{gen_src} 가 없습니다 ({editor} 프로젝트에서 build.bat 으로 빌드)")

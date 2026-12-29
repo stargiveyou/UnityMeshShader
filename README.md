@@ -57,8 +57,9 @@ git submodule add https://github.com/stargiveyou/UnityMeshShader.git Assets/Mesh
 - **그림자**: URP 메인 / 추가 라이트 섀도맵에 드리우기 + 받기, 레이트레이싱 그림자 (선택, 소프트 섀도 + 디노이즈)
 - **URP 화면 공간 기능**: Screen Space Reflection (불투명 meshlet 이 비치고 반사를 받음), Screen Space Shadows (Deferred / Deferred+), Surface Cache GI (Unity 7 에서만, 불투명 meshlet 이
   간접광을 받고 주변의 간접광을 가리거나 튕김). 켜진 카메라에서 meshlet 의 깊이 / 노멀 / 매끄러움 / 모션 벡터를 URP 텍스처에 넣습니다 (`Runtime/MeshletUrpFeatures.cs`)
-- **기타**: 모션 벡터 (TAA / DLSS 등), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스, 커스텀 셰이더 등록 (Shader Graph 를 surface 함수로 옮김 —
-  현재 `Shader Graphs/VegetationSSS_Graph`), 머티리얼 텍스처 12 칸
+- **기타**: 모션 벡터 (TAA / DLSS 등), 카메라 깊이 텍스처 갱신, URP SSAO 프리패스, 머티리얼 텍스처 12 칸
+- **커스텀 셰이더**: 직접 만든 셰이더와 Shader Graph 의 표면 계산을 HLSL 함수로 옮겨 DLL 에 넣습니다. **Tools → HuskyWork → Meshlet → Create Meshlet Shader** 창이 프로퍼티를 읽어
+  파일을 만들고 DLL 을 빌드합니다 ([사용법 12장](USAGE.md#12-직접-만든-셰이더-연결하기)). 프로젝트의 셰이더 파일은 모듈 밖 (기본 `Assets/MeshletShaders`) 에 둡니다. 모듈에는 `Shader Graphs/VegetationSSS_Graph` 하나가 들어 있습니다
 
 ## Meshlet Lit / Unlit 셰이더
 
@@ -99,7 +100,10 @@ DLL 안에 셰이더가 컴파일돼 있으므로, 커스텀 셰이더를 추가
   프로젝트 / 모듈 경로는 bat 파일 위치에서 찾습니다.
 - `Source~/build.bat [DLL 이름]`: 셰이더 (DXC) → DLL (MSVC) → `Plugins/x86_64/` 와 `Runtime/` 의 생성 C# 에 씁니다.
   에디터가 DLL 을 잠그므로 에디터를 켠 채로는 새 이름으로 빌드하고 (`build.bat UnityMeshShader_2`), 에디터를 다시 시작한 뒤 기본 이름으로 다시 빌드합니다.
-- `Source~/build_release.bat`: URP 기본 설정으로 `Source~/Build/release` 에만 빌드 (이 저장소의 DLL 이 이것).
+  커스텀 셰이더만 바꿨으면 에디터의 `Create Meshlet Shader` 창에서 빌드하는 편이 쉽습니다 (에디터를 켠 채로, DLL 이름은 `UnityMeshShaderU7_Project` / `U67_Project`).
+- 프로젝트 셰이더: `build.bat` 은 프로젝트의 `Assets/MeshletShaders` (`ProjectSettings/MeshletShaders.json` 의 `folder` 로 바꿈) 에서 `// @meshlet-shader id=NN` 줄이 있는 `.hlsl` 을 찾아 함께 넣습니다.
+  ID 는 모듈의 셰이더가 1 ~ 31, 프로젝트의 셰이더가 32 ~ 63 입니다.
+- `Source~/build_release.bat`: URP 기본 설정으로 `Source~/Build/release` 에만 빌드 (이 저장소의 DLL 이 이것). 프로젝트의 셰이더는 넣지 않습니다.
 - 구성: `Shaders/` (AS / MS / PS / CS HLSL, 커스텀 셰이더), `Source/UnityMeshShader.cpp`, `Tools/` (셰이더 임베드, URP 바인딩 생성, 패키징),
   `ThirdParty/meshoptimizer`, `Meshopt/` (`HuskyMeshopt.dll` 소스), `Tests/` (Unity CLI `script eval` 로 돌리는 검증 스크립트 — 개발 프로젝트의 씬 / 에셋 경로를 씁니다).
 - `Shaders/Custom/VegetationSSS.hlsl` 은 프로젝트의 `Assets/SharedAssets/Shaders/HLSL/CustomFunctionNodes.hlsl` 이 있으면 include 합니다.

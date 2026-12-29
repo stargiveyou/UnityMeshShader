@@ -90,6 +90,15 @@ Indirect 인스턴싱 렌더러가 많은 장면도 컬링을 패스 앞에 모�
 - `make_package.py`: 패키지 최소 버전을 6000.7 / URP 17.7.0 으로 올리고, 6000.6 용 DLL 이 없는 릴리스 빌드로도 패키지를 만든다.
 
 ### 추가
+- **"Meshlet 셰이더 만들기" 창** (2026-12-29, `Tools > HuskyWork > Meshlet > Create Meshlet Shader`): 직접 만든 셰이더와 Shader Graph 를 meshlet 에 연결한다. 프로퍼티를 읽어 텍스처 슬롯과 파라미터를
+  배정하고, 표면 함수 HLSL 과 머티리얼을 읽는 C# 을 만들고, 에디터를 켠 채로 DLL 을 빌드해 컴파일 오류를 콘솔에 파일과 줄 번호로 보여 준다. 사용법은 `USAGE.md` 12장.
+  - 프로젝트의 셰이더 (ID 32 ~ 63) 는 모듈 밖의 폴더 (기본 `Assets/MeshletShaders`) 에 둔다. `build.bat` 이 그 폴더를 읽고 모듈에는 아무것도 쓰지 않는다. 모듈의 셰이더는 1 ~ 31 이다.
+  - 새 export `HMS_GetShaderName`: C# 이 로드한 DLL 에 셰이더가 들어 있는지 확인한다. 없으면 오류를 남기고 표준 Lit 으로 그린다. 이 export 가 없는 예전 DLL 은 모듈의 셰이더만 있는 것으로 본다
+    → 저장소의 DLL 은 새로 빌드하지 않았다.
+  - 창으로 빌드한 DLL 은 `UnityMeshShaderU7_Project` / `U67_Project` 다. 다른 이름의 DLL 을 쓰던 프로젝트는 그 이름을 이어 쓴다. `make_package.py` 는 `_Project` DLL 을 넣은 패키지를 오류로 알린다.
+  - `build.bat`: `HMS_KEEP_DLLS=1` 이면 예전 DLL 을 지우지 않는다. `HMS_PROJECT_SHADERS=0` 이면 프로젝트의 셰이더를 넣지 않는다 (`build_release.bat`).
+  - 정점을 움직이는 계산과 Shader Graph 노드의 자동 변환은 없다.
+  - `Source~/Tests/CustomShader` (예제 눈 셰이더와 옮긴 함수), `customShaderToolCreate.cs`, `customShaderToolCompare.cs` (연결한 예제를 MeshRenderer 와 비교).
 - **Parallax Occlusion Mapping** (2026-12-26, `Shaders/MeshletLit/MeshletLitParallax.hlsl`): `HuskyWork/Meshlet Lit` 의 선택 옵션 (`Parallax Occlusion`, 기본 꺼짐). 지금까지의 패럴랙스는
   URP Lit 처럼 높이를 한 번만 읽어 UV 를 옮겼다. 켜면 시선을 따라 높이 맵과 만나는 곳을 찾아, 튀어나온 곳이 뒤를 가리고 비스듬히 봐도 깊이가 유지된다.
   - 색 (Forward / G 버퍼) 과 깊이-노멀 프리패스에 적용한다. 네이티브 PS 와 Unity 셰이더가 같은 파일을 쓴다.
